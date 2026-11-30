@@ -53,7 +53,7 @@ func (a *accounts) doneView(ctx context.Context, l lang, st pageState) *wire.Vie
 	if acct.Status == protocol.AccountError || acct.LastError != "" {
 		synced = l.t("」，但第一次同步没成功：", "\", but its first sync did not work: ") + problemWords(l, acct)
 	}
-	added := wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("已添加「", "Added \"") + accountTitle(l, acct) + synced}}}
+	added := wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("已添加「", "Added \"") + accountTitleWithEmail(l, acct) + synced}}}
 
 	now := l.t("现在是「", "Now: ") + controlChoiceTitle(l, control) + l.t("」。", ". ")
 	if control == core.ControlOff {
@@ -109,7 +109,7 @@ func (a *accounts) doneView(ctx context.Context, l lang, st pageState) *wire.Vie
 func (a *accounts) added(ctx context.Context, r *ext.UIRequest, acct protocol.Account) *wire.ActionResult {
 	l := lang(r.Locale)
 	return &wire.ActionResult{View: a.view(ctx, r, pageState{Page: pageDone, Account: acct.AccountID}),
-		Toast: l.t("已添加：", "Added: ") + accountTitle(l, acct)}
+		Toast: l.t("已添加：", "Added: ") + accountTitleWithEmail(l, acct)}
 }
 
 // canChat says whether an account can answer as a main assistant: the runtime bridge talks to it through a chat it

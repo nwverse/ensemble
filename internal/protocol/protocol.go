@@ -50,6 +50,7 @@ const (
 	MethodClubAccountsRemove       = "club.accounts.remove"
 	MethodClubAccountsReplaceCred  = "club.accounts.replace_credential"
 	MethodClubAccountsSync         = "club.accounts.sync"
+	MethodClubAccountsModels       = "club.accounts.models"
 	MethodClubLive                 = "club.live"
 	MethodClubSettingsGet          = "club.settings.get"
 	MethodClubSettingsSet          = "club.settings.set"
@@ -74,7 +75,7 @@ const (
 
 // ClubMethods are the club.* methods this version answers.
 var ClubMethods = []string{MethodClubInfo, MethodClubAccountsAdd, MethodClubAccountsUpdate, MethodClubAccountsRemove,
-	MethodClubAccountsReplaceCred, MethodClubAccountsSync, MethodClubLive, MethodClubSettingsGet, MethodClubSettingsSet,
+	MethodClubAccountsReplaceCred, MethodClubAccountsSync, MethodClubAccountsModels, MethodClubLive, MethodClubSettingsGet, MethodClubSettingsSet,
 	MethodClubImport, MethodClubLoginsGrokBotStart, MethodClubLoginsGrokBotPoll, MethodClubLoginsGrokBotCancel,
 	MethodClubOutboxDismiss, MethodClubAssistantSessionsSet, MethodClubLeasesList, MethodClubLeasesGrant, MethodClubLeasesRevoke,
 	MethodClubSessionsStart}
@@ -199,6 +200,15 @@ const (
 	AccountError  = "error"
 )
 
+// ModelOption is one selectable model reported for an account (club's own addition).
+type ModelOption struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Current     bool   `json:"current,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
+}
+
 // Account is a paired account. Quota is club's optional addition (§6.5 of the design).
 type Account struct {
 	AccountID   string `json:"accountId"`
@@ -229,6 +239,14 @@ type Account struct {
 	// AvatarURL is the account's own picture, when its service gave one (club's own addition; core.ownAvatar): an
 	// https image or a small image data URL, as a session's avatarUrl is.
 	AvatarURL string `json:"avatarUrl,omitempty"`
+	// DefaultModel is the model configured as default for this account (club's own addition); "" follows the page.
+	DefaultModel string `json:"defaultModel,omitempty"`
+	// CurrentModel is the model last seen selected on the service for this account (club's own addition).
+	CurrentModel string `json:"currentModel,omitempty"`
+	// AvailableModels are the models last discovered for this account (club's own addition).
+	AvailableModels []ModelOption `json:"availableModels,omitempty"`
+	// ModelsCheckedAt is when AvailableModels was last refreshed (Unix ms; club's own addition).
+	ModelsCheckedAt int64 `json:"modelsCheckedAt,omitempty"`
 }
 
 // Session kinds.
@@ -255,6 +273,8 @@ type Session struct {
 	PreviewIsMine    bool   `json:"previewIsMine,omitempty"`
 	OnTopRankTimeMs  int64  `json:"onTopRankTimeMs,omitempty"`
 	Quota            *Quota `json:"quota,omitempty"`
+	// Model is the model last selected for this session when known (club's own addition).
+	Model string `json:"model,omitempty"`
 }
 
 // Block is one block of a message: text, tool-call {name,status,summary,input}, tool-result {name,text}, status
@@ -389,6 +409,8 @@ type SendParams struct {
 	SessionKey   string `json:"session_key"`
 	ClientID     string `json:"client_id"`
 	Text         string `json:"text"`
+	// Model requests switching to a specific model before sending (club's own addition; empty uses account default / page current).
+	Model string `json:"model,omitempty"`
 }
 
 type DeleteMessageParams struct {
@@ -518,6 +540,8 @@ type UpdateAccountParams struct {
 	Inbox        *bool   `json:"inbox,omitempty"`
 	ShowQuota    *bool   `json:"show_quota,omitempty"`
 	QuotaDisplay *string `json:"quota_display,omitempty"`
+	// DefaultModel sets the account's default model ("" clears it to follow the service's current model).
+	DefaultModel *string `json:"default_model,omitempty"`
 }
 
 // StartSessionParams are club.sessions.start's: opens a new session with its first message.
@@ -525,6 +549,8 @@ type StartSessionParams struct {
 	AccountID string `json:"account_id"`
 	Title     string `json:"title,omitempty"`
 	Text      string `json:"text"`
+	// Model requests switching to a specific model before sending the first message (empty uses account default / page current).
+	Model string `json:"model,omitempty"`
 }
 
 // AssistantSessionsParams are club.assistant_sessions.set's: active Persona main-assistant backing sessions.

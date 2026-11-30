@@ -61,13 +61,16 @@ func geminiStartTitle(title, text string) string {
 	return line
 }
 
-// createSession opens a new Gemini task with text as its first message.
-func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, title, text string) (provider.RemoteSession, provider.SendResult, error) {
+// createSession opens a new Gemini task with text as its first message, optionally switching to opts.Model before
+// sending.
+func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, text string, opts provider.StartOptions) (provider.RemoteSession, provider.SendResult, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return provider.RemoteSession{}, provider.SendResult{}, errors.New("empty message")
 	}
-	title = geminiStartTitle(title, text)
+	target := a.geminiTarget(credential)
+	title := geminiStartTitle(opts.Title, text)
+	model := strings.TrimSpace(opts.Model)
 	var r struct {
 		Error        string `json:"error"`
 		Sent         bool   `json:"sent"`
@@ -75,9 +78,11 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tit
 		Answered     bool   `json:"answered"`
 		ID           string `json:"id"`
 		Conversation string `json:"conversation"`
+		Model        string `json:"model"`
+		AuthUser     *int   `json:"authUser"`
 	}
 	started := time.Now().UnixMilli()
-	if err := a.runSend(ctx, credential, geminiStartTaskScript(title, text, started), &r); err != nil {
+	if err := a.runSend(ctx, credential, geminiStartTaskScriptWithModelFor(target, title, text, model, started), &r); err != nil {
 		var pe *provider.Error
 		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed || didNotRun(err) {
 			// Signed out, or the script never reached the browser (no driver, the tab never free): nothing went.
@@ -88,7 +93,7 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tit
 	}
 	switch r.Error {
 	case "":
-	case "auth", "human check", "http 429":
+	case "auth", "account mismatch", "human check", "http 429", "model unavailable":
 		return provider.RemoteSession{}, provider.SendResult{}, geminiError(r.Error)
 	case "task mode":
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeTaskMode}
@@ -104,6 +109,13 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tit
 	if !r.Sent || conv == "" {
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
+	prefix := target.effectivePrefix(r.AuthUser)
+	ref := map[string]string{"url": geminiAppURL(prefix, conv), "status": geminiRunning}
+	selectedModel := strings.TrimSpace(r.Model)
+	if selectedModel != "" {
+		ref["model"] = selectedModel
+	}
 	sess := provider.RemoteSession{
 		ExternalID: conv,
 		Title:      title,
@@ -111,9 +123,9 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tit
 		// The time of the owner's first message, the task's own first activity.
 		LastActivityMs: started,
 		CanSend:        true,
-		Ref:            map[string]string{"url": geminiOrigin + "/app/" + conv, "status": geminiRunning},
+		Ref:            ref,
 	}
-	res := provider.SendResult{Status: provider.Sent}
+	res := provider.SendResult{Status: provider.Sent, Model: selectedModel}
 	if turn := strings.TrimSpace(r.ID); turn != "" {
 		res.ExternalID = turn + ":u" // as listMessages names the user's turn
 		res.Messages = []provider.RemoteMessage{{
@@ -141,23 +153,36 @@ const taskMode = () => page.evaluate((sel) => {
 }, TASK_MODE).catch(() => "missing");
 `
 
-// geminiStartTaskScript opens a new conversation, switches it to 任务 mode and sends text as its first message.
-//
-//  1. A Gemini page in the tab still writing an answer is left only once it is written (or the start is refused):
-//     the page leaving would lose that turn.
-//  2. A new conversation (/app), signed in.
-//  3. 任务 mode: the switch selected, clicked if it is not, and checked to have taken. Missing or not taking, the
-//     start is refused ("task mode") before anything is typed.
-//  4. The text typed into a cleared composer and sent (Enter when the click is not taken), as geminiSendScript does;
-//     任务 mode checked again just before.
-//  5. The new conversation's id, from the address (or Gemini's record of the newest tasks), kept among the started
-//     tasks before the answer is waited for; then the turn named from Gemini's record.
+// geminiStartTaskScript opens a new conversation on the default account, switches it to 任务 mode and sends text.
 func geminiStartTaskScript(title, text string, at int64) string {
-	args, _ := json.Marshal(map[string]any{"text": text, "title": title, "at": at, "max": geminiStartedMax,
-		"answerWaitMs": geminiAnswerWaitMs, "budgetMs": int((geminiSendTimeout - 10*time.Second) / time.Millisecond)})
+	return geminiStartTaskScriptWithModelFor(geminiLegacyTarget(), title, text, "", at)
+}
+
+// geminiStartTaskScriptFor opens a new conversation for target (/u/<n>/app with strict email verification and index
+// drift healing for multi-account bindings), switches it to 任务 mode and sends text without changing model.
+func geminiStartTaskScriptFor(target geminiAccountTarget, title, text string, at int64) string {
+	return geminiStartTaskScriptWithModelFor(target, title, text, "", at)
+}
+
+// geminiStartTaskScriptWithModelFor opens a new conversation for target (/u/<n>/app with strict email verification and
+// index drift healing for multi-account bindings), switches it to 任务 mode, selects model (when non-empty) and
+// verifies both Task mode and model before sending text as its first message.
+func geminiStartTaskScriptWithModelFor(target geminiAccountTarget, title, text, model string, at int64) string {
+	args, _ := json.Marshal(map[string]any{
+		"text":         text,
+		"title":        title,
+		"model":        strings.TrimSpace(model),
+		"at":           at,
+		"max":          geminiStartedMax,
+		"answerWaitMs": geminiAnswerWaitMs,
+		"budgetMs":     int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
+		"targetEmail":  target.email,
+		"authUser":     target.authUser,
+		"scoped":       target.hasExplicitAccount(),
+	})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
-const STARTED_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, TASK_MODE = %q;
+const STARTED_KEY = %q, LEGACY_STARTED_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, TASK_MODE = %q;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const T0 = Date.now();
 const left = () => Math.max(0, ARGS0.budgetMs - (Date.now() - T0));
@@ -173,21 +198,38 @@ const waitIdle = async (ms) => {
   return true;
 };
 %s
-// Steps 1 to 3 type nothing: whatever fails there (a page that does not load, no composer) did not send.
+%s
+%s
+let resolvedAuthUser = null;
+// Steps 1 to 3 type nothing: whatever fails there (a page that does not load, no composer, wrong account) did not send.
 const prep = await (async () => {
 try {
 // 1. Not under an answer being written in this tab.
 if ((await onGemini()) && !(await waitIdle(30000))) return { error: "busy" };
-// 2. A new conversation.
-await page.goto("https://gemini.google.com/app");
-await page.waitForLoadState("domcontentloaded").catch(() => {});
-const signedIn = await page.evaluate(() => {
+// 2. A new conversation in the target account.
+if (ARGS0.scoped) {
+  const acct = await __ensureGeminiAccount(page, ARGS0.targetEmail, ARGS0.authUser, "/app", false);
+  if (!acct || acct.error) return { error: (acct && acct.error) || "auth" };
+  resolvedAuthUser = acct.authUser;
+} else {
+  await page.goto("https://gemini.google.com/app");
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+}
+const signedIn = await page.evaluate(([wantEmail, wantAuthUser]) => {
 %s
-  return __humanCheck() ? "human check" :
-    location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
-});
-if (signedIn === "human check") return { error: "human check" };
-if (!signedIn) return { error: "auth" };
+%s
+  if (__humanCheck()) return "human check";
+  if (location.hostname !== "gemini.google.com" || !(window.WIZ_global_data && window.WIZ_global_data.SNlM0e)) return "auth";
+  if (wantEmail) {
+    const info = __accountInfo();
+    if (info.email !== wantEmail) return "account mismatch";
+  } else if (typeof wantAuthUser === "number" && wantAuthUser >= 0) {
+    const info = __accountInfo();
+    if (info.authUser !== wantAuthUser) return "account mismatch";
+  }
+  return "ok";
+}, [ARGS0.targetEmail, resolvedAuthUser]);
+if (signedIn !== "ok") return { error: signedIn };
 const look = () => page.evaluate(([sel, query, queryText]) => {
   const qs = [...document.querySelectorAll(query)];
   const lastQ = qs[qs.length - 1];
@@ -217,13 +259,23 @@ if (mode !== "on") {
   }
   if (mode !== "on") return { error: "task mode", mode };
 }
-return { look };
+// 3.5. Target model (if requested), strictly after Task mode so switching modes never resets it.
+let selectedModel = "";
+if (ARGS0.model) {
+  const picked = await __selectGeminiModel(page, ARGS0.model, left);
+  if (!picked || picked.error) return { error: (picked && picked.error) || "model unavailable", detail: picked && picked.detail };
+  selectedModel = picked.model || ARGS0.model;
+  // Selecting a model must not silently drop Task mode.
+  if ((await taskMode()) !== "on") return { error: "task mode", mode: "lost" };
+}
+return { look, selectedModel };
 } catch (e) {
   return { error: "not sent", cause: String((e && e.message) || e) };
 }
 })();
 if (prep.error) return prep;
 const look = prep.look;
+let selectedModel = prep.selectedModel || "";
 // 4. Type and send.
 const settle = async () => {
   let prev = null;
@@ -265,6 +317,14 @@ if ((await taskMode()) !== "on") {
   await setDraft("");
   return { error: "task mode", mode: "lost" };
 }
+if (ARGS0.model) {
+  const chk = await __verifyGeminiModel(page, selectedModel || ARGS0.model);
+  if (!chk.ok) {
+    await setDraft("");
+    return { error: "model unavailable", detail: "lost" };
+  }
+  if (chk.current) selectedModel = chk.current;
+}
 const want = norm(ARGS0.text);
 const went = (now) => now.turns > 0 && norm(now.last) === want;
 const clicked = await page.click("loc=css:" + SEND, { timeout: 3000 }).then(() => true).catch(() => false);
@@ -286,16 +346,18 @@ if (!went(now)) {
   }
   return { sent: false, clicked };
 }
-// 5. The new task's id, kept among the started tasks before the answer is waited for.
-const keep = (id) => page.evaluate(([k, e, max]) => {
+// 5. The new task's id, kept among the account's started tasks before the answer is waited for.
+const keep = (id) => page.evaluate(([k, lk, e, max]) => {
+%s
+%s
   try {
     let list = [];
-    try { list = JSON.parse(localStorage.getItem(k) || "[]"); } catch (x) {}
+    try { list = JSON.parse(__readScoped(k, lk) || "[]"); } catch (x) {}
     if (!Array.isArray(list)) list = [];
     list = [e, ...list.filter(t => t && t.id !== e.id)].slice(0, max);
-    localStorage.setItem(k, JSON.stringify(list));
+    __writeScoped(k, JSON.stringify(list));
   } catch (x) {}
-}, [STARTED_KEY, { id, at: ARGS0.at, title: ARGS0.title }, ARGS0.max]).catch(() => {});
+}, [STARTED_KEY, LEGACY_STARTED_KEY, { id, at: ARGS0.at, title: ARGS0.title }, ARGS0.max]).catch(() => {});
 const pathID = async () => ((await look()).path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
 let kept = "";
 for (let i = 0; i < 10 && !kept && left() > 0; i++) {
@@ -329,9 +391,12 @@ const found = await page.evaluate(async ([want, since]) => {
 }, [want, ARGS0.at - 120000]).catch(() => ({ conv: "", turn: "" }));
 const conv = found.conv || kept;
 if (conv && conv !== kept) await keep(conv);
-return { sent: true, clicked, answered, id: found.turn || "", conversation: conv };
-`, args, geminiStartedKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiTaskModeSel,
-		geminiTaskModeJS, geminiHumanCheckJS, geminiPrelude)
+const out = { sent: true, clicked, answered, id: found.turn || "", conversation: conv };
+if (selectedModel) out.model = selectedModel;
+if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+return out;
+`, args, target.startedKey, geminiStartedKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiTaskModeSel,
+		geminiTaskModeJS, geminiEnsureAccountHelpersJS(), geminiModelPickerHelpersJS(), geminiHumanCheckJS, geminiAccountInfoJS, geminiAccountInfoJS, geminiStorageJS, geminiPrelude)
 }
 
 // geminiStartedTasks is the started tasks the page answered, by id (the first, newest, of an id kept twice).

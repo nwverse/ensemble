@@ -111,11 +111,18 @@ func (g *geminiHub) surface(t *testing.T, id string) surface {
 	page := render(t, g.h, pageState{Page: pageAccount, Account: id})
 	var rows []string
 	for _, sec := range page.Sections {
+		hasNow := false
+		for _, it := range sec.Items {
+			if it.Title == "现在" {
+				hasNow = true
+				break
+			}
+		}
 		for _, c := range sec.Items {
 			switch {
 			case c.Title == "现在":
 				rows = append(rows, "现在 "+c.Value+" ["+c.Badge.Text+"]")
-			case c.Type == "text" && len(sec.Items) > 3 && sec.Items[1].Title == "现在":
+			case c.Type == "text" && len(sec.Items) > 3 && hasNow:
 				rows = append(rows, c.Text)
 			}
 		}

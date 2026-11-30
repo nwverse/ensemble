@@ -100,6 +100,8 @@ func reasonWords(l lang, why string) string {
 	case provider.CodeNetworkError, "SYNC_FAILED":
 		return l.t("连不上对方：请确认网络正常（用电脑浏览器的，确认那台电脑开着并在线），稍后再试。",
 			"Could not reach the service: check the network (for a browser account, that the computer is on and online) and try again.")
+	case provider.CodeModelUnavailable:
+		return l.t("这个账号不支持选择模型，或指定的模型当前不可用。", "This account does not support choosing a model, or the requested model is currently unavailable.")
 	case provider.CodeUpstreamError, provider.CodeUnavailable, provider.CodeBadResponse, provider.CodeRequestFailed:
 		return l.t("对方网站暂时出错了，请稍后再试。", "The service had a problem; try again later.")
 	}

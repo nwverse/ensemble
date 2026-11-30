@@ -43,6 +43,7 @@ func TestGeminiSelectorsHoldOnRecordedPages(t *testing.T) {
 		want map[string]int // page → matches; pages not named: 0
 	}{
 		{geminiComposerSel, "composer", map[string]int{"new-chat.html": 1, "conversation-idle.html": 1, "conversation-typed.html": 1, "conversation-answering.html": 1, "conversation-answered.html": 1}},
+		{geminiModelButtonSel, "model picker button", map[string]int{"new-chat.html": 1, "conversation-idle.html": 1, "conversation-typed.html": 1, "conversation-answering.html": 1, "conversation-answered.html": 1}},
 		{geminiSendSel, "send button", map[string]int{"conversation-typed.html": 1}},
 		{geminiStopSel, "stop button", map[string]int{"conversation-answering.html": 1}},
 		{geminiChatModeSel, "对话 mode", map[string]int{"new-chat.html": 1}},
@@ -67,6 +68,12 @@ func TestGeminiSelectorsHoldOnRecordedPages(t *testing.T) {
 	taskMode := querySelectorAll(loadGeminiPage(t, "new-chat.html"), geminiTaskModeSel)
 	if len(taskMode) != 1 || strings.TrimSpace(nodeText(taskMode[0])) != "任务" || attr(taskMode[0], "aria-pressed") != "false" {
 		t.Errorf("任务 mode: %d matches", len(taskMode))
+	}
+	modelBtn := querySelectorAll(loadGeminiPage(t, "new-chat.html"), geminiModelButtonSel)
+	if len(modelBtn) != 1 || attr(modelBtn[0], "aria-controls") == "" {
+		t.Errorf("model picker button: %d matches", len(modelBtn))
+	} else if primary := querySelectorAll(modelBtn[0], ".picker-primary-text"); len(primary) != 1 || strings.TrimSpace(nodeText(primary[0])) != "Hydrogen" {
+		t.Errorf("model picker primary text: %d matches", len(primary))
 	}
 	sparkSwitch := querySelectorAll(loadGeminiPage(t, "gemini-spark.html"), geminiInternetSwitchSel)
 	if len(sparkSwitch) != 1 || attr(sparkSwitch[0], "aria-checked") != "true" || attr(sparkSwitch[0], "aria-label") != "远程计算机的网络访问权限" {

@@ -97,14 +97,17 @@ type geminiComputerStatePayload struct {
 	SessionID    string `json:"sessionId"`
 	SessionTitle string `json:"sessionTitle"`
 	ComputerBusy bool   `json:"computerBusy"`
+	AuthUser     *int   `json:"authUser"`
 }
 
 // boxState reads Gemini's remote computer settings (W8adn / GetVmSettings and any /gemini-spark DOM present) and active
 // task counts (MaZiqc) read-only without navigating an active conversation or sending any message.
 func (geminiSite) boxState(ctx context.Context, a *Adapter, credential string) (provider.BoxState, error) {
+	target := a.geminiTarget(credential)
 	var r geminiComputerStatePayload
-	script := geminiScript(geminiOrigin+"/app", map[string]any{
-		"key":         geminiComputerKey,
+	script := geminiScriptFor(target, map[string]any{
+		"key":         target.computerKey,
+		"legacyKey":   geminiComputerKey,
 		"composerSel": geminiComposerSel,
 		"taskSel":     geminiTaskModeSel,
 		"agentSel":    geminiAgentSettingsSel,
@@ -127,10 +130,10 @@ func (geminiSite) boxState(ctx context.Context, a *Adapter, credential string) (
       taskMode = agentRoot.classList.contains("is-remy-user") || !!document.querySelector(ARGS.disableSel);
     } else if (document.querySelector(ARGS.taskSel)) {
       taskMode = true;
-    } else if (document.querySelector("chat-spark-toggle") || (location.pathname === "/app" && document.querySelector(ARGS.composerSel))) {
+    } else if (document.querySelector("chat-spark-toggle") || (/^(?:\/u\/\d+)?\/app\/?$/.test(location.pathname) && document.querySelector(ARGS.composerSel))) {
       taskMode = false;
     }
-    const kept = (() => { try { return String(localStorage.getItem(ARGS.key) || ""); } catch (e) { return ""; } })().replace(/^c_/, "").trim();
+    const kept = __readScoped(ARGS.key, ARGS.legacyKey).replace(/^c_/, "").trim();
     const running = await __tasks([2], 30);
     const waiting = await __tasks([3, 5], 30);
     const ready = await __tasks([4], 30);
@@ -162,10 +165,11 @@ func (geminiSite) boxState(ctx context.Context, a *Adapter, credential string) (
 	if err := geminiError(r.Error); err != nil {
 		return provider.BoxState{}, err
 	}
-	return geminiBuildBoxState(r), nil
+	a.noteAuthUser(target.cred, r.AuthUser)
+	return geminiBuildBoxState(target.effectivePrefix(r.AuthUser), r), nil
 }
 
-func geminiBuildBoxState(r geminiComputerStatePayload) provider.BoxState {
+func geminiBuildBoxState(prefix string, r geminiComputerStatePayload) provider.BoxState {
 	state := "stopped"
 	switch {
 	case r.TaskMode != nil && !*r.TaskMode:
@@ -178,7 +182,7 @@ func geminiBuildBoxState(r geminiComputerStatePayload) provider.BoxState {
 	sid := strings.TrimPrefix(strings.TrimSpace(r.SessionID), "c_")
 	sessionURL := ""
 	if sid != "" {
-		sessionURL = geminiOrigin + "/app/" + sid
+		sessionURL = geminiAppURL(prefix, sid)
 	}
 	return provider.BoxState{
 		State:          state,
@@ -189,7 +193,7 @@ func geminiBuildBoxState(r geminiComputerStatePayload) provider.BoxState {
 		Running:        r.Running,
 		Waiting:        r.Waiting,
 		Ready:          r.Ready,
-		SettingsURL:    geminiSparkURL,
+		SettingsURL:    geminiSparkURLFor(prefix),
 		SessionID:      sid,
 		SessionTitle:   strings.TrimSpace(r.SessionTitle),
 		SessionURL:     sessionURL,
@@ -205,6 +209,7 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 	if cmd == "" {
 		return provider.ComputerRunResult{}, errors.New("empty command")
 	}
+	target := a.geminiTarget(credential)
 	prompt := geminiComputerPrompt(cmd)
 	start := time.Now()
 	var r struct {
@@ -215,8 +220,9 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 		ID           string `json:"id"`
 		Conversation string `json:"conversation"`
 		Answer       string `json:"answer"`
+		AuthUser     *int   `json:"authUser"`
 	}
-	if err := a.runSend(ctx, credential, geminiComputerRunScript(prompt), &r); err != nil {
+	if err := a.runSend(ctx, credential, geminiComputerRunScriptFor(target, prompt), &r); err != nil {
 		var pe *provider.Error
 		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed {
 			return provider.ComputerRunResult{}, err
@@ -229,7 +235,7 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 	}
 	dur := time.Since(start).Milliseconds()
 	switch r.Error {
-	case "auth", "no task":
+	case "auth", "account mismatch", "no task":
 		return provider.ComputerRunResult{}, geminiError(r.Error)
 	case "human check", "http 429":
 		return provider.ComputerRunResult{}, geminiError(r.Error)
@@ -247,10 +253,12 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 			Error:      code,
 		}, nil
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
+	prefix := target.effectivePrefix(r.AuthUser)
 	sid := strings.TrimPrefix(strings.TrimSpace(r.Conversation), "c_")
 	sessionURL := ""
 	if sid != "" {
-		sessionURL = geminiOrigin + "/app/" + sid
+		sessionURL = geminiAppURL(prefix, sid)
 	}
 	turnID := strings.TrimSpace(r.ID)
 	if turnID != "" {
@@ -269,18 +277,27 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 	}, nil
 }
 
-// geminiComputerRunScript sends a prompt into the dedicated remote-computer task conversation (kept under
-// localStorage[geminiComputerKey]), switching any new conversation to 任务 (Tasks, data-value="40") mode, waiting for
-// the remote computer's answer, and reading the answer back from hNvQHb. It never reads or writes geminiMainKey.
+// geminiComputerRunScript sends a prompt into the dedicated remote-computer task conversation on the default account.
 func geminiComputerRunScript(text string) string {
+	return geminiComputerRunScriptFor(geminiLegacyTarget(), text)
+}
+
+// geminiComputerRunScriptFor sends a prompt into the dedicated remote-computer task conversation (kept under
+// target.computerKey), switching any new conversation to 任务 (Tasks, data-value="40") mode, waiting for the remote
+// computer's answer, and reading the answer back from hNvQHb. For multi-account bindings it resolves /u/<n> (with
+// email drift healing) and refuses with "account mismatch" if the page belongs to another Google account.
+func geminiComputerRunScriptFor(target geminiAccountTarget, text string) string {
 	args, _ := json.Marshal(map[string]any{
 		"text":         text,
 		"answerWaitMs": geminiAnswerWaitMs,
 		"budgetMs":     int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
+		"targetEmail":  target.email,
+		"authUser":     target.authUser,
+		"scoped":       target.hasExplicitAccount(),
 	})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
-const COMP_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, TASK_MODE = %q;
+const COMP_KEY = %q, LEGACY_COMP_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, TASK_MODE = %q;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const T0 = Date.now();
 const left = () => Math.max(0, ARGS0.budgetMs - (Date.now() - T0));
@@ -295,28 +312,53 @@ const waitIdle = async (ms) => {
   }
   return true;
 };
+%s
 // 1. Wait if an answer is currently being written in this tab.
 if ((await onGemini()) && !(await waitIdle(30000))) return { error: "busy" };
-// 2. Resolve the dedicated remote-computer task conversation from COMP_KEY (never MAIN_KEY).
-if (!(await onGemini())) {
-  await page.goto("https://gemini.google.com/app");
+// 2. Resolve the target account (/u/<n> and email) and dedicated remote-computer conversation (never MAIN_KEY).
+let baseApp = "https://gemini.google.com/app";
+let resolvedAuthUser = null;
+if (ARGS0.scoped) {
+  const acct = await __ensureGeminiAccount(page, ARGS0.targetEmail, ARGS0.authUser, "/app", true);
+  if (!acct || acct.error) return { error: (acct && acct.error) || "auth" };
+  resolvedAuthUser = acct.authUser;
+  baseApp = "https://gemini.google.com/u/" + resolvedAuthUser + "/app";
+} else if (!(await onGemini())) {
+  await page.goto(baseApp);
   await page.waitForLoadState("domcontentloaded").catch(() => {});
 }
-let target = await page.evaluate((k) => { try { return String(localStorage.getItem(k) || ""); } catch (e) { return ""; } }, COMP_KEY).catch(() => "");
+let target = await page.evaluate(([k, lk]) => {
+%s
+%s
+  return __readScoped(k, lk);
+}, [COMP_KEY, LEGACY_COMP_KEY]).catch(() => "");
 target = String(target || "").replace(/^c_/, "").trim();
 const fresh = !target;
 const here = String(await Promise.resolve().then(() => page.url()).catch(() => "")).replace(/[?#].*$/, "");
-if (fresh || here !== "https://gemini.google.com/app/" + target) {
-  await page.goto("https://gemini.google.com/app" + (target ? "/" + target : ""));
+const wantURL = baseApp + (target ? "/" + target : "");
+const canonicalZeroURL = resolvedAuthUser === 0 ? ("https://gemini.google.com/app" + (target ? "/" + target : "")) : "";
+if (fresh || (here !== wantURL && (!canonicalZeroURL || here !== canonicalZeroURL))) {
+  await page.goto(wantURL);
   await page.waitForLoadState("domcontentloaded").catch(() => {});
+  if (ARGS0.scoped) await __waitGeminiReady(page, 5000);
 }
-const signedIn = await page.evaluate(() => {
+const checkSignedIn = async () => page.evaluate(([wantEmail, wantAuthUser]) => {
 %s
-  return __humanCheck() ? "human check" :
-    location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
-});
-if (signedIn === "human check") return { error: "human check" };
-if (!signedIn) return { error: "auth" };
+%s
+  if (__humanCheck()) return { error: "human check" };
+  const ok = location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
+  if (!ok) return { error: "auth" };
+  if (wantEmail) {
+    const info = __accountInfo();
+    if (info.email !== wantEmail) return { error: "account mismatch" };
+  } else if (typeof wantAuthUser === "number" && wantAuthUser >= 0) {
+    const info = __accountInfo();
+    if (info.authUser !== wantAuthUser) return { error: "account mismatch" };
+  }
+  return { ok: true };
+}, [ARGS0.targetEmail, resolvedAuthUser]);
+const signedIn = await checkSignedIn();
+if (signedIn.error) return { error: signedIn.error };
 const look = () => page.evaluate(([sel, query, queryText]) => {
   const qs = [...document.querySelectorAll(query)];
   const lastQ = qs[qs.length - 1];
@@ -336,9 +378,14 @@ if (!fresh) {
     before = await look();
   }
   if (before.turns === 0) {
-    // Kept computer task conversation was deleted: open a fresh one on /app.
-    await page.goto("https://gemini.google.com/app");
+    // Kept computer task conversation was deleted: open a fresh one in this account.
+    await page.goto(baseApp);
     await page.waitForLoadState("domcontentloaded").catch(() => {});
+    if (ARGS0.scoped) {
+      await __waitGeminiReady(page, 5000);
+      const recheck = await checkSignedIn();
+      if (recheck.error) return { error: recheck.error };
+    }
     await page.waitForSelector("loc=css:" + SEL, { state: "visible", timeout: 15000 });
     before = await look();
     before.fresh = true;
@@ -460,9 +507,11 @@ let answer = found.answer || "";
 if (isNew && conv && conv !== kept) {
   await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [COMP_KEY, conv]).catch(() => {});
 }
-return { sent: true, clicked, answered, id: turn, conversation: conv, answer };
-`, args, geminiComputerKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiTaskModeSel,
-		geminiHumanCheckJS, geminiPrelude)
+const out = { sent: true, clicked, answered, id: turn, conversation: conv, answer };
+if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+return out;
+`, args, target.computerKey, geminiComputerKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiTaskModeSel,
+		geminiEnsureAccountHelpersJS(), geminiAccountInfoJS, geminiStorageJS, geminiHumanCheckJS, geminiAccountInfoJS, geminiPrelude)
 }
 
 // extractGeminiComputerOutput extracts clean shell stdout/stderr from a Gemini task-mode Markdown reply.

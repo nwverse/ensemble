@@ -81,6 +81,18 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 		}
 		patch.Status, patch.LastError = &st, &empty
 	}
+	var cleanDefaultModel *string
+	if p.DefaultModel != nil {
+		m, err := ValidateModelName(*p.DefaultModel)
+		if err != nil {
+			return protocol.Account{}, err
+		}
+		if m != "" && !s.SupportsModels(a.Provider) {
+			return protocol.Account{}, protocol.Unsupported("this provider does not support selecting a model").
+				Because(provider.CodeModelUnavailable)
+		}
+		cleanDefaultModel = &m
+	}
 	prevControl, _ := ParseControl(a.AssistantControl)
 	now := s.now()
 	if err := s.store.UpdateAccount(ctx, a.AccountID, patch, now); err != nil {
@@ -113,6 +125,11 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 	}
 	if p.Inbox != nil {
 		if err := s.SetInboxAccount(ctx, a.AccountID, *p.Inbox); err != nil {
+			return protocol.Account{}, err
+		}
+	}
+	if cleanDefaultModel != nil {
+		if err := s.setAccountDefaultModel(ctx, a.AccountID, *cleanDefaultModel); err != nil {
 			return protocol.Account{}, err
 		}
 	}
@@ -521,6 +538,10 @@ func (s *Space) CanStart(providerName string) bool {
 func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams) (protocol.Session, error) {
 	text := strings.TrimSpace(p.Text)
 	title := strings.TrimSpace(p.Title)
+	explicitModel, err := ValidateModelName(p.Model)
+	if err != nil {
+		return protocol.Session{}, err
+	}
 	switch {
 	case p.AccountID == "":
 		return protocol.Session{}, badInput("account_id is required")
@@ -548,6 +569,15 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		return protocol.Session{}, protocol.Unsupported("club.sessions.start: provider does not support starting sessions").
 			Because(protocol.ReasonProviderUnavailable)
 	}
+	effectiveModel := explicitModel
+	if effectiveModel == "" {
+		effectiveModel = s.AccountDefaultModel(ctx, acct.AccountID)
+	}
+	scOpts, hasOpts := adapter.(provider.SessionCreatorWithOptions)
+	if effectiveModel != "" && (!hasOpts || !provider.SupportsModels(adapter)) {
+		return protocol.Session{}, protocol.Unsupported("this provider does not support selecting a model").
+			Because(provider.CodeModelUnavailable)
+	}
 	cred, found, err := s.vault.Get(ctx, acct.AccountID)
 	if err != nil {
 		return protocol.Session{}, err
@@ -560,6 +590,10 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		res  provider.SendResult
 	}
 	out, err := callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (createOut, error) {
+		if hasOpts {
+			rs, sr, e := scOpts.CreateSessionWithOptions(ctx, c, text, provider.StartOptions{Title: title, Model: effectiveModel})
+			return createOut{rs, sr}, e
+		}
 		rs, sr, e := sc.CreateSession(ctx, c, title, text)
 		return createOut{rs, sr}, e
 	})
@@ -567,6 +601,11 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		return protocol.Session{}, protocol.Failure(provider.CodeOf(err), "start session failed: "+provider.CodeOf(err))
 	}
 	s.noteQuota(acct.AccountID, out.res.Quota)
+	if usedModel := strings.TrimSpace(out.res.Model); usedModel != "" {
+		s.noteCurrentModel(ctx, acct.AccountID, usedModel)
+	} else if usedModel = strings.TrimSpace(out.sess.Ref["model"]); usedModel != "" {
+		s.noteCurrentModel(ctx, acct.AccountID, usedModel)
+	}
 	rows := sessionRows(acct, []provider.RemoteSession{out.sess})
 	if _, err := s.store.UpsertSessions(ctx, rows, s.now()); err != nil {
 		return protocol.Session{}, err

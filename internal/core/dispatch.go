@@ -101,6 +101,8 @@ func (s *Space) callClub(ctx context.Context, method string, params json.RawMess
 			}
 			return s.Account(ctx, p.AccountID)
 		})
+	case protocol.MethodClubAccountsModels:
+		return call(params, func(p protocol.AccountParams) (any, error) { return s.RefreshAccountModels(ctx, p) })
 	case protocol.MethodClubLive:
 		return call(params, func(p protocol.SessionParams) (any, error) { return s.Live(ctx, p) })
 	case protocol.MethodClubSettingsGet:

@@ -105,6 +105,12 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 		recheck = l.t("「添加」", "\"Add\"")
 	case pairBrowser:
 		recheck = l.t("「检查登录并添加」", "\"Check sign-in and add\"")
+	case pairGeminiDiscover:
+		recheck = l.t("「查找已登录的 Google 账号」", "\"Find signed-in Google accounts\"")
+	case pairGeminiRefind:
+		recheck = l.t("「重新查找」", "\"Find again\"")
+	case pairGeminiAdd:
+		recheck = l.t("「添加所选账号」", "\"Add selected\"")
 	}
 	// later is what happens next by itself: a paired account is tried again on its own, a pairing is not.
 	later := l.t("不用处理，稍后会自动再试", "nothing to do; it is tried again later on its own")
@@ -172,6 +178,12 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 		p.Short = l.t("对方限流", "rate limited")
 		p.What = l.t(label+" 说请求太多，暂时限流了。", label+" says there were too many requests and is limiting them for now.")
 		p.Do = l.t(later+"。", later+".")
+	case code == provider.CodeModelUnavailable:
+		p.Short = l.t("找不到或切不到指定模型", "model unavailable")
+		p.What = l.t(label+" 没能切换到指定的模型（这个账号可能没有该模型，或页面未能选中），所以没有发出去，也没有改用别的模型。",
+			label+" could not switch to the requested model (it may not be offered on this account, or the page did not select it), so nothing was sent and no fallback model was used.")
+		p.Do = l.t("请打开账号页点「刷新可用模型」确认可用模型名，再重试。",
+			"Open the account page, tap Refresh models to check the available names, and try again.")
 	case code == provider.CodeNotFound:
 		p.Short = l.t("找不到", "not found")
 		p.What = l.t(label+" 上找不到要找的内容（可能已删除，或这个账号下还没有）。", label+" has nothing at that address (deleted, or not made yet).")
@@ -220,7 +232,7 @@ func providerCode(code string) bool {
 	switch code {
 	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNotFound, provider.CodeUnavailable,
 		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeUpstreamError, provider.CodeRequestFailed,
-		provider.CodeHumanCheck:
+		provider.CodeHumanCheck, provider.CodeModelUnavailable:
 		return true
 	}
 	return false
@@ -304,16 +316,24 @@ func basicPlace(acct protocol.Account) place {
 }
 
 // The pairing pages a failed pairing's words send the user back to, by their button: 「添加」 on the key page
-// (pairView), 「检查登录并添加」 on the browser one (browserPairView).
+// (pairView), 「检查登录并添加」 on the browser one (browserPairView), and Gemini's discovery / multi-account add
+// buttons.
 const (
-	pairKey     = "key"
-	pairBrowser = "browser"
+	pairKey            = "key"
+	pairBrowser        = "browser"
+	pairGeminiDiscover = "gemini_discover"
+	pairGeminiRefind   = "gemini_refind"
+	pairGeminiAdd      = "gemini_add"
 )
 
 // pairPlace is where a browser pairing on rawChoice (the machine field) would have lived.
 func (a *accounts) pairPlace(ctx context.Context, providerName, rawChoice string) place {
+	return a.pairPlaceMode(ctx, providerName, rawChoice, pairBrowser)
+}
+
+func (a *accounts) pairPlaceMode(ctx context.Context, providerName, rawChoice, mode string) place {
 	cred := parseMachineChoice(rawChoice)
-	w := place{Provider: providerName, Browser: true, Pairing: pairBrowser, Backend: cred.Backend}
+	w := place{Provider: providerName, Browser: true, Pairing: mode, Backend: cred.Backend}
 	if cred.MachineID != "" {
 		newPlacer(nil, a.browser).name(ctx, &w, cred.MachineID)
 	}

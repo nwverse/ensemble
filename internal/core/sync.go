@@ -158,7 +158,11 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if !s.syncable(ctx, id) {
 				return nil
 			}
-			if listChanged, err = s.store.UpsertSessions(ctx, keptAvatars(knownRanks(sessionRows(acct, remote), remote, before), remote, before), s.now()); err != nil {
+			latestBefore := before
+			if freshRows, err := s.store.AccountSessions(ctx, id); err == nil {
+				latestBefore = freshRows
+			}
+			if listChanged, err = s.store.UpsertSessions(ctx, keptModels(keptAvatars(knownRanks(sessionRows(acct, remote), remote, before), remote, before), latestBefore), s.now()); err != nil {
 				return storeError{err}
 			}
 			if sessions, err = s.store.AccountSessions(ctx, id); err != nil {
@@ -239,6 +243,9 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		}
 		if only == "" {
 			s.refreshQuota(ctx, id, adapter, cred, forceQuota)
+			if s.refreshModels(ctx, id, adapter, cred, forceQuota) {
+				listChanged++
+			}
 		}
 		return nil
 	}()
@@ -352,6 +359,34 @@ func keptAvatars(rows []store.Session, remote []provider.RemoteSession, before [
 	for i := range rows {
 		if remote[i].AvatarPending && rows[i].AvatarURL == "" {
 			rows[i].AvatarURL = had[rows[i].SessionKey]
+		}
+	}
+	return rows
+}
+
+// keptModels preserves a session's recorded Ref["model"] (e.g. from StartSession) when a subsequent sidebar sync
+// does not report a model per session.
+func keptModels(rows []store.Session, before []store.Session) []store.Session {
+	had := make(map[string]string, len(before))
+	for _, x := range before {
+		if m := strings.TrimSpace(x.Ref["model"]); m != "" {
+			had[x.SessionKey] = m
+		}
+	}
+	if len(had) == 0 {
+		return rows
+	}
+	for i := range rows {
+		if strings.TrimSpace(rows[i].Ref["model"]) != "" {
+			continue
+		}
+		if m := had[rows[i].SessionKey]; m != "" {
+			ref := make(map[string]string, len(rows[i].Ref)+1)
+			for k, v := range rows[i].Ref {
+				ref[k] = v
+			}
+			ref["model"] = m
+			rows[i].Ref = ref
 		}
 	}
 	return rows

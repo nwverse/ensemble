@@ -44,6 +44,7 @@ type Space struct {
 
 	mu             sync.Mutex
 	sshMu          sync.Mutex
+	modelsMu       sync.Mutex
 	syncing        map[string]*flight[struct{}]
 	refreshing     map[string]*flight[string]
 	fetchedAt      map[string]int64
@@ -176,15 +177,38 @@ func (s *Space) accountViewWithBackends(ctx context.Context, a store.Account, ba
 	}
 	control, _ := ParseControl(a.AssistantControl)
 	now := s.now()
+	curModel, availModels, modelsCheckedAt := s.AccountModelCatalog(ctx, a.AccountID)
 	return protocol.Account{AccountID: a.AccountID, Provider: a.Provider, DisplayName: cmp.Or(titles.zh[a.AccountID], names.Title(names.Default, a.Provider, a.DisplayName, a.NameSource)),
 		DisplayNameEn: cmp.Or(titles.en[a.AccountID], names.Title("en", a.Provider, a.DisplayName, a.NameSource)),
 		OwnerName:     ownerName(a),
-		Email:         names.Email(a.Provider, a.DisplayName, a.NameSource),
+		Email:         accountEmail(a),
 		Status:        a.Status, ExternalAccountID: a.ExternalAccountID, LastSyncedAt: a.LastSyncedAt, LastError: a.LastError,
 		SessionCount: len(sessions), AssistantControl: string(control), AssistantBackend: backends[a.AccountID],
 		InboxOff: s.InboxAccountsOff(ctx)[a.AccountID], ShowQuota: a.ShowQuota, QuotaDisplay: a.QuotaDisplay, Quota: s.quotaView(a, now),
-		Usage:     s.accountUsage(ctx, a.AccountID, now),
-		AvatarURL: ownAvatar(sessions)}, nil
+		Usage:           s.accountUsage(ctx, a.AccountID, now),
+		AvatarURL:       ownAvatar(sessions),
+		DefaultModel:    s.AccountDefaultModel(ctx, a.AccountID),
+		CurrentModel:    curModel,
+		AvailableModels: availModels,
+		ModelsCheckedAt: modelsCheckedAt}, nil
+}
+
+// accountEmail is the account's email address when known: first from a shortened email alias (names.Email), and for
+// Gemini accounts also from ExternalAccountID ("gemini:<email>") so legacy single-account rows, name+email titles and
+// owner-renamed Gemini accounts still expose which Google account they belong to.
+func accountEmail(a store.Account) string {
+	if e := names.Email(a.Provider, a.DisplayName, a.NameSource); e != "" {
+		return e
+	}
+	if a.Provider == "gemini_tasks" {
+		if e, ok := strings.CutPrefix(strings.TrimSpace(a.ExternalAccountID), "gemini:"); ok {
+			e = strings.ToLower(strings.TrimSpace(e))
+			if strings.Contains(e, "@") && !strings.ContainsAny(e, " \t\n") {
+				return e
+			}
+		}
+	}
+	return ""
 }
 
 // ownAvatar is the account's own picture as its service gave it: the one picture all its listed main conversations
@@ -233,7 +257,7 @@ func sessionView(r store.Session) protocol.Session {
 	return protocol.Session{SessionKey: r.SessionKey, AccountID: r.AccountID, Provider: r.Provider, Title: r.Title,
 		Kind: r.Kind, ParentSessionKey: r.ParentSessionKey, CanSend: r.CanSend, UnreadCount: r.UnreadCount,
 		RankTimeMs: r.RankTimeMs, AvatarURL: sessionAvatar(r), PreviewText: prefix16(r.PreviewText, previewChars),
-		PreviewIsMine: r.PreviewIsMine, OnTopRankTimeMs: r.OnTopRankTimeMs}
+		PreviewIsMine: r.PreviewIsMine, OnTopRankTimeMs: r.OnTopRankTimeMs, Model: strings.TrimSpace(r.Ref["model"])}
 }
 
 // sessionAvatar is a conversation's picture on Persona's Agents page (agentsrc.sessions avatarUrl, which the hub
@@ -386,6 +410,10 @@ func (s *Space) Send(ctx context.Context, p protocol.SendParams) (protocol.Messa
 	case len(utf16.Encode([]rune(text))) > protocol.MaxText:
 		return protocol.Message{}, badInput(fmt.Sprintf("text is longer than %d characters", protocol.MaxText))
 	}
+	explicitModel, err := ValidateModelName(p.Model)
+	if err != nil {
+		return protocol.Message{}, err
+	}
 	sess, err := s.requireSession(ctx, p.SessionKey)
 	if err != nil {
 		return protocol.Message{}, err
@@ -401,8 +429,8 @@ func (s *Space) Send(ctx context.Context, p protocol.SendParams) (protocol.Messa
 		return protocol.Message{}, protocol.Conflict("the account is paused").Because(protocol.ReasonAccountPaused)
 	}
 	now := s.now()
-	// Check idempotency before the quota guard so retrying an already-enqueued client_id returns the existing row
-	// (or CLIENT_ID_IN_USE) even if that send exhausted the account's allowance.
+	// Check idempotency before the model-capability and quota guards so retrying an already-enqueued client_id returns
+	// the existing row (or CLIENT_ID_IN_USE) even if provider settings or allowance changed since then.
 	if existing, ok, err := s.store.Outbox(ctx, p.ClientID); err != nil {
 		return protocol.Message{}, err
 	} else if ok {
@@ -410,6 +438,17 @@ func (s *Space) Send(ctx context.Context, p protocol.SendParams) (protocol.Messa
 			return protocol.Message{}, protocol.Conflict("client_id is in use in another session").Because(protocol.ReasonClientIDInUse)
 		}
 		return localMessage(existing), nil
+	}
+	effectiveModel := explicitModel
+	if effectiveModel == "" {
+		effectiveModel = s.AccountDefaultModel(ctx, sess.AccountID)
+	}
+	if effectiveModel != "" {
+		adapter, ok := s.club.opts.Registry.Get(sess.Provider)
+		if !ok || !provider.SupportsModels(adapter) {
+			return protocol.Message{}, protocol.Unsupported("this provider does not support selecting a model").
+				Because(provider.CodeModelUnavailable)
+		}
 	}
 	if q := s.quotaView(acct, now); quotaBlocksSend(q, now) {
 		return protocol.Message{}, protocol.Conflict(exhaustedSendMessage(acct, q, now)).Because(protocol.ReasonQuotaExhausted)
@@ -428,7 +467,7 @@ func (s *Space) Send(ctx context.Context, p protocol.SendParams) (protocol.Messa
 	if err := s.store.MarkRead(ctx, sess.SessionKey, now); err != nil {
 		return protocol.Message{}, err
 	}
-	settled := s.dispatch(ctx, row, sess)
+	settled := s.dispatchWithModel(ctx, row, sess, effectiveModel)
 	s.notify([]string{sess.SessionKey})
 	adapter, _ := s.club.opts.Registry.Get(sess.Provider)
 	switch settled.Status {
@@ -450,6 +489,10 @@ func wantsHistory(a provider.Adapter) bool {
 
 // dispatch claims a pending row and hands it to the provider once.
 func (s *Space) dispatch(ctx context.Context, row store.Outbox, sess store.Session) store.Outbox {
+	return s.dispatchWithModel(ctx, row, sess, "")
+}
+
+func (s *Space) dispatchWithModel(ctx context.Context, row store.Outbox, sess store.Session, model string) store.Outbox {
 	// The send outlives a caller that hangs up: its outcome must still be recorded.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
 	defer cancel()
@@ -460,7 +503,7 @@ func (s *Space) dispatch(ctx context.Context, row store.Outbox, sess store.Sessi
 		}
 		return row
 	}
-	status, code := s.attempt(ctx, claimed, sess)
+	status, code := s.attempt(ctx, claimed, sess, model)
 	if err := s.store.SettleOutbox(ctx, claimed.ClientID, status, code, s.now()); err != nil {
 		s.log().Warn("settle outbox failed", "space", s.name, "err", err)
 	}
@@ -469,7 +512,7 @@ func (s *Space) dispatch(ctx context.Context, row store.Outbox, sess store.Sessi
 }
 
 // attempt is one send at the provider: sent, unconfirmed or failed, and an error code.
-func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Session) (string, string) {
+func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Session, model string) (string, string) {
 	adapter, ok := s.club.opts.Registry.Get(sess.Provider)
 	cred, found, err := s.vault.Get(ctx, sess.AccountID)
 	if !ok || err != nil || !found {
@@ -481,8 +524,11 @@ func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Sessio
 			return protocol.LocalFailed, "HISTORY_UNAVAILABLE"
 		}
 	}
+	if model == "" && provider.SupportsModels(adapter) {
+		model = s.AccountDefaultModel(ctx, sess.AccountID)
+	}
 	ref := provider.SessionRef{ExternalID: sess.ExternalID, Ref: sess.Ref}
-	msg := provider.Outgoing{ClientID: row.ClientID, Text: row.Text}
+	msg := provider.Outgoing{ClientID: row.ClientID, Text: row.Text, Model: model}
 	res, err := adapter.Send(ctx, cred, ref, msg, sc)
 	if provider.CodeOf(err) == provider.CodeAuthFailed {
 		// A refused credential never reached the agent: one retry with a fresh one, same client id.
@@ -503,6 +549,18 @@ func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Sessio
 		return protocol.LocalFailed, code
 	}
 	s.noteQuota(sess.AccountID, res.Quota)
+	if usedModel := sanitizeModelText(res.Model, maxModelName); usedModel != "" {
+		s.noteCurrentModel(ctx, sess.AccountID, usedModel)
+		if cur, ok, err := s.store.Session(ctx, sess.SessionKey); err == nil && ok && cur.Ref["model"] != usedModel {
+			ref := make(map[string]string, len(cur.Ref)+1)
+			for k, v := range cur.Ref {
+				ref[k] = v
+			}
+			ref["model"] = usedModel
+			cur.Ref = ref
+			_, _ = s.store.UpsertSessions(ctx, []store.Session{cur}, s.now())
+		}
+	}
 	switch res.Status {
 	case provider.Sent:
 		if len(res.Messages) > 0 {
@@ -980,6 +1038,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
+	s.clearAccountModels(ctx, p.AccountID)
 	s.mu.Lock()
 	delete(s.quota, p.AccountID)
 	delete(s.quotaCheckedAt, p.AccountID)

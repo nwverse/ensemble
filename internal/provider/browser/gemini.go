@@ -99,8 +99,9 @@ const __humanCheck = () => {
 
 // geminiPrelude defines __rpc(id, args) inside the page: one batchexecute call with the page's token, answering the
 // RPC's decoded payload. It throws "human check" when Google's human verification stands in front of Gemini, "auth"
-// when the page is not signed in and "http <status>" on a failed request.
-const geminiPrelude = geminiHumanCheckJS + `
+// when the page is not signed in and "http <status>" on a failed request. When the page is at /u/<n>/..., __rpc
+// posts to /u/<n>/_/BardChatUi/data/batchexecute so multi-account sessions never hit account 0 by mistake.
+const geminiPrelude = geminiHumanCheckJS + geminiAccountInfoJS + geminiStorageJS + `
 const __wiz = () => {
   if (__humanCheck()) throw new Error("human check");
   const w = window.WIZ_global_data || {};
@@ -109,10 +110,11 @@ const __wiz = () => {
 };
 const __rpc = async (id, args) => {
   const w = __wiz();
-  const qs = new URLSearchParams({ rpcids: id, "source-path": location.pathname || "/app", bl: w.cfb2h || "", "f.sid": w.FdrFJe || "",
+  const prefix = __uPrefix();
+  const qs = new URLSearchParams({ rpcids: id, "source-path": location.pathname || (prefix + "/app"), bl: w.cfb2h || "", "f.sid": w.FdrFJe || "",
     hl: document.documentElement.lang || "en", _reqid: String(100000 + Math.floor(Math.random() * 800000)), rt: "c" });
   const body = new URLSearchParams({ "f.req": JSON.stringify([[[id, JSON.stringify(args), null, "generic"]]]), at: w.SNlM0e });
-  const r = await fetch("/_/BardChatUi/data/batchexecute?" + qs, { method: "POST", body, credentials: "include",
+  const r = await fetch(prefix + "/_/BardChatUi/data/batchexecute?" + qs, { method: "POST", body, credentials: "include",
     headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" } });
   if (r.status === 401 || r.status === 403) throw new Error("auth");
   // An RPC Google answers with its unusual-traffic page (redirected to /sorry, or a 429 carrying it) is the human
@@ -133,7 +135,7 @@ const __rpc = async (id, args) => {
   throw new Error("http 500");
 };
 const __busy = () => !!document.querySelector(` + "`" + geminiStopSel + "`" + `);
-const __mainID = () => { try { return String(localStorage.getItem("` + geminiMainKey + `") || ""); } catch (e) { return ""; } };
+const __mainID = () => __readScoped((typeof ARGS !== "undefined" && ARGS && ARGS.mainKey) || "` + geminiMainKey + `", "` + geminiMainKey + `");
 const __ms = t => Array.isArray(t) ? t[0] * 1000 + Math.floor((t[1] || 0) / 1e6) : 0;
 const __tasks = async (statuses, n) => {
   const v = await __rpc("MaZiqc", [n || 30, null, [null, null, 1, null, null, null, null, null, null, 1, null, statuses]]);
@@ -174,33 +176,78 @@ return __out;
 `, geminiStopSel, openJS(gotoURL, geminiStay), geminiPrelude, body, a, geminiStopSel)
 }
 
+// geminiScriptFor runs body against target: legacy credentials keep geminiScript's exact /app behavior, while
+// multi-account credentials route to /u/<n>/app, heal index drift by email, and abort with "account mismatch" if
+// the page does not belong to target.email.
+func geminiScriptFor(target geminiAccountTarget, args map[string]any, body string) string {
+	if args == nil {
+		args = map[string]any{}
+	}
+	if _, ok := args["mainKey"]; !ok {
+		args["mainKey"] = target.mainKey
+	}
+	if !target.hasExplicitAccount() {
+		return geminiScript(geminiOrigin+"/app", args, body)
+	}
+	args["targetEmail"] = target.email
+	a, _ := json.Marshal(args)
+	targetEmailJSON, _ := json.Marshal(target.email)
+	return fmt.Sprintf(`
+%s
+const __acct = await __ensureGeminiAccount(page, %s, %d, "/app", true);
+if (!__acct || __acct.error) return { error: (__acct && __acct.error) || "auth" };
+const __out = await page.evaluate(async (ARGS) => {
+%s
+  try {
+    if (ARGS && ARGS.targetEmail) {
+      const __cur = __accountInfo();
+      if (__cur.email !== ARGS.targetEmail) throw new Error("account mismatch");
+    }
+%s
+  } catch (e) {
+    return { error: String((e && e.message) || e) };
+  }
+}, %s);
+if (__out && typeof __out === "object" && !__out.error) {
+  __out.authUser = __acct.authUser;
+  __out.busy = await page.evaluate((stop) => !!document.querySelector(stop), %q).catch(() => false);
+}
+return __out;
+`, geminiEnsureAccountHelpersJS(), targetEmailJSON, target.authUser, geminiPrelude, body, a, geminiStopSel)
+}
+
 // geminiStay is any gemini.google.com page (openJS).
 const geminiStay = `^https://gemini\.google\.com/`
 
 // geminiError maps a script's error string to the provider's error, as dotsError does.
 func geminiError(msg string) error {
-	if msg == "no task" {
+	switch msg {
+	case "no task":
 		return &provider.Error{Code: provider.CodeNotFound}
+	case "account mismatch":
+		return &provider.Error{Code: provider.CodeAuthFailed}
+	case "model unavailable":
+		return &provider.Error{Code: provider.CodeModelUnavailable}
 	}
 	return dotsError(msg)
 }
 
 func (geminiSite) verify(ctx context.Context, a *Adapter, credential string) (provider.RemoteAccount, error) {
+	target := a.geminiTarget(credential)
 	var r struct {
-		Error string `json:"error"`
-		Email string `json:"email"`
-		Name  string `json:"name"`
-		Tasks int    `json:"tasks"`
+		Error    string `json:"error"`
+		Email    string `json:"email"`
+		Name     string `json:"name"`
+		Tasks    int    `json:"tasks"`
+		AuthUser *int   `json:"authUser"`
 	}
-	script := geminiScript(geminiOrigin+"/app", nil, `
+	script := geminiScriptFor(target, nil, `
     const w = __wiz();
-    // "Google 账号： Name \n(email), Google One 会员" / "Google Account: Name (email)" on the account button.
-    const label = [...document.querySelectorAll('a[href*="SignOutOptions"], [aria-label*="@"]')].map(e => e.getAttribute("aria-label") || "").find(l => l.includes("@")) || "";
-    const m = label.match(/[:：]\s*([^()]*?)\s*\(([^()\s]+@[^()\s]+)\)/);
-    const email = (m && m[2]) || w.oPEP7c || "";
+    const info = __accountInfo();
+    const email = info.email || w.oPEP7c || "";
     if (!email) throw new Error("auth");
     const tasks = (await __allTasks(30)).length;
-    return { email, name: (m && m[1]) || "", tasks };
+    return { email, name: info.name || "", tasks };
 `)
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return provider.RemoteAccount{}, err
@@ -208,16 +255,16 @@ func (geminiSite) verify(ctx context.Context, a *Adapter, credential string) (pr
 	if err := geminiError(r.Error); err != nil {
 		return provider.RemoteAccount{}, err
 	}
-	email := strings.ToLower(strings.TrimSpace(r.Email))
+	email := normalizeEmail(r.Email)
 	if email == "" {
 		return provider.RemoteAccount{}, &provider.Error{Code: provider.CodeAuthFailed}
 	}
-	name := strings.TrimSpace(r.Name)
-	if name == "" {
-		name = email
+	if target.email != "" && email != target.email {
+		return provider.RemoteAccount{}, &provider.Error{Code: provider.CodeAuthFailed}
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
 	// No task yet is fine: the account is paired and its tasks show up as they are made.
-	return provider.RemoteAccount{ExternalAccountID: "gemini:" + email, Alias: name}, nil
+	return provider.RemoteAccount{ExternalAccountID: "gemini:" + email, Alias: geminiAccountAlias(r.Name, email)}, nil
 }
 
 type geminiTask struct {
@@ -231,6 +278,7 @@ type geminiTask struct {
 // Ensemble started (gemini_task.go) and the remote computer's conversation are tasks even while the sidebar lists
 // one as a plain chat, and a task Ensemble just started that the sidebar does not list yet is still listed.
 func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential string) ([]provider.RemoteSession, error) {
+	target := a.geminiTarget(credential)
 	var r struct {
 		Error    string          `json:"error"`
 		Main     string          `json:"main"`
@@ -238,15 +286,21 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 		Started  []geminiStarted `json:"started"`
 		Chats    []geminiTask    `json:"chats"`
 		Tasks    []geminiTask    `json:"tasks"`
+		AuthUser *int            `json:"authUser"`
 	}
-	script := geminiScript(geminiOrigin+"/app", map[string]any{"chats": geminiMaxChats, "startedKey": geminiStartedKey,
-		"computerKey": geminiComputerKey}, `
-    const kept = k => { try { return String(localStorage.getItem(k) || ""); } catch (e) { return ""; } };
+	script := geminiScriptFor(target, map[string]any{
+		"chats":             geminiMaxChats,
+		"mainKey":           target.mainKey,
+		"startedKey":        target.startedKey,
+		"computerKey":       target.computerKey,
+		"legacyStartedKey":  geminiStartedKey,
+		"legacyComputerKey": geminiComputerKey,
+	}, `
     let started = [];
-    try { started = JSON.parse(kept(ARGS.startedKey) || "[]"); } catch (e) {}
+    try { started = JSON.parse(__readScoped(ARGS.startedKey, ARGS.legacyStartedKey) || "[]"); } catch (e) {}
     if (!Array.isArray(started)) started = [];
     started = started.filter(t => t && typeof t.id === "string").map(t => ({ id: t.id, at: Number(t.at) || 0, title: String(t.title || "") }));
-    return { main: __mainID(), computer: kept(ARGS.computerKey), started, chats: await __tasks([1], ARGS.chats), tasks: await __allTasks(30) };
+    return { main: __mainID(), computer: __readScoped(ARGS.computerKey, ARGS.legacyComputerKey), started, chats: await __tasks([1], ARGS.chats), tasks: await __allTasks(30) };
 `)
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return nil, err
@@ -254,11 +308,10 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 	if err := geminiError(r.Error); err != nil {
 		return nil, err
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
+	prefix := target.effectivePrefix(r.AuthUser)
 	mainID := strings.TrimPrefix(strings.TrimSpace(r.Main), "c_")
-	mainURL := geminiOrigin + "/app"
-	if mainID != "" {
-		mainURL += "/" + mainID
-	}
+	mainURL := geminiAppURL(prefix, mainID)
 	out := []provider.RemoteSession{{
 		ExternalID: "main",
 		Title:      geminiMainTitle,
@@ -302,7 +355,7 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 			ParentExternalID: "main",
 			LastActivityMs:   t.At,
 			CanSend:          true,
-			Ref:              map[string]string{"url": geminiOrigin + "/app/" + id},
+			Ref:              map[string]string{"url": geminiAppURL(prefix, id)},
 		})
 	}
 	// Gemini's own tasks (an id the sidebar listed as a plain chat stays the side chat it was listed as, unless
@@ -317,7 +370,7 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 		if title == "" {
 			title = cmp.Or(strings.TrimSpace(started[id].Title), geminiTaskTitle)
 		}
-		out = append(out, geminiTaskSession(id, title, t.At, t.Status))
+		out = append(out, geminiTaskSession(prefix, id, title, t.At, t.Status))
 	}
 	// A task Ensemble just started that Gemini does not list yet (its sidebar lags behind the new conversation).
 	now := time.Now().UnixMilli()
@@ -327,14 +380,14 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 			continue
 		}
 		seen[st.ID] = true
-		out = append(out, geminiTaskSession(st.ID, cmp.Or(strings.TrimSpace(st.Title), geminiTaskTitle), st.At, ""))
+		out = append(out, geminiTaskSession(prefix, st.ID, cmp.Or(strings.TrimSpace(st.Title), geminiTaskTitle), st.At, ""))
 	}
 	return out, nil
 }
 
 // geminiTaskSession is one of the account's tasks; status is "" when the sidebar does not say it.
-func geminiTaskSession(id, title string, at int64, status string) provider.RemoteSession {
-	ref := map[string]string{"url": geminiOrigin + "/app/" + id}
+func geminiTaskSession(prefix, id, title string, at int64, status string) provider.RemoteSession {
+	ref := map[string]string{"url": geminiAppURL(prefix, id)}
 	if status != "" {
 		ref["status"] = status
 	}
@@ -397,6 +450,7 @@ func geminiTarget(session provider.SessionRef) string {
 }
 
 func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, opts provider.ListOptions) (provider.RemotePage, error) {
+	target := a.geminiTarget(credential)
 	id := geminiTarget(session)
 	if id == "" {
 		return provider.RemotePage{}, &provider.Error{Code: provider.CodeNotFound}
@@ -408,8 +462,9 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 	var r struct {
 		Error    string          `json:"error"`
 		Messages []geminiMessage `json:"messages"`
+		AuthUser *int            `json:"authUser"`
 	}
-	script := geminiScript(geminiOrigin+"/app", map[string]any{"task": id, "turns": turns, "checkRunning": true},
+	script := geminiScriptFor(target, map[string]any{"task": id, "turns": turns, "checkRunning": true, "mainKey": target.mainKey},
 		geminiTurnsJS+`
     return { messages };
 `)
@@ -419,6 +474,7 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 	if err := geminiError(r.Error); err != nil {
 		return provider.RemotePage{}, err
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
 	out := make([]provider.RemoteMessage, 0, len(r.Messages))
 	for _, m := range r.Messages {
 		if m.ID == "" || strings.TrimSpace(m.Text) == "" {
@@ -448,14 +504,18 @@ func (geminiSite) send(ctx context.Context, a *Adapter, credential string, sessi
 	if id == "" {
 		return provider.SendResult{}, &provider.Error{Code: provider.CodeNotFound}
 	}
+	target := a.geminiTarget(credential)
+	model := strings.TrimSpace(msg.Model)
 	var r struct {
 		Error    string `json:"error"`
 		Sent     bool   `json:"sent"`
 		Clicked  bool   `json:"clicked"`
 		Answered bool   `json:"answered"`
 		ID       string `json:"id"`
+		Model    string `json:"model"`
+		AuthUser *int   `json:"authUser"`
 	}
-	if err := a.runSend(ctx, credential, geminiSendScript(id, text), &r); err != nil {
+	if err := a.runSend(ctx, credential, geminiSendScriptWithModelFor(target, id, text, model), &r); err != nil {
 		var pe *provider.Error
 		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed {
 			return provider.SendResult{}, err
@@ -463,7 +523,7 @@ func (geminiSite) send(ctx context.Context, a *Adapter, credential string, sessi
 		return provider.SendResult{Status: provider.Unconfirmed, Error: provider.CodeOf(err)}, nil
 	}
 	switch r.Error {
-	case "auth", "no task":
+	case "auth", "account mismatch", "no task", "model unavailable":
 		return provider.SendResult{}, geminiError(r.Error)
 	case "human check", "http 429":
 		// Refused before anything was typed: nothing went out.
@@ -480,33 +540,42 @@ func (geminiSite) send(ctx context.Context, a *Adapter, credential string, sessi
 		}
 		return provider.SendResult{Status: provider.Unconfirmed, Error: code}, nil
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
 	ext := ""
 	if r.ID != "" {
 		ext = r.ID + ":u" // as listMessages names the user's turn
 	}
-	return provider.SendResult{Status: provider.Sent, ExternalID: ext}, nil
+	return provider.SendResult{Status: provider.Sent, ExternalID: ext, Model: strings.TrimSpace(r.Model)}, nil
 }
 
-// geminiSendScript sends text into conversation id ("main" for the main chat). Each look is its own short evaluate.
-//
-//  1. A Gemini page in the tab still writing an answer is left only once it is written (or the wait is over): the
-//     page leaving would lose that turn.
-//  2. The conversation is opened: id's, the main chat's kept one, or a new conversation in 对话 mode for a main chat
-//     that has none yet (or whose conversation is gone).
-//  3. An answer still being written there is waited for; still writing after the wait, the send is refused (busy):
-//     Gemini takes no other message in the conversation meanwhile.
-//  4. The text is typed into a composer cleared of any draft Gemini kept for the conversation, and sent once the
-//     composer holds exactly it. It went once the page shows a new turn of the user's with this text; still in the
-//     composer a few seconds later (Gemini did not take the click), it is sent again with Enter; still there after
-//     the wait, it did not go: the draft is cleared and the send refused (not sent).
-//  5. A new main conversation's id is kept as the main chat's. The send then waits for the answer to be written
-//     (geminiAnswerWaitMs) and, once it is, reads the turn back from Gemini's own record to name it.
+// geminiSendScript sends text into conversation id ("main" for the main chat) on the default account.
 func geminiSendScript(id, text string) string {
-	args, _ := json.Marshal(map[string]any{"text": text, "id": id, "answerWaitMs": geminiAnswerWaitMs,
-		"budgetMs": int((geminiSendTimeout - 10*time.Second) / time.Millisecond)})
+	return geminiSendScriptWithModelFor(geminiLegacyTarget(), id, text, "")
+}
+
+// geminiSendScriptFor sends text into conversation id ("main" for the main chat) for target without changing model.
+func geminiSendScriptFor(target geminiAccountTarget, id, text string) string {
+	return geminiSendScriptWithModelFor(target, id, text, "")
+}
+
+// geminiSendScriptWithModelFor sends text into conversation id ("main" for the main chat) for target, switching to
+// model (when non-empty) and verifying selection before typing and before sending. For multi-account bindings it
+// resolves the account's /u/<n> index (healing index drift by email) and verifies the logged-in email matches
+// target.email before touching the composer, so a send can never land in the wrong Google account or wrong model.
+func geminiSendScriptWithModelFor(target geminiAccountTarget, id, text, model string) string {
+	args, _ := json.Marshal(map[string]any{
+		"text":         text,
+		"id":           id,
+		"model":        strings.TrimSpace(model),
+		"answerWaitMs": geminiAnswerWaitMs,
+		"budgetMs":     int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
+		"targetEmail":  target.email,
+		"authUser":     target.authUser,
+		"scoped":       target.hasExplicitAccount(),
+	})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
-const MAIN_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, CHAT_MODE = %q;
+const MAIN_KEY = %q, LEGACY_MAIN_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, CHAT_MODE = %q;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Every wait is held to what is left of the run (ARGS0.budgetMs from its start), so it ends with an answer.
 const T0 = Date.now();
@@ -522,31 +591,58 @@ const waitIdle = async (ms) => {
   }
   return true;
 };
+%s
+%s
 // 1. Not under an answer being written in this tab: still writing after the wait, the page is not left (that
 // would lose the turn it answers) and the send is refused.
 if ((await onGemini()) && !(await waitIdle(30000))) return { error: "busy" };
-// 2. The conversation.
+// 2. Resolve the target account (/u/<n> and email) and conversation.
+let baseApp = "https://gemini.google.com/app";
+let resolvedAuthUser = null;
+if (ARGS0.scoped) {
+  const acct = await __ensureGeminiAccount(page, ARGS0.targetEmail, ARGS0.authUser, "/app", true);
+  if (!acct || acct.error) return { error: (acct && acct.error) || "auth" };
+  resolvedAuthUser = acct.authUser;
+  baseApp = "https://gemini.google.com/u/" + resolvedAuthUser + "/app";
+}
 let target = ARGS0.id === "main" ? "" : ARGS0.id;
 if (ARGS0.id === "main") {
-  if (!(await onGemini())) {
-    await page.goto("https://gemini.google.com/app");
+  if (!ARGS0.scoped && !(await onGemini())) {
+    await page.goto(baseApp);
     await page.waitForLoadState("domcontentloaded").catch(() => {});
   }
-  target = await page.evaluate((k) => { try { return String(localStorage.getItem(k) || ""); } catch (e) { return ""; } }, MAIN_KEY).catch(() => "");
+  target = await page.evaluate(([k, lk]) => {
+%s
+%s
+    return __readScoped(k, lk);
+  }, [MAIN_KEY, LEGACY_MAIN_KEY]).catch(() => "");
 }
 const fresh = !target;
 const here = String(await Promise.resolve().then(() => page.url()).catch(() => "")).replace(/[?#].*$/, "");
-if (fresh || here !== "https://gemini.google.com/app/" + target) {
-  await page.goto("https://gemini.google.com/app" + (target ? "/" + target : ""));
+const wantURL = baseApp + (target ? "/" + target : "");
+const canonicalZeroURL = resolvedAuthUser === 0 ? ("https://gemini.google.com/app" + (target ? "/" + target : "")) : "";
+if (fresh || (here !== wantURL && (!canonicalZeroURL || here !== canonicalZeroURL))) {
+  await page.goto(wantURL);
   await page.waitForLoadState("domcontentloaded").catch(() => {});
+  if (ARGS0.scoped) await __waitGeminiReady(page, 5000);
 }
-const signedIn = await page.evaluate(() => {
+const checkSignedIn = async () => page.evaluate(([wantEmail, wantAuthUser]) => {
 %s
-  return __humanCheck() ? "human check" :
-    location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
-});
-if (signedIn === "human check") return { error: "human check" };
-if (!signedIn) return { error: "auth" };
+%s
+  if (__humanCheck()) return { error: "human check" };
+  const ok = location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
+  if (!ok) return { error: "auth" };
+  if (wantEmail) {
+    const info = __accountInfo();
+    if (info.email !== wantEmail) return { error: "account mismatch" };
+  } else if (typeof wantAuthUser === "number" && wantAuthUser >= 0) {
+    const info = __accountInfo();
+    if (info.authUser !== wantAuthUser) return { error: "account mismatch" };
+  }
+  return { ok: true };
+}, [ARGS0.targetEmail, resolvedAuthUser]);
+const signedIn = await checkSignedIn();
+if (signedIn.error) return { error: signedIn.error };
 const look = () => page.evaluate(([sel, query, queryText]) => {
   const qs = [...document.querySelectorAll(query)];
   const lastQ = qs[qs.length - 1];
@@ -567,9 +663,14 @@ if (!fresh) {
   }
   if (before.turns === 0) {
     if (ARGS0.id !== "main") return { error: "no task" };
-    // The main chat's conversation is gone: a new one.
-    await page.goto("https://gemini.google.com/app");
+    // The main chat's conversation is gone: a new one in this account.
+    await page.goto(baseApp);
     await page.waitForLoadState("domcontentloaded").catch(() => {});
+    if (ARGS0.scoped) {
+      await __waitGeminiReady(page, 5000);
+      const recheck = await checkSignedIn();
+      if (recheck.error) return { error: recheck.error };
+    }
     await page.waitForSelector("loc=css:" + SEL, { state: "visible", timeout: 15000 });
     before = await look();
     before.fresh = true;
@@ -582,6 +683,13 @@ if (isNew) {
 }
 // 3. Not while Gemini still writes an answer in the conversation.
 if (!(await waitIdle(20000))) return { error: "busy" };
+// 3.5. Switch to the target model (if requested) before typing anything; never silently send with the wrong model.
+let selectedModel = "";
+if (ARGS0.model) {
+  const picked = await __selectGeminiModel(page, ARGS0.model, left);
+  if (!picked || picked.error) return { error: (picked && picked.error) || "model unavailable", detail: picked && picked.detail };
+  selectedModel = picked.model || ARGS0.model;
+}
 // 4. Gemini puts back a draft it kept for the conversation a moment after the page shows: wait for the composer to
 // settle, empty it, type, and send only when it holds exactly this text.
 const settle = async () => {
@@ -619,6 +727,14 @@ if (!ready) {
 if (!ready) {
   await setDraft("");
   return { error: "not sent" };
+}
+if (ARGS0.model) {
+  const chk = await __verifyGeminiModel(page, selectedModel || ARGS0.model);
+  if (!chk.ok) {
+    await setDraft("");
+    return { error: "model unavailable", detail: "lost" };
+  }
+  if (chk.current) selectedModel = chk.current;
 }
 const want = norm(ARGS0.text);
 before = { ...(await look()), fresh: before.fresh };
@@ -681,97 +797,137 @@ const conv = found.conv, turn = found.turn;
 if (isNew && ARGS0.id === "main" && conv && conv !== kept) {
   await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [MAIN_KEY, conv]).catch(() => {});
 }
-return { sent: true, clicked, answered, id: turn, conversation: conv };
-`, args, geminiMainKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiChatModeSel,
-		geminiHumanCheckJS, geminiPrelude)
+const out = { sent: true, clicked, answered, id: turn, conversation: conv };
+if (selectedModel) out.model = selectedModel;
+if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+return out;
+`, args, target.mainKey, geminiMainKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiChatModeSel,
+		geminiEnsureAccountHelpersJS(), geminiModelPickerHelpersJS(), geminiAccountInfoJS, geminiStorageJS, geminiHumanCheckJS, geminiAccountInfoJS, geminiPrelude)
 }
 
 // readQuota reads Gemini's real usage windows (Current usage + Weekly limit and their reset times) from
-// https://gemini.google.com/usage?hl=en inside an isolated temporary page (task.newPage) so the active Gemini chat
-// tab is never navigated away or disturbed while answering.
+// https://gemini.google.com[/u/<n>]/usage?hl=en inside an isolated temporary page (task.newPage) so the active
+// Gemini chat tab is never navigated away or disturbed while answering.
 func (geminiSite) readQuota(ctx context.Context, a *Adapter, credential string) ([]provider.QuotaReading, error) {
+	target := a.geminiTarget(credential)
+	qArgs, _ := json.Marshal(map[string]any{
+		"targetEmail": target.email,
+		"authUser":    target.authUser,
+		"scoped":      target.hasExplicitAccount(),
+		"maxProbe":    geminiMaxProbeAccounts,
+	})
 	script := fmt.Sprintf(`
 if (typeof task === "undefined" || !task || typeof task.newPage !== "function") {
   return { unavailable: true };
 }
+const QARGS = %s;
 const __busy = async () => page.evaluate((stop) => location.hostname === "gemini.google.com" && !!document.querySelector(stop), %q).catch(() => false);
+%s
 const qp = await task.newPage();
 let out = { unavailable: true };
 try {
-  await qp.goto("https://gemini.google.com/usage?hl=en");
-  await qp.waitForFunction(() => {
-    const el = document.querySelector("main") || document.body;
-    const t = (el && el.innerText) || "";
-    return /%%\s*used|已使用\s*\d|Usage limits|用量限额/i.test(t);
-  }, undefined, { timeout: 10000 }).catch(() => {});
-  out = await qp.evaluate(() => {
-    const url = String(location.href || "");
-    if (/accounts\.google\.com/i.test(url)) return { error: "auth" };
-    if (/\/sorry\b/i.test(String(location.pathname || ""))) return { error: "human check" };
-    const main = document.querySelector("main") || document.body;
-    const text = String((main && main.innerText) || "");
-    const now = new Date();
-    const parseReset = (line) => {
-      if (!line) return 0;
-      let m = line.match(/Resets(?:\s+tomorrow)?\s+at\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
-      if (m) {
-        let h = parseInt(m[1], 10), min = parseInt(m[2], 10);
-        const ap = (m[3] || "").toUpperCase();
-        if (ap === "PM" && h < 12) h += 12;
-        if (ap === "AM" && h === 12) h = 0;
-        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min, 0, 0);
-        if (/tomorrow/i.test(line) || d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
-        return d.getTime();
-      }
-      m = line.match(/Resets(?:\s+on)?\s+([A-Za-z]{3,9})\s+(\d{1,2})(?:,?\s*(\d{4}))?\s+at\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
-      if (m) {
-        const months = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
-        const mo = months[m[1].slice(0, 3).toLowerCase()];
-        if (mo !== undefined) {
-          let h = parseInt(m[4], 10), min = parseInt(m[5], 10);
-          const ap = (m[6] || "").toUpperCase();
+  const readUsagePage = async (url) => {
+    await qp.goto(url);
+    await qp.waitForFunction(() => {
+      if (/accounts\.google\.com/i.test(location.hostname) || /\/sorry\b/i.test(location.pathname || "")) return true;
+      const el = document.querySelector("main") || document.body;
+      const t = (el && el.innerText) || "";
+      return /%%\s*used|已使用\s*\d|Usage limits|用量限额/i.test(t);
+    }, undefined, { timeout: 10000 }).catch(() => {});
+    return qp.evaluate(() => {
+%s
+      const url = String(location.href || "");
+      if (/accounts\.google\.com/i.test(url)) return { error: "auth" };
+      if (/\/sorry\b/i.test(String(location.pathname || ""))) return { error: "human check" };
+      const info = __accountInfo();
+      const main = document.querySelector("main") || document.body;
+      const text = String((main && main.innerText) || "");
+      const now = new Date();
+      const parseReset = (line) => {
+        if (!line) return 0;
+        let m = line.match(/Resets(?:\s+tomorrow)?\s+at\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
+        if (m) {
+          let h = parseInt(m[1], 10), min = parseInt(m[2], 10);
+          const ap = (m[3] || "").toUpperCase();
           if (ap === "PM" && h < 12) h += 12;
           if (ap === "AM" && h === 12) h = 0;
-          let yr = m[3] ? parseInt(m[3], 10) : now.getFullYear();
-          let d = new Date(yr, mo, parseInt(m[2], 10), h, min, 0, 0);
-          if (!m[3] && d.getTime() < now.getTime() - 86400000) d = new Date(yr + 1, mo, parseInt(m[2], 10), h, min, 0, 0);
+          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min, 0, 0);
+          if (/tomorrow/i.test(line) || d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
           return d.getTime();
         }
+        m = line.match(/Resets(?:\s+on)?\s+([A-Za-z]{3,9})\s+(\d{1,2})(?:,?\s*(\d{4}))?\s+at\s+(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
+        if (m) {
+          const months = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
+          const mo = months[m[1].slice(0, 3).toLowerCase()];
+          if (mo !== undefined) {
+            let h = parseInt(m[4], 10), min = parseInt(m[5], 10);
+            const ap = (m[6] || "").toUpperCase();
+            if (ap === "PM" && h < 12) h += 12;
+            if (ap === "AM" && h === 12) h = 0;
+            let yr = m[3] ? parseInt(m[3], 10) : now.getFullYear();
+            let d = new Date(yr, mo, parseInt(m[2], 10), h, min, 0, 0);
+            if (!m[3] && d.getTime() < now.getTime() - 86400000) d = new Date(yr + 1, mo, parseInt(m[2], 10), h, min, 0, 0);
+            return d.getTime();
+          }
+        }
+        return 0;
+      };
+      const lines = text.split("\n").map(s => s.trim()).filter(Boolean);
+      const readBlock = (headerRe) => {
+        const idx = lines.findIndex(l => headerRe.test(l));
+        if (idx < 0) return null;
+        let used = null, resetsAt = 0;
+        for (let i = idx + 1; i < Math.min(lines.length, idx + 6); i++) {
+          const l = lines[i];
+          if (/^(Weekly limit|Current usage|Get |Usage settings|每周限额|当前用量|用量设置)/i.test(l)) break;
+          const pm = l.match(/(\d+(?:\.\d+)?)\s*%%\s*used/i) || l.match(/已使用\s*(\d+(?:\.\d+)?)\s*%%/);
+          if (pm && used === null) used = parseFloat(pm[1]);
+          if (!resetsAt && /Resets/i.test(l)) resetsAt = parseReset(l);
+        }
+        if (used === null) return null;
+        return { used, resetsAt };
+      };
+      const current = readBlock(/^(Current usage|当前用量)$/i);
+      const weekly = readBlock(/^(Weekly limit|每周限额)$/i);
+      if (!current && !weekly) return { unavailable: true, email: info.email, authUser: info.authUser };
+      return { current, weekly, email: info.email, authUser: info.authUser };
+    });
+  };
+  if (!QARGS.scoped) {
+    out = await readUsagePage("https://gemini.google.com/usage?hl=en");
+  } else {
+    // Always verify and resolve the target Google account (with drift healing) on the isolated temp page before
+    // reading /u/<idx>/usage?hl=en so another account's quota can never leak even if /usage omits WIZ email metadata.
+    const wantEmail = String(QARGS.targetEmail || "").trim().toLowerCase();
+    const startIdx = typeof QARGS.authUser === "number" && QARGS.authUser >= 0 ? QARGS.authUser : 0;
+    const acct = await __ensureGeminiAccount(qp, wantEmail, startIdx, "/app", false);
+    if (!acct || acct.error) {
+      out = { error: (acct && acct.error) || "account mismatch" };
+    } else {
+      const idx = acct.authUser >= 0 ? acct.authUser : startIdx;
+      const res = await readUsagePage("https://gemini.google.com/u/" + idx + "/usage?hl=en");
+      if (!res || res.error) {
+        out = res || { unavailable: true };
+      } else if (res.authUser !== idx || (wantEmail && res.email && res.email !== wantEmail)) {
+        out = { error: "account mismatch" };
+      } else {
+        out = { ...res, authUser: idx };
       }
-      return 0;
-    };
-    const lines = text.split("\n").map(s => s.trim()).filter(Boolean);
-    const readBlock = (headerRe) => {
-      const idx = lines.findIndex(l => headerRe.test(l));
-      if (idx < 0) return null;
-      let used = null, resetsAt = 0;
-      for (let i = idx + 1; i < Math.min(lines.length, idx + 6); i++) {
-        const l = lines[i];
-        if (/^(Weekly limit|Current usage|Get |Usage settings|每周限额|当前用量|用量设置)/i.test(l)) break;
-        const pm = l.match(/(\d+(?:\.\d+)?)\s*%%\s*used/i) || l.match(/已使用\s*(\d+(?:\.\d+)?)\s*%%/);
-        if (pm && used === null) used = parseFloat(pm[1]);
-        if (!resetsAt && /Resets/i.test(l)) resetsAt = parseReset(l);
-      }
-      if (used === null) return null;
-      return { used, resetsAt };
-    };
-    const current = readBlock(/^(Current usage|当前用量)$/i);
-    const weekly = readBlock(/^(Weekly limit|每周限额)$/i);
-    if (!current && !weekly) return { unavailable: true };
-    return { current, weekly };
-  });
+    }
+  }
 } finally {
   await qp.close().catch(() => {});
 }
 // Tell recycleScript if the main Gemini chat tab is still answering so tab recycling never drops a live reply.
 if (out && typeof out === "object") out.busy = await __busy();
 return out;
-`, geminiStopSel)
+`, qArgs, geminiStopSel, geminiEnsureAccountHelpersJS(), geminiAccountInfoJS)
 	var r struct {
 		Error       string             `json:"error"`
 		Unavailable bool               `json:"unavailable"`
 		Current     *geminiUsageWindow `json:"current"`
 		Weekly      *geminiUsageWindow `json:"weekly"`
+		AuthUser    *int               `json:"authUser"`
 	}
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return nil, nil
@@ -782,6 +938,7 @@ return out;
 	if r.Error != "" || r.Unavailable {
 		return nil, nil
 	}
+	a.noteAuthUser(target.cred, r.AuthUser)
 	var out []provider.QuotaReading
 	appendWindow := func(w *geminiUsageWindow, window string) {
 		if w == nil || w.Used == nil {

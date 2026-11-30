@@ -289,7 +289,7 @@ func (h *inbox) row(ctx context.Context, space *core.Space, c chat, since int64,
 // the end. The second answer is the choices the newest reply ends with (the extension's Inbox page draws them).
 func thingOf(c chat, msgs []protocol.Message, since int64, cfg inboxConfig) (wire.ConnectorInboxThing, []option, string) {
 	s, acct := c.sess, c.acct
-	name := accountName(acct)
+	name := accountNameWithEmail(acct)
 	chatName := cmp.Or(strings.TrimSpace(s.Title), "未命名对话")
 	var real []protocol.Message
 	for _, m := range msgs {

@@ -81,9 +81,12 @@ type RemotePage struct {
 }
 
 // Outgoing is one message to send. ClientID is the caller's dedupe id; providers that take one pass it on.
+// Model is the model to select before sending when explicitly asked or configured as the account's default; "" keeps
+// the provider's/page's current model.
 type Outgoing struct {
 	ClientID string
 	Text     string
+	Model    string
 }
 
 // Turn is one stored turn handed to a provider that keeps no transcript (WantsHistory).
@@ -118,6 +121,8 @@ type SendResult struct {
 	Error string
 	// Quota is what the provider's answer said about the account's allowance, when it says.
 	Quota []QuotaReading
+	// Model is the model actually selected for this send, when the provider reports it.
+	Model string
 }
 
 // QuotaReading is one dimension of an account's allowance as a provider's answer reported it (Groq's rate limit
@@ -296,6 +301,56 @@ type SessionCreator interface {
 	CreateSession(ctx context.Context, credential string, title, text string) (RemoteSession, SendResult, error)
 }
 
+// StartOptions are optional parameters for opening a new session.
+type StartOptions struct {
+	Title string
+	// Model is the model to select before sending the first message; "" keeps the page's/provider's current model.
+	Model string
+}
+
+// SessionCreatorWithOptions is an optional extension of SessionCreator that honors StartOptions (such as Model).
+type SessionCreatorWithOptions interface {
+	SessionCreator
+	CreateSessionWithOptions(ctx context.Context, credential string, text string, opts StartOptions) (RemoteSession, SendResult, error)
+}
+
+// ModelOption is one selectable model reported by a provider for an account.
+type ModelOption struct {
+	ID          string
+	Name        string
+	Description string
+	Current     bool
+	Disabled    bool
+}
+
+// ModelCatalog is the models a provider currently offers for an account, and which one is selected now.
+type ModelCatalog struct {
+	Current string
+	Models  []ModelOption
+}
+
+// ModelLister reads the models currently available for an account (read-only).
+type ModelLister interface {
+	ListModels(ctx context.Context, credential string) (ModelCatalog, error)
+}
+
+// ModelSupporter lets an adapter that statically implements ModelLister (such as browser.Adapter) report whether its
+// site actually supports model discovery and selection.
+type ModelSupporter interface {
+	SupportsModels() bool
+}
+
+// SupportsModels reports whether a can discover and select models.
+func SupportsModels(a Adapter) bool {
+	if _, ok := a.(ModelLister); !ok {
+		return false
+	}
+	if ms, ok := a.(ModelSupporter); ok {
+		return ms.SupportsModels()
+	}
+	return true
+}
+
 // StartSupporter lets an adapter that statically implements SessionCreator (such as browser.Adapter, for every site
 // it drives) report whether it can actually start a session; an adapter without it that implements SessionCreator
 // can.
@@ -378,6 +433,10 @@ const (
 	// remote computer) and the page would not switch to it. Nothing was typed or sent, and it never falls back to a
 	// plain chat in its place.
 	CodeTaskMode = "TASK_MODE_UNAVAILABLE"
+	// CodeModelUnavailable: a requested model (explicitly passed or configured as the account's default) is not
+	// offered by this account or could not be selected in the page's model picker. Nothing was typed or sent, and it
+	// never silently falls back to another model.
+	CodeModelUnavailable = "MODEL_UNAVAILABLE"
 	// CodeStartUnconfirmed: a new session's first message may have gone, but the new session could not be named.
 	// Starting again could start it twice: the next sync shows it if it went.
 	CodeStartUnconfirmed = "START_UNCONFIRMED"

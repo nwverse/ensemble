@@ -118,6 +118,8 @@ const (
 	actQuotaDisplay       = "quota_display"
 	actInbox              = "inbox"
 	actRename             = "rename"
+	actDefaultModel       = "default_model"
+	actRefreshModels      = "refresh_models"
 	actPair               = "pair"
 	actGrokStart          = "grok_start"
 	actGrokCheck          = "grok_check"
@@ -131,6 +133,7 @@ const (
 const (
 	fieldCredential       = "credential"
 	fieldName             = "display_name"
+	fieldDefaultModel     = "default_model"
 	fieldControl          = "assistant_control"
 	fieldAssistantBackend = "assistant_backend"
 	fieldQuotaDisplay     = "quota_display"
@@ -149,6 +152,8 @@ const (
 	minCredential  = 8
 	maxCredential  = 8192
 	maxDisplayName = 80
+	// modelChoiceAuto is the FieldKindChoice sentinel meaning "do not override; follow the page's current model".
+	modelChoiceAuto = "__auto__"
 )
 
 // pageState is the page's state as the apps send it back: which page, about what, and the last action's outcome.
@@ -165,6 +170,10 @@ type pageState struct {
 	// Chan and Repos are the 仓库 page's channel and repositories (repos_page.go), for 重新检测并挂载.
 	Chan  string `json:"c,omitempty"`
 	Repos string `json:"r,omitempty"`
+	// Machine and Discovered keep the selected computer and JSON-encoded discovered Google accounts on Gemini's
+	// pairing page (kept as strings so pageState stays comparable).
+	Machine    string `json:"m,omitempty"`
+	Discovered string `json:"gd,omitempty"`
 }
 
 // Providers paired by pasting a key on the accounts page. Grok Bot signs in through its own page instead, and
@@ -273,7 +282,7 @@ func (a *accounts) view(ctx context.Context, r *ext.UIRequest, st pageState) *wi
 	case st.Page == pageGrok:
 		v = a.grokView(ctx, l, &st)
 	case st.Page == pageBrowserPair:
-		v = a.browserPairView(ctx, l, st)
+		v = a.browserPairView(ctx, r, l, &st)
 	case st.Page == pageDone:
 		v = a.doneView(ctx, l, st)
 	case st.Page == pageAdd:
@@ -391,14 +400,14 @@ func (o overview) nextStep(l lang, at string) (wire.Component, bool) {
 	case len(o.broken) > 0:
 		acct := o.broken[0]
 		return wire.Component{Type: "row", Key: "next-" + acct.AccountID, Icon: "warning",
-			Title:    l.t("先修好「", "First fix ") + accountTitle(l, acct) + l.t("」", ""),
+			Title:    l.t("先修好「", "First fix ") + accountTitleWithEmail(l, acct) + l.t("」", ""),
 			Subtitle: problemWords(l, acct) + l.t(" 点这里打开它。", " Tap to open it."),
 			Badge:    &wire.Badge{Text: l.t("要处理", "Needs you"), Tone: wire.ToneCaution},
 			Action:   openAccount(l, at, acct)}, true
 	case len(o.exhausted) > 0:
 		acct := o.exhausted[0]
 		return wire.Component{Type: "row", Key: "next-" + acct.AccountID, Icon: "warning",
-			Title:    l.t("「", "") + accountTitle(l, acct) + l.t("」的额度用完了", " is out of allowance"),
+			Title:    l.t("「", "") + accountTitleWithEmail(l, acct) + l.t("」的额度用完了", " is out of allowance"),
 			Subtitle: l.t("发消息前会先提示拦截；点这里查看重置时间或立即同步。", "Sends pause with a warning; tap to see the reset time or sync."),
 			Badge:    &wire.Badge{Text: l.t("额度用完", "Used up"), Tone: wire.ToneDanger},
 			Action:   openAccount(l, at, acct)}, true
@@ -452,14 +461,14 @@ func (o overview) cardStats(l lang) []wire.Stat {
 		fmt.Sprint(len(o.broken))), Tone: wire.TonePositive, Detail: l.t("都没问题", "none")}
 	if n := len(o.broken); n > 0 {
 		need.Tone = wire.ToneCaution
-		need.Detail = l.t("「", "") + accountTitle(l, o.broken[0]) + l.t("」", "")
+		need.Detail = l.t("「", "") + accountTitleWithEmail(l, o.broken[0]) + l.t("」", "")
 		if n > 1 {
 			need.Detail += l.t(" 等", " and more")
 		}
 	} else if n := len(o.exhausted); n > 0 {
 		need.Value = l.t(fmt.Sprintf("%d 个", n), fmt.Sprint(n))
 		need.Tone = wire.ToneDanger
-		need.Detail = l.t("「"+accountTitle(l, o.exhausted[0])+"」额度用完", accountTitle(l, o.exhausted[0])+" out of allowance")
+		need.Detail = l.t("「"+accountTitleWithEmail(l, o.exhausted[0])+"」额度用完", accountTitleWithEmail(l, o.exhausted[0])+" out of allowance")
 	} else if n := len(o.low); n > 0 {
 		need.Detail = l.t(fmt.Sprintf("%d 个额度快用完", n), fmt.Sprintf("%d low on allowance", n))
 	}
@@ -676,12 +685,20 @@ func attention(acct protocol.Account) int {
 	return 4
 }
 
-// compactLine is an account's row subtitle on the home: the brand when the name does not carry it, then what is wrong
-// in a few words, that it is paused, or its quota summary and what the Persona assistant may do with it.
+// compactLine is an account's row subtitle on the home: the brand when the name does not carry it, the Google email
+// for Gemini when not already in the title, then what is wrong in a few words, that it is paused, or its quota
+// summary and what the Persona assistant may do with it.
 func compactLine(l lang, acct protocol.Account, c clock) string {
 	var parts []string
-	if brand := providerName(l, acct.Provider); !strings.Contains(accountTitle(l, acct), brand) {
+	title := accountTitle(l, acct)
+	if brand := providerName(l, acct.Provider); !strings.Contains(title, brand) {
 		parts = append(parts, brand)
+	}
+	if acct.Provider == providerGemini && acct.Email != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(acct.Email)) {
+		parts = append(parts, acct.Email)
+	}
+	if acct.DefaultModel != "" {
+		parts = append(parts, l.t("默认模型："+acct.DefaultModel, "model: "+acct.DefaultModel))
 	}
 	switch {
 	case acct.Status == protocol.AccountError || acct.LastError != "":
@@ -740,12 +757,19 @@ func avatarOf(r *ext.UIRequest, l lang, acct *protocol.Account, provider string)
 	return av
 }
 
-// accountLine is an account's row subtitle: the brand when the name does not carry it, the state in words and what
-// the Persona assistant may do with it.
+// accountLine is an account's row subtitle: the brand when the name does not carry it, the Google email for Gemini
+// when not already in the title, the state in words and what the Persona assistant may do with it.
 func accountLine(l lang, acct protocol.Account, c clock) string {
 	var parts []string
-	if brand := providerName(l, acct.Provider); !strings.Contains(accountTitle(l, acct), brand) {
+	title := accountTitle(l, acct)
+	if brand := providerName(l, acct.Provider); !strings.Contains(title, brand) {
 		parts = append(parts, brand)
+	}
+	if acct.Provider == providerGemini && acct.Email != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(acct.Email)) {
+		parts = append(parts, acct.Email)
+	}
+	if acct.DefaultModel != "" {
+		parts = append(parts, l.t("默认模型："+acct.DefaultModel, "model: "+acct.DefaultModel))
 	}
 	switch {
 	case acct.Status == protocol.AccountError:
@@ -918,8 +942,8 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		info.Items[0] = wire.Component{Type: "header", Key: "head", Title: accountTitle(l, acct),
 			Subtitle: providerName(l, acct.Provider), Avatar: avatarOf(r, l, &acct, acct.Provider)}
 	}
-	if acct.Email != "" {
-		// The name above shows only the part before @.
+	if acct.Email != "" && !strings.EqualFold(acct.OwnerName, acct.Email) {
+		// The name above may shorten or omit the email address; keep the full address here.
 		info.Items = append(info.Items, wire.Component{Type: "row", Title: l.t("邮箱", "Email"), Value: acct.Email})
 	}
 	info.Items = append(info.Items, []wire.Component{
@@ -962,11 +986,16 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	sections := []wire.Section{
 		info,
 		rename,
+	}
+	if space.SupportsModels(acct.Provider) {
+		sections = append(sections, modelSection(l, acct))
+	}
+	sections = append(sections,
 		assistantSection(l, acct, control, st.ConfirmAuto),
 		a.followLeaseSection(ctx, space, l, acct, a.clock(r)),
 		a.inboxSection(l, acct),
 		a.mainAssistantSection(l, acct),
-	}
+	)
 
 	pause := wire.Component{Type: "button", Title: l.t("暂停同步", "Pause"), Action: &wire.Action{ID: actPause,
 		Confirm: l.t("暂停后不再拉取它的新对话，也不能给它发消息，随时可以恢复。", "While paused, no new chats are fetched and nothing can be sent; resume any time.")}}
@@ -1005,6 +1034,130 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	}})
 	v.Sections = sections
 	return v
+}
+
+// modelSection renders the per-account default model selector for providers that support model discovery/selection
+// (currently Gemini Tasks). Uses FieldKindChoice when models have been discovered (with a sentinel for "follow page
+// current" because wire.Choice.Value must be non-empty) and falls back to FieldKindText before the first refresh.
+func modelSection(l lang, acct protocol.Account) wire.Section {
+	var items []wire.Component
+	curModel := strings.TrimSpace(acct.CurrentModel)
+	if len([]rune(curModel)) > 128 {
+		curModel = strings.TrimSpace(string([]rune(curModel)[:128]))
+	}
+	defModel := strings.TrimSpace(acct.DefaultModel)
+	if len([]rune(defModel)) > 128 {
+		defModel = strings.TrimSpace(string([]rune(defModel)[:128]))
+	}
+	if strings.EqualFold(defModel, modelChoiceAuto) {
+		defModel = ""
+	}
+	if curModel != "" {
+		items = append(items, wire.Component{
+			Type:  "row",
+			Key:   "model-current",
+			Title: l.t("页面当前模型", "Page current"),
+			Value: curModel,
+		})
+	}
+	var selectable []protocol.ModelOption
+	seen := map[string]bool{}
+	for _, m := range acct.AvailableModels {
+		name := strings.TrimSpace(m.Name)
+		if len([]rune(name)) > 128 {
+			name = strings.TrimSpace(string([]rune(name)[:128]))
+		}
+		if name == "" || m.Disabled || strings.EqualFold(name, modelChoiceAuto) {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		m.Name = name
+		selectable = append(selectable, m)
+	}
+	if len(selectable) > 0 {
+		choices := make([]wire.Choice, 0, len(selectable)+2)
+		choices = append(choices, wire.Choice{
+			Value: modelChoiceAuto,
+			Title: l.t("沿用页面当前模型", "Follow page current"),
+		})
+		selectedVal := modelChoiceAuto
+		matchedSaved := false
+		for _, m := range selectable {
+			title := m.Name
+			if m.Current || (curModel != "" && strings.EqualFold(m.Name, curModel)) {
+				title += l.t("（当前）", " (current)")
+			}
+			choices = append(choices, wire.Choice{Value: m.Name, Title: title})
+			if defModel != "" && strings.EqualFold(m.Name, defModel) {
+				selectedVal = m.Name
+				matchedSaved = true
+			}
+		}
+		if defModel != "" && !matchedSaved {
+			choices = append(choices, wire.Choice{
+				Value: defModel,
+				Title: defModel + l.t("（已保存）", " (saved)"),
+			})
+			selectedVal = defModel
+		}
+		items = append(items,
+			wire.Component{
+				Type:    "field",
+				Name:    fieldDefaultModel,
+				Label:   l.t("选择模型", "Model"),
+				Kind:    wire.FieldKindChoice,
+				Choices: choices,
+				Value:   selectedVal,
+			},
+			wire.Component{
+				Type:   "button",
+				Title:  l.t("保存默认模型", "Save default model"),
+				Action: &wire.Action{ID: actDefaultModel, Submit: true},
+			},
+			wire.Component{
+				Type:   "button",
+				Title:  l.t("刷新可用模型", "Refresh models"),
+				Action: &wire.Action{ID: actRefreshModels},
+			},
+		)
+	} else {
+		items = append(items,
+			wire.Component{
+				Type:  "text",
+				Style: "secondary",
+				Text: l.t("还没读到这个账号的模型列表：点「刷新可用模型」从浏览器读取，或者直接填模型名（留空则沿用页面当前模型）。",
+					"No model list fetched yet: tap Refresh models to read from the browser, or type a model name (leave blank to follow the page)."),
+			},
+			wire.Component{
+				Type:        "field",
+				Name:        fieldDefaultModel,
+				Label:       l.t("默认模型名", "Model name"),
+				Kind:        wire.FieldKindText,
+				Value:       defModel,
+				Placeholder: l.t("例如 Carbon（留空则沿用页面当前模型）", "e.g. Carbon (blank to follow page)"),
+			},
+			wire.Component{
+				Type:   "button",
+				Title:  l.t("保存默认模型", "Save default model"),
+				Action: &wire.Action{ID: actDefaultModel, Submit: true},
+			},
+			wire.Component{
+				Type:   "button",
+				Title:  l.t("刷新可用模型", "Refresh models"),
+				Action: &wire.Action{ID: actRefreshModels},
+			},
+		)
+	}
+	return wire.Section{
+		Title: l.t("默认模型", "Default model"),
+		Footer: l.t("发消息或新开任务时，会先在页面里切到这个模型再发；选「沿用页面当前模型」就不主动切换。如果目标模型不可用或切不过去，会直接拒绝发送，不会静默改用别的模型；派活时也可以临时指定别的模型。",
+			"Before sending or starting a task, Ensemble switches the page to this model first; choose \"Follow page current\" to leave it as is. If the target model is unavailable or cannot be selected, sending is refused rather than silently falling back; you can also override it per task."),
+		Items: items,
+	}
 }
 
 // stateWords is an account's state in a few words.
@@ -1725,6 +1878,49 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return failed(err, "")
 		}
 		return done(l.t("已改名为「", "Renamed to \"") + name + l.t("」", "\""))
+	case actDefaultModel:
+		raw := strings.TrimSpace(r.Values[fieldDefaultModel])
+		if raw == modelChoiceAuto {
+			raw = ""
+		}
+		model, err := core.ValidateModelName(raw)
+		if err != nil {
+			return refuse(l.t("模型名格式不对或太长了：请填单行模型名称（最多 128 个字），或留空沿用页面当前模型",
+				"Invalid model name: enter a single-line name up to 128 characters, or leave blank to follow the page"))
+		}
+		if err := update(map[string]any{"default_model": model}); err != nil {
+			return failed(err, "")
+		}
+		if model == "" {
+			return done(l.t("已设为沿用页面当前模型", "Set to follow the page's current model"))
+		}
+		return done(l.t("已将默认模型设为「"+model+"」", "Default model set to \""+model+"\""))
+	case actRefreshModels:
+		var updated protocol.Account
+		if err := call(ctx, a.club, protocol.MethodClubAccountsModels, protocol.AccountParams{AccountID: st.Account}, &updated); err != nil {
+			if protocol.ReasonOf(err) == provider.CodeModelUnavailable {
+				return refuse(l.t("页面上没找到模型选择器：请确认那台电脑的浏览器里已正常打开 Gemini 页面，然后再点「刷新可用模型」",
+					"No model picker was found on the page: make sure Gemini is open and signed in on that computer's browser, then tap Refresh models again"))
+			}
+			space, serr := a.club.Space(ctx, core.DefaultSpace)
+			if serr == nil {
+				if acct, aerr := space.Account(ctx, st.Account); aerr == nil {
+					return failed(explain(l, err, newPlacer(space, a.browser).of(ctx, acct, protocol.ReasonOf(err))), "")
+				}
+			}
+			return failed(err, "")
+		}
+		count := 0
+		for _, m := range updated.AvailableModels {
+			if !m.Disabled {
+				count++
+			}
+		}
+		if updated.CurrentModel != "" {
+			return done(l.t(fmt.Sprintf("已读取 %d 个可用模型（页面当前：%s）", count, updated.CurrentModel),
+				fmt.Sprintf("Loaded %d available models (page current: %s)", count, updated.CurrentModel)))
+		}
+		return done(l.t(fmt.Sprintf("已读取 %d 个可用模型", count), fmt.Sprintf("Loaded %d available models", count)))
 	case actRemove, actPurge:
 		p := protocol.RemoveAccountParams{AccountID: st.Account, DeleteData: r.Action == actPurge}
 		if err := call(ctx, a.club, protocol.MethodClubAccountsRemove, p, nil); err != nil {
@@ -1754,10 +1950,15 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return failed(explain(l, err, place{Provider: st.Provider, Pairing: pairKey}), cred)
 		}
 		return a.added(ctx, r, acct), nil
+	case actBrowserDiscover:
+		return a.discoverGeminiAction(ctx, r, l, st)
 	case actBrowserPair:
 		if !a.available(st.Provider) {
 			return refuse(l.t("这类账号还没打开：先到 ", "Not switched on: first switch on ") + settingsPath(l) +
 				l.t(" 里打开「"+settingBrowser+"」", " → \""+settingBrowser+"\""))
+		}
+		if st.Provider == providerGemini && (len(st.Discovered) > 0 || strings.TrimSpace(r.Values[fieldGeminiAccounts]) != "") {
+			return a.pairGeminiSelection(ctx, r, l, st)
 		}
 		if parseMachineChoice(r.Values[fieldMachine]).MachineID == "" {
 			return refuse(l.t("还没选电脑：在「用哪台电脑」里选一台，再点「检查登录并添加」", "No computer chosen: choose one, then try again"))
@@ -1831,6 +2032,16 @@ func accountName(a protocol.Account) string {
 	return names.Fallback(names.Default, a.Provider, a.DisplayName)
 }
 
+// accountNameWithEmail returns accountName(a), appending the Google email for Gemini accounts when not already
+// present in the name so multi-account and legacy Gemini accounts remain unmistakable.
+func accountNameWithEmail(a protocol.Account) string {
+	n := accountName(a)
+	if a.Provider == providerGemini && a.Email != "" && !strings.Contains(strings.ToLower(n), strings.ToLower(a.Email)) {
+		return n + " (" + a.Email + ")"
+	}
+	return n
+}
+
 // accountTitle is what an account is called on a page in l: the space's name for it in that language (owner-chosen
 // names as typed), else its service's, never the raw provider id.
 func accountTitle(l lang, a protocol.Account) string {
@@ -1838,6 +2049,16 @@ func accountTitle(l lang, a protocol.Account) string {
 		return a.DisplayNameEn
 	}
 	return names.Fallback(string(l), a.Provider, a.DisplayName)
+}
+
+// accountTitleWithEmail returns accountTitle(l, a), appending the Google email for Gemini accounts when not already
+// present in the title (e.g. legacy single-account rows or owner-renamed accounts on compact overview cards).
+func accountTitleWithEmail(l lang, a protocol.Account) string {
+	t := accountTitle(l, a)
+	if a.Provider == providerGemini && a.Email != "" && !strings.Contains(strings.ToLower(t), strings.ToLower(a.Email)) {
+		return t + " (" + a.Email + ")"
+	}
+	return t
 }
 
 // providerName is a service's name as people know it, in l (names.Brand, the one label table).
