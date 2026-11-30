@@ -516,6 +516,9 @@ type AddAccountParams struct {
 	Provider    string `json:"provider"`
 	Credential  string `json:"credential"`
 	DisplayName string `json:"display_name,omitempty"`
+	// AsyncSync starts the account's initial sync in the background instead of blocking club.accounts.add. Used by
+	// multi-account batch pairing so Persona's 20s ui.action timeout is never hit while multiple browser accounts sync.
+	AsyncSync bool `json:"async_sync,omitempty"`
 }
 
 // RemoveAccountParams are club.accounts.remove's.

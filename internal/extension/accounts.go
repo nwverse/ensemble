@@ -127,6 +127,7 @@ const (
 	actTakeover           = "takeover"
 	actWake               = "wake"
 	actRecheck            = "recheck"
+	actOpenBrowserVerify  = "open_browser_verify"
 )
 
 // Field names on the pages.
@@ -171,9 +172,11 @@ type pageState struct {
 	Chan  string `json:"c,omitempty"`
 	Repos string `json:"r,omitempty"`
 	// Machine and Discovered keep the selected computer and JSON-encoded discovered Google accounts on Gemini's
-	// pairing page (kept as strings so pageState stays comparable).
+	// pairing page (kept as strings so pageState stays comparable). Problem records a browser-intervention error code
+	// (HUMAN_CHECK_REQUIRED / AUTH_FAILED) from the last pairing action so the pairing page can show Live Screen help.
 	Machine    string `json:"m,omitempty"`
 	Discovered string `json:"gd,omitempty"`
+	Problem    string `json:"pr,omitempty"`
 }
 
 // Providers paired by pasting a key on the accounts page. Grok Bot signs in through its own page instead, and
@@ -295,11 +298,31 @@ func (a *accounts) view(ctx context.Context, r *ext.UIRequest, st pageState) *wi
 		if tone == "" {
 			tone = wire.ToneNeutral
 		}
-		v.Sections = append([]wire.Section{{Items: []wire.Component{{Type: "row", Title: st.Note,
+		v.Sections = append([]wire.Section{{Items: []wire.Component{{Type: "row", Title: clipRunes(st.Note, wire.StringMost),
 			Badge: noteBadge(l, tone)}}}}, v.Sections...)
 	}
-	v.State = ext.EncodeState(st)
+	v.State = encodeBoundedState(st)
 	return v
+}
+
+// encodeBoundedState encodes st while guaranteeing len(v.State) <= wire.StateMost (16 KiB) so Persona's wire.CheckView
+// never rejects a view with a long localized note alongside discovered accounts.
+func encodeBoundedState(st pageState) string {
+	raw := ext.EncodeState(st)
+	if len(raw) <= wire.StateMost {
+		return raw
+	}
+	st.Note, st.NoteTone = "", ""
+	raw = ext.EncodeState(st)
+	if len(raw) <= wire.StateMost {
+		return raw
+	}
+	st.Discovered = ""
+	raw = ext.EncodeState(st)
+	if len(raw) <= wire.StateMost {
+		return raw
+	}
+	return ext.EncodeState(pageState{Page: st.Page, Account: st.Account, Provider: st.Provider})
 }
 
 // noteBadge says what kind of outcome a note is.
@@ -556,6 +579,13 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 	state := wire.Section{Title: l.t("现在的状态", "Where things stand"),
 		Items: []wire.Component{{Type: "text", Text: o.stateLine(l)}}}
 	if step, ok := o.nextStep(l, at); ok {
+		if len(o.broken) > 0 {
+			acct := o.broken[0]
+			if browserConnection(acct.Provider) && (acct.LastError == provider.CodeHumanCheck || acct.LastError == provider.CodeAuthFailed) {
+				w := placerFor(ctx, space, a.browser).of(ctx, acct, acct.LastError)
+				step.Subtitle = brokenBrowserNextSubtitle(l, acct, w)
+			}
+		}
 		state.Items = append(state.Items, wire.Component{Type: "text", Style: "secondary", Text: l.t("下一步", "Next")}, step)
 	}
 	v.Sections = []wire.Section{about, state}
@@ -952,11 +982,17 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		{Type: "row", Title: l.t("对话", "Chats"), Value: fmt.Sprint(acct.SessionCount)},
 	}...)
 	if words := problemWords(l, acct); words != "" {
-		if p, ok := problemOf(l, acct.LastError, placerFor(ctx, space, a.browser).of(ctx, acct, acct.LastError)); ok {
+		w := placerFor(ctx, space, a.browser).of(ctx, acct, acct.LastError)
+		if p, ok := problemOf(l, acct.LastError, w); ok {
 			words = p.Text(l)
 		}
-		info.Items = append(info.Items, wire.Component{Type: "text", Text: words},
-			wire.Component{Type: "button", Title: l.t("重新检查", "Check again"), Action: &wire.Action{ID: actRecheck}})
+		if strings.Contains(st.Note, browserName) {
+			words = strings.ReplaceAll(words, "（"+browserName+"）", "")
+			words = strings.ReplaceAll(words, " ("+browserName+")", "")
+		}
+		info.Items = append(info.Items, wire.Component{Type: "text", Text: words})
+		info.Items = append(info.Items, liveScreenItems(l, acct.AccountID, acct.LastError, w, true)...)
+		info.Items = append(info.Items, wire.Component{Type: "button", Title: l.t("重新检查", "Check again"), Action: &wire.Action{ID: actRecheck}})
 	}
 	// 重新登录 (only Grok Bot signs in again from here: club.logins.grok_bot.*) leads the page only while the account
 	// needs it; otherwise it waits under 同步, saying when it is for.
@@ -1675,7 +1711,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 	l := lang(r.Locale)
 	var st pageState
 	_ = r.DecodeState(&st)
-	st.Note, st.NoteTone, st.ConfirmAuto = "", "", false
+	st.Note, st.NoteTone, st.ConfirmAuto, st.Problem = "", "", false, ""
 	done := func(note string) (*wire.ActionResult, error) {
 		st.Note, st.NoteTone = note, wire.TonePositive
 		return &wire.ActionResult{View: a.view(ctx, r, st), Toast: note}, nil
@@ -1716,6 +1752,8 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		return done(l.t("已同步，最新的对话已经拉下来了", "Synced; the latest chats are in"))
 	case actRecheck:
 		return a.recheck(ctx, r, l, st)
+	case actOpenBrowserVerify:
+		return a.openBrowserVerify(ctx, r, l, st)
 	case actPause, actResume:
 		paused := r.Action == actPause
 		if err := update(map[string]any{"paused": paused}); err != nil {
@@ -1968,11 +2006,17 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		}
 		acct, err := a.pairBrowserAccount(ctx, st.Provider, r.Values[fieldMachine], r.Values[fieldName])
 		if why := protocol.ReasonOf(err); why == provider.CodeAuthFailed || why == protocol.ReasonNotSignedIn {
+			st.Machine = strings.TrimSpace(r.Values[fieldMachine])
+			st.Problem = provider.CodeAuthFailed
 			site, _ := browserSite(st.Provider)
 			return refuse(l.t("那台电脑上 Persona 控制的浏览器里还没登录好 ", "The browser Persona controls on that computer is not signed in to ") + siteHost(site.AppURL) +
 				l.t("：先在那个浏览器里登录，再回来点「检查登录并添加」", ": sign in in that browser first, then come back and try again"))
 		}
 		if err != nil {
+			if why := protocol.ReasonOf(err); why == provider.CodeHumanCheck || why == provider.CodeAuthFailed {
+				st.Machine = strings.TrimSpace(r.Values[fieldMachine])
+				st.Problem = why
+			}
 			return failed(explain(l, err, a.pairPlace(ctx, st.Provider, r.Values[fieldMachine])), "")
 		}
 		return a.added(ctx, r, acct), nil

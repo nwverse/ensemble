@@ -237,7 +237,7 @@ camelCase, parameters in snake_case), so the extension shell passes them through
 | `agentsrc.mark_read` | `session_key` | `{}` |
 | `agentsrc.search` | `q` | `{hits: [...]}` (words, and CJK by n-grams) |
 | `club.info` | — | `{version, protocolVersion, providers, browser}` |
-| `club.accounts.add` | `provider`, `credential`, `display_name?` | the account (verified with the provider, then synced once) |
+| `club.accounts.add` | `provider`, `credential`, `display_name?`, `async_sync?` | the account (verified with the provider, then synced once—synchronously by default, or in the background when `async_sync` is true) |
 | `club.accounts.update` | `account_id`, `paused?`, `display_name?`, `assistant_control?`, `show_quota?`, `default_model?` | the account |
 | `club.accounts.replace_credential` | `account_id`, `credential` | the account (the same remote account only) |
 | `club.accounts.remove` | `account_id`, `delete_data?` | `{}` |

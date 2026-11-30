@@ -335,3 +335,74 @@ func TestGenericSiteListHasNoReadTime(t *testing.T) {
 		}
 	}
 }
+
+func TestAdapterOpenForUser(t *testing.T) {
+	ctx := context.Background()
+	var got RunRequest
+	drv := &fakeDriver{name: "persona-hub", answer: func(req RunRequest) (RunResult, error) {
+		got = req
+		return RunResult{Backend: "ego", Output: `{"value":{"opened":true}}`}, nil
+	}}
+	// Multi-account Gemini opens its exact /u/<n>/app URL in its per-account slot and brings the tab to front without
+	// closing/recycling the task space.
+	idx := 2
+	gemCred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "work@example.com", AuthUser: &idx})
+	gem := New(SiteGeminiTasks, drv)
+	if err := gem.OpenForUser(ctx, gemCred); err != nil {
+		t.Fatalf("gemini OpenForUser: %v", err)
+	}
+	if got.MachineID != "mac-1" || got.Backend != "ego" || !strings.HasPrefix(got.Slot, "pac-gemini-") {
+		t.Fatalf("gemini OpenForUser req = %+v", got)
+	}
+	if !strings.Contains(got.Script, "https://gemini.google.com/u/2/app") || !strings.Contains(got.Script, "bringToFront") || strings.Contains(got.Script, "task.finish") {
+		t.Fatalf("gemini OpenForUser script unexpected: %s", got.Script)
+	}
+
+	// Non-Gemini browser site (ChatGPT Dots) opens its AppURL in its slot.
+	dotsCred := EncodeCredential(Credential{MachineID: "mac-2", Backend: "ego"})
+	dots := New(SiteDots, drv)
+	if err := dots.OpenForUser(ctx, dotsCred); err != nil {
+		t.Fatalf("dots OpenForUser: %v", err)
+	}
+	if got.MachineID != "mac-2" || got.Slot != SiteDots.Slot || !strings.Contains(got.Script, "https://chatgpt.com/") {
+		t.Fatalf("dots OpenForUser req = %+v", got)
+	}
+
+	// OpenForUser coordinates via the adapter's tab lease so it waits for an in-flight Send on the same slot instead
+	// of navigating away mid-send, and never injects task.finish.
+	sendStarted := make(chan struct{})
+	releaseSend := make(chan struct{})
+	openStarted := make(chan struct{})
+	openDone := make(chan error, 1)
+	coordDrv := &fakeDriver{name: "persona-hub", answer: func(req RunRequest) (RunResult, error) {
+		if strings.Contains(req.Script, "bringToFront") {
+			close(openStarted)
+			return RunResult{Backend: "ego", Output: `{"value":{"opened":true}}`}, nil
+		}
+		close(sendStarted)
+		<-releaseSend
+		return RunResult{Backend: "ego", Output: `{"value":{"sent":true}}`}, nil
+	}}
+	coord := New(genericSite, coordDrv)
+	coordCred := EncodeCredential(Credential{MachineID: "mac-3", Backend: "ego"})
+	sendDone := make(chan error, 1)
+	go func() {
+		_, err := coord.Send(ctx, coordCred, provider.SessionRef{ExternalID: "main"}, provider.Outgoing{Text: "hi"}, provider.SendContext{})
+		sendDone <- err
+	}()
+	<-sendStarted
+	go func() { openDone <- coord.OpenForUser(ctx, coordCred) }()
+	select {
+	case <-openStarted:
+		close(releaseSend)
+		t.Fatal("OpenForUser ran concurrently with an in-flight Send on the same slot")
+	case <-time.After(60 * time.Millisecond):
+	}
+	close(releaseSend)
+	if err := <-sendDone; err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	if err := <-openDone; err != nil {
+		t.Fatalf("OpenForUser failed after Send released lease: %v", err)
+	}
+}

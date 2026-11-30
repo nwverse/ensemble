@@ -448,6 +448,13 @@ type MachineBound interface {
 	Machine(credential string) (machineID, backend string)
 }
 
+// BrowserOpener is an optional capability of a browser-backed provider that opens the service's page in the account's
+// browser tab space on its bound computer and brings it to front so the user can complete a human check or sign-in via
+// Live Screen.
+type BrowserOpener interface {
+	OpenForUser(ctx context.Context, credential string) error
+}
+
 // Error is a provider's refusal or failure. Code is safe to show and log; it never carries a credential or a
 // message body.
 type Error struct {

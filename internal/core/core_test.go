@@ -548,3 +548,51 @@ func TestInboxAccountSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestAddAccountAsyncSyncConcurrentDedupeAndOpenBrowser(t *testing.T) {
+	reg := provider.NewRegistry(echo.New())
+	c := New(Options{Registry: reg, FollowUps: []time.Duration{}})
+	t.Cleanup(c.Close)
+	ctx := context.Background()
+	s, err := c.Space(ctx, DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent AddAccount with the same credential (same ExternalAccountID) must succeed once and conflict once.
+	const workers = 4
+	errs := make(chan error, workers)
+	for range workers {
+		go func() {
+			_, err := s.AddAccount(ctx, protocol.AddAccountParams{
+				Provider:   echo.Name,
+				Credential: "echo-same-cred",
+				AsyncSync:  true,
+			})
+			errs <- err
+		}()
+	}
+	var okCount, conflictCount int
+	for range workers {
+		err := <-errs
+		if err == nil {
+			okCount++
+		} else if protocol.ReasonOf(err) == protocol.ReasonAlreadyPaired {
+			conflictCount++
+		} else {
+			t.Fatalf("unexpected error from concurrent AddAccount: %v", err)
+		}
+	}
+	if okCount != 1 || conflictCount != workers-1 {
+		t.Fatalf("concurrent duplicate AddAccount: ok=%d conflict=%d, want 1 and %d", okCount, conflictCount, workers-1)
+	}
+
+	st, err := s.Status(ctx)
+	if err != nil || len(st.Accounts) != 1 {
+		t.Fatalf("status = %+v, err=%v", st, err)
+	}
+	// Non-browser provider returns unsupported for OpenAccountBrowser.
+	if err := s.OpenAccountBrowser(ctx, st.Accounts[0].AccountID); protocol.CodeOf(err) != protocol.CodeUnsupported {
+		t.Fatalf("OpenAccountBrowser on echo = %v, want unsupported", err)
+	}
+}

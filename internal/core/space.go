@@ -43,6 +43,10 @@ type Space struct {
 	vault vault.Vault
 
 	mu             sync.Mutex
+	addMu          sync.Mutex
+	asyncSyncMu    sync.Mutex
+	asyncSyncQueue []string
+	asyncSyncBusy  bool
 	sshMu          sync.Mutex
 	modelsMu       sync.Mutex
 	syncing        map[string]*flight[struct{}]
@@ -976,18 +980,22 @@ func (s *Space) AddAccount(ctx context.Context, p protocol.AddAccountParams) (pr
 	if name == "" {
 		alias = aliasOf(ctx, p.Provider, adapter, cred, remote)
 	}
+	s.addMu.Lock()
 	existing, err := s.store.ListAccounts(ctx)
 	if err != nil {
+		s.addMu.Unlock()
 		return protocol.Account{}, err
 	}
 	for _, a := range existing {
 		if a.Provider == p.Provider && remote.ExternalAccountID != "" && a.ExternalAccountID == remote.ExternalAccountID {
+			s.addMu.Unlock()
 			return protocol.Account{}, protocol.Conflict("this account is already paired as " + a.AccountID).
 				Because(protocol.ReasonAlreadyPaired)
 		}
 	}
 	id := NewAccountID()
 	if err := s.vault.Put(ctx, id, cred); err != nil {
+		s.addMu.Unlock()
 		return protocol.Account{}, err
 	}
 	now := s.now()
@@ -995,12 +1003,50 @@ func (s *Space) AddAccount(ctx context.Context, p protocol.AddAccountParams) (pr
 		NameSource: nameSource(name), ExternalAccountID: remote.ExternalAccountID, Status: protocol.AccountActive,
 		AssistantControl: string(DefaultControl), CreatedAt: now, UpdatedAt: now}); err != nil {
 		_ = s.vault.Delete(ctx, id)
+		s.addMu.Unlock()
 		return protocol.Account{}, err
 	}
+	s.addMu.Unlock()
 	s.noteQuota(id, remote.Quota)
-	s.sync(ctx, id, "")
+	if p.AsyncSync {
+		s.enqueueAsyncSync(id)
+	} else {
+		s.sync(ctx, id, "")
+	}
 	s.notify(nil)
 	return s.Account(ctx, id)
+}
+
+// asyncInitialSyncDelay gives concurrent batch Verify calls a brief head start before heavy initial syncs begin on
+// the same browser node, avoiding contention inside Persona Hub's 20s ui.action timeout.
+const asyncInitialSyncDelay = 250 * time.Millisecond
+
+// enqueueAsyncSync queues an account's initial background sync and drains queued accounts sequentially (one at a time
+// per space) after asyncInitialSyncDelay so multi-account batch pairing never launches a concurrent sync storm.
+func (s *Space) enqueueAsyncSync(id string) {
+	s.asyncSyncMu.Lock()
+	s.asyncSyncQueue = append(s.asyncSyncQueue, id)
+	if s.asyncSyncBusy {
+		s.asyncSyncMu.Unlock()
+		return
+	}
+	s.asyncSyncBusy = true
+	s.asyncSyncMu.Unlock()
+	s.club.after(asyncInitialSyncDelay, func() {
+		for {
+			s.asyncSyncMu.Lock()
+			if len(s.asyncSyncQueue) == 0 || s.club.ctx.Err() != nil {
+				s.asyncSyncQueue = nil
+				s.asyncSyncBusy = false
+				s.asyncSyncMu.Unlock()
+				return
+			}
+			nextID := s.asyncSyncQueue[0]
+			s.asyncSyncQueue = s.asyncSyncQueue[1:]
+			s.asyncSyncMu.Unlock()
+			s.sync(s.club.ctx, nextID, "")
+		}
+	})
 }
 
 // Account is one account's view.

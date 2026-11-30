@@ -21,12 +21,15 @@ import (
 // place is where an account lives, for the words: its provider, and for a browser-driven one the computer it runs
 // on (its display name, never its id) and the browser backend there.
 type place struct {
-	Provider string
-	Browser  bool
-	Machine  string // the computer's display name, "" when not known
-	Backend  string
-	Offline  bool // the computer is known to be offline now
-	Local    bool // the computer is this one (the standalone driver's own browser)
+	Provider  string
+	Browser   bool
+	MachineID string // internal binding id, never rendered as visible text
+	Machine   string // the computer's display name, "" when not known
+	Backend   string
+	Online    bool // the computer is known to be online now
+	Ready     bool // the computer's browser backend is ready now
+	Offline   bool // the computer is known to be offline now
+	Local     bool // the computer is this one (the standalone driver's own browser)
 	// Pairing is the pairing button the words send the user back to, when they are for a pairing that failed
 	// (nothing is paired yet): 「配对」 on the key page, 「验证并配对」 on the browser one. "" for a paired account.
 	Pairing string
@@ -99,19 +102,7 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 	if w.Local {
 		that = l.t("这台电脑", "this computer")
 	}
-	recheck := l.t("「重新检查」", "\"Check again\"")
-	switch w.Pairing {
-	case pairKey:
-		recheck = l.t("「添加」", "\"Add\"")
-	case pairBrowser:
-		recheck = l.t("「检查登录并添加」", "\"Check sign-in and add\"")
-	case pairGeminiDiscover:
-		recheck = l.t("「查找已登录的 Google 账号」", "\"Find signed-in Google accounts\"")
-	case pairGeminiRefind:
-		recheck = l.t("「重新查找」", "\"Find again\"")
-	case pairGeminiAdd:
-		recheck = l.t("「添加所选账号」", "\"Add selected\"")
-	}
+	recheck := recheckButton(l, w.Pairing)
 	// later is what happens next by itself: a paired account is tried again on its own, a pairing is not.
 	later := l.t("不用处理，稍后会自动再试", "nothing to do; it is tried again later on its own")
 	blocked := l.t("所以现在读不到、也发不出", "so nothing can be read or sent")
@@ -273,6 +264,7 @@ func (pl *placer) of(ctx context.Context, acct protocol.Account, code string) pl
 		return w
 	}
 	id, backend := pl.space.AccountMachine(ctx, acct.AccountID)
+	w.MachineID = id
 	w.Backend = backend
 	if id != "" {
 		pl.name(ctx, &w, id)
@@ -281,10 +273,13 @@ func (pl *placer) of(ctx context.Context, acct protocol.Account, code string) pl
 }
 
 // name fills in computer id's display name ("" when it has none or is not listed: its id is never shown), whether
-// it is offline or this computer, and its backend.
+// it is online, offline or this computer, and its backend.
 func (pl *placer) name(ctx context.Context, w *place, id string) {
 	if pl.drv == nil {
 		return
+	}
+	if w.MachineID == "" {
+		w.MachineID = id
 	}
 	if pl.drv.Name() == "ego" || id == "local" {
 		// The standalone driver's own browser: the computer club runs on.
@@ -304,6 +299,8 @@ func (pl *placer) name(ctx context.Context, w *place, id string) {
 		if m.Name != id {
 			w.Machine = m.Name
 		}
+		w.Online = m.Online
+		w.Ready = m.Ready
 		w.Offline = !m.Online
 		return
 	}
@@ -378,4 +375,177 @@ func (a *accounts) recheck(ctx context.Context, r *ext.UIRequest, l lang, st pag
 		return answer(l.t("检查过了，已经恢复正常，最新的对话也拉下来了", "Checked: working again, and the latest chats are in"), wire.TonePositive)
 	}
 	return answer(l.t("检查过了，还没好。", "Checked; still not working. ")+p.Text(l), wire.ToneCaution)
+}
+
+// needsLiveScreen reports whether code requires the user to act in the browser on a remote bound computer (human
+// verification / CAPTCHA or re-sign-in). Persona's extension UI protocol restricts LinkComponent and ActionResult
+// open_url to https://, persona://settings/extensions/<own-id> and inbox_item's source URL (rejecting /screen/<id>
+// and persona://screen/<id>), so the UI gives clear Live Screen navigation guidance and a one-tap action to bring
+// the verification/sign-in page to front in that computer's browser first.
+func needsLiveScreen(code string, w place) bool {
+	if !w.Browser || w.Local || w.MachineID == "" {
+		return false
+	}
+	return code == provider.CodeHumanCheck || code == provider.CodeAuthFailed
+}
+
+// recheckButton returns the quoted button title the user taps after fixing a problem (on the account page or on a
+// pairing page).
+func recheckButton(l lang, pairing string) string {
+	switch pairing {
+	case pairKey:
+		return l.t("「添加」", "\"Add\"")
+	case pairBrowser:
+		return l.t("「检查登录并添加」", "\"Check sign-in and add\"")
+	case pairGeminiDiscover:
+		return l.t("「查找已登录的 Google 账号」", "\"Find signed-in Google accounts\"")
+	case pairGeminiRefind:
+		return l.t("「重新查找」", "\"Find again\"")
+	case pairGeminiAdd:
+		return l.t("「添加所选账号」", "\"Add selected\"")
+	default:
+		return l.t("「重新检查」", "\"Check again\"")
+	}
+}
+
+// liveScreenItems renders the Live Screen status/guidance row (and, on the account page when the bound computer is
+// online, a one-tap button that opens and focuses the site in that computer's browser). Never emits raw machine_id
+// or non-https/unsupported open URLs.
+func liveScreenItems(l lang, keySuffix, code string, w place, showOpenButton bool) []wire.Component {
+	if !needsLiveScreen(code, w) {
+		return nil
+	}
+	isAuth := code == provider.CodeAuthFailed
+	comp := l.t("绑定电脑", "the bound computer")
+	compShort := comp
+	if w.Machine != "" {
+		comp = l.t("「"+w.Machine+"」", "\""+w.Machine+"\"")
+		compShort = l.t("「"+clipRunes(w.Machine, 14)+"」", "\""+clipRunes(w.Machine, 14)+"\"")
+	}
+	recheck := recheckButton(l, w.Pairing)
+	switch {
+	case w.Online:
+		title := l.t("去"+comp+"实时屏幕完成验证", "Open "+comp+" Live Screen to verify")
+		btnTitle := l.t("在"+compShort+"打开验证页", "Open check page on "+compShort)
+		if isAuth {
+			title = l.t("去"+comp+"实时屏幕重新登录", "Open "+comp+" Live Screen to sign in")
+			btnTitle = l.t("在"+compShort+"打开登录页", "Open sign-in page on "+compShort)
+		}
+		items := []wire.Component{{
+			Type:     "row",
+			Key:      "live-screen-" + keySuffix,
+			Icon:     "tv",
+			Title:    title,
+			Subtitle: l.t("前往 Persona「机器」›"+comp+"›「查看屏幕」进入实时屏幕操作，完成后回来点"+recheck, "Open Machines › "+comp+" › View Screen in Persona to finish in the browser, then tap "+recheck),
+			Badge:    &wire.Badge{Text: l.t("在线", "Online"), Tone: wire.TonePositive},
+		}}
+		if showOpenButton {
+			items = append(items, wire.Component{
+				Type:   "button",
+				Key:    "open-browser-" + keySuffix,
+				Title:  btnTitle,
+				Action: &wire.Action{ID: actOpenBrowserVerify},
+			})
+		}
+		return items
+	case w.Offline:
+		return []wire.Component{{
+			Type:     "row",
+			Key:      "live-screen-" + keySuffix,
+			Icon:     "tv",
+			Title:    l.t(comp+"当前离线，暂时无法查看实时屏幕", comp+" is offline; Live Screen is unavailable"),
+			Subtitle: l.t("请先确认那台电脑开机并连上 Persona，再从「机器」›"+comp+"›「查看屏幕」处理", "Make sure that computer is on and connected to Persona, then open Machines › "+comp+" › View Screen"),
+			Badge:    &wire.Badge{Text: l.t("离线", "Offline"), Tone: wire.ToneCaution},
+		}}
+	default:
+		return []wire.Component{{
+			Type:     "row",
+			Key:      "live-screen-" + keySuffix,
+			Icon:     "tv",
+			Title:    l.t("需前往绑定电脑的实时屏幕处理", "Finish on the bound computer's Live Screen"),
+			Subtitle: l.t("确认那台电脑在线后，从 Persona「机器」页进入对应电脑的「查看屏幕」完成操作，再回来点"+recheck, "Once that computer is online, open View Screen from Persona's Machines page, finish there, and tap "+recheck),
+			Badge:    &wire.Badge{Text: l.t("未在线", "Not online"), Tone: wire.ToneNeutral},
+		}}
+	}
+}
+
+// brokenBrowserNextSubtitle enriches the home page's "Needs you" next-step row when the top broken account is a
+// browser-backed account blocked by human verification or sign-in, naming the bound computer's Live Screen path.
+func brokenBrowserNextSubtitle(l lang, acct protocol.Account, w place) string {
+	p, ok := problemOf(l, acct.LastError, w)
+	if !ok {
+		return problemWords(l, acct) + l.t(" 点这里打开它。", " Tap to open it.")
+	}
+	if !needsLiveScreen(acct.LastError, w) {
+		return problemWords(l, acct) + l.t(" 点这里打开它。", " Tap to open it.")
+	}
+	comp := l.t("绑定电脑", "the bound computer")
+	if w.Machine != "" {
+		comp = l.t("「"+w.Machine+"」", "\""+w.Machine+"\"")
+	}
+	if w.Online {
+		action := l.t("打开验证页", "open the check page")
+		if acct.LastError == provider.CodeAuthFailed {
+			action = l.t("打开登录页", "open the sign-in page")
+		}
+		return p.Short + l.t("：点这里可在"+comp+action+"，或直接到「机器」›"+comp+"›「查看屏幕」处理。",
+			": tap here to "+action+" on "+comp+", or go to Machines › "+comp+" › View Screen.")
+	}
+	if w.Offline {
+		return p.Short + l.t("："+comp+"当前离线，点这里查看详情。", ": "+comp+" is offline; tap to open it.")
+	}
+	return p.Short + l.t("：点这里查看实时屏幕处理指引。", ": tap to view Live Screen steps.")
+}
+
+// openBrowserVerify opens and focuses the service's page in the bound computer's browser so the user immediately sees
+// the verification or sign-in page when entering Persona's Live Screen.
+func (a *accounts) openBrowserVerify(ctx context.Context, r *ext.UIRequest, l lang, st pageState) (*wire.ActionResult, error) {
+	answer := func(note, tone string) (*wire.ActionResult, error) {
+		st.Note, st.NoteTone = clipRunes(note, wire.StringMost), tone
+		return &wire.ActionResult{View: a.view(ctx, r, st), Toast: st.Note}, nil
+	}
+	space, err := a.club.Space(ctx, core.DefaultSpace)
+	if err != nil {
+		return answer(reason(l, err, ""), wire.ToneDanger)
+	}
+	pl := newPlacer(space, a.browser)
+	ctx = context.WithValue(ctx, placerKey{}, pl)
+	acct, err := space.Account(ctx, st.Account)
+	if err != nil {
+		return answer(reason(l, err, ""), wire.ToneDanger)
+	}
+	code := acct.LastError
+	if code == "" {
+		code = provider.CodeHumanCheck
+	}
+	w := pl.of(ctx, acct, code)
+	if !w.Browser || w.MachineID == "" {
+		return answer(l.t("这个账号不需要在电脑浏览器里操作", "This account does not use a computer browser"), wire.ToneCaution)
+	}
+	if w.Offline {
+		comp := l.t("那台电脑", "that computer")
+		if w.Machine != "" {
+			comp = l.t("「"+w.Machine+"」", "\""+w.Machine+"\"")
+		}
+		return answer(l.t(comp+"现在不在线，无法打开浏览器页面。请先确认它开机并连上 Persona",
+			comp+" is offline now and cannot open the browser page. Make sure it is on and connected to Persona"), wire.ToneCaution)
+	}
+	if err := space.OpenAccountBrowser(ctx, acct.AccountID); err != nil {
+		return answer(reason(l, explain(l, err, w), ""), wire.ToneDanger)
+	}
+	site := siteOf(l, acct.Provider)
+	host := site.host
+	if host == "" {
+		host = providerName(l, acct.Provider)
+	}
+	if w.Local {
+		return answer(l.t("已在这台电脑的浏览器里打开 "+host+"，完成后回来点「重新检查」",
+			"Opened "+host+" in this computer's browser; tap Check again when done"), wire.TonePositive)
+	}
+	comp := l.t("绑定电脑", "the bound computer")
+	if w.Machine != "" {
+		comp = l.t("「"+w.Machine+"」", "\""+w.Machine+"\"")
+	}
+	return answer(l.t("已在"+comp+"的浏览器里打开 "+host+"。接下来请到 Persona「机器」›"+comp+"›「查看屏幕」完成操作，做完回来点「重新检查」",
+		"Opened "+host+" in the browser on "+comp+". Now open Machines › "+comp+" › View Screen in Persona to finish, then tap Check again"), wire.TonePositive)
 }

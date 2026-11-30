@@ -341,11 +341,7 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	if err != nil {
 		return err
 	}
-	slot := a.slotFor(cred)
-	leaseKey := cred.MachineID + "\x00" + cred.Backend
-	if slot != a.site.Slot {
-		leaseKey += "\x00" + slot
-	}
+	slot, leaseKey := a.slotLeaseKey(cred)
 	lease, err := a.tabs.begin(ctx, leaseKey, read)
 	if err != nil {
 		return notRun{&provider.Error{Code: provider.CodeNetworkError, Retryable: true}}
@@ -635,9 +631,19 @@ return { sent: true };
 }
 
 var (
-	_ provider.MachineBound = (*Adapter)(nil)
-	_ provider.QuotaReader  = (*Adapter)(nil)
+	_ provider.MachineBound  = (*Adapter)(nil)
+	_ provider.BrowserOpener = (*Adapter)(nil)
+	_ provider.QuotaReader   = (*Adapter)(nil)
 )
+
+func (a *Adapter) slotLeaseKey(cred Credential) (slot, leaseKey string) {
+	slot = a.slotFor(cred)
+	leaseKey = cred.MachineID + "\x00" + cred.Backend
+	if slot != a.site.Slot {
+		leaseKey += "\x00" + slot
+	}
+	return slot, leaseKey
+}
 
 // ReadQuota reads real usage/quota readings from the signed-in web app when the site exposes one (Claude Duet,
 // ChatGPT Dots, Muse, Gemini); returns nil without error when unavailable.
@@ -655,4 +661,56 @@ func (a *Adapter) Machine(credential string) (string, string) {
 		return "", ""
 	}
 	return c.MachineID, c.Backend
+}
+
+// OpenForUser opens this site's page in the account's browser tab space on its bound computer and brings the tab to
+// front without closing or recycling it, so the user can finish a human check or sign-in via Live Screen. It acquires
+// a non-read tab lease on the account's slot so it never clobbers an active send or gets closed by a concurrent
+// tab recycle.
+func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
+	if a.driver == nil {
+		return &provider.Error{Code: provider.CodeUpstreamError}
+	}
+	cred, err := ParseCredential(credential)
+	if err != nil {
+		return err
+	}
+	slot, leaseKey := a.slotLeaseKey(cred)
+	lease, err := a.tabs.begin(ctx, leaseKey, false)
+	if err != nil {
+		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+	}
+	failed := true
+	defer func() { a.tabs.end(lease, failed, false) }()
+	targetURL := a.site.AppURL
+	if a.site.Provider == SiteGeminiTasks.Provider {
+		target := a.geminiTarget(credential)
+		if target.hasExplicitAccount() {
+			targetURL = geminiAppURL(target.effectivePrefix(nil), "")
+		}
+	}
+	uJSON, _ := json.Marshal(targetURL)
+	script := fmt.Sprintf(`
+await page.goto(%s);
+await page.waitForLoadState("domcontentloaded").catch(() => {});
+if (typeof page.bringToFront === "function") {
+  await page.bringToFront().catch(() => {});
+}
+return { opened: true };
+`, uJSON)
+	res, err := a.driver.Run(ctx, RunRequest{
+		MachineID: cred.MachineID,
+		Backend:   cred.Backend,
+		Slot:      slot,
+		Script:    script,
+		TimeoutMS: int((15 * time.Second) / time.Millisecond),
+	})
+	if err != nil {
+		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+	}
+	if strings.TrimSpace(res.Error) != "" {
+		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
+	}
+	failed = false
+	return nil
 }

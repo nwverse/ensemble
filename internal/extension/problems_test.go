@@ -487,3 +487,146 @@ func TestLocalBrowserMissingAndUnknownCode(t *testing.T) {
 		}
 	}
 }
+
+// Browser-backed accounts blocked by human verification or signed-out status show Live Screen guidance and (when the
+// bound computer is online) a one-tap button that opens and focuses the site in that computer's browser. No raw
+// machine_id or unsupported open_url (/screen/..., persona://screen/...) is ever emitted.
+func TestBrowserLiveScreenEntryAndOpenAction(t *testing.T) {
+	g := startGeminiHub(t)
+	id, _ := g.paired(t)
+
+	for _, mode := range []string{"human", "auth"} {
+		t.Run(mode, func(t *testing.T) {
+			g.mode = mode
+			act(t, g.h, pageState{Page: pageAccount, Account: id}, actSync, nil)
+
+			for _, loc := range []string{"zh-Hans", "en"} {
+				for _, uiVer := range []int{1, 3, 5, 6, 11} {
+					_, v := renderRaw(t, g.h, HomeUI, wire.PlacementNavPage, loc, uiVer, pageState{Page: pageAccount, Account: id})
+					if loc == "zh-Hans" {
+						noJargon(t, "account live screen "+mode, v)
+					} else {
+						infoRaw, _ := json.Marshal(v.Sections[0])
+						if hasHan(string(infoRaw)) {
+							t.Errorf("%s UI v%d info section leaked Chinese: %s", mode, uiVer, infoRaw)
+						}
+					}
+					body := text(v)
+					if strings.Contains(body, "mac-7f3a") || strings.Contains(body, "/screen/") || strings.Contains(body, "persona://screen") {
+						t.Errorf("%s %s UI v%d leaked machine id or unsupported screen URL: %s", mode, loc, uiVer, body)
+					}
+					wantRow := map[string]string{
+						"zh-Hans": map[string]string{"human": "去「" + humanMachine + "」实时屏幕完成验证", "auth": "去「" + humanMachine + "」实时屏幕重新登录"}[mode],
+						"en":      map[string]string{"human": `Open "` + humanMachine + `" Live Screen to verify`, "auth": `Open "` + humanMachine + `" Live Screen to sign in`}[mode],
+					}[loc]
+					wantBtn := map[string]string{
+						"zh-Hans": map[string]string{"human": "在「" + humanMachine + "」打开验证页", "auth": "在「" + humanMachine + "」打开登录页"}[mode],
+						"en":      map[string]string{"human": `Open check page on "` + humanMachine + `"`, "auth": `Open sign-in page on "` + humanMachine + `"`}[mode],
+					}[loc]
+					hasRow, hasBtn := false, false
+					for _, it := range v.Sections[0].Items {
+						if it.Type == "row" && it.Title == wantRow {
+							hasRow = true
+						}
+						if it.Type == "button" && it.Title == wantBtn && it.Action != nil && it.Action.ID == actOpenBrowserVerify {
+							hasBtn = true
+						}
+					}
+					if !hasRow || !hasBtn {
+						t.Errorf("%s %s UI v%d missing Live Screen row/button (%q / %q): %s", mode, loc, uiVer, wantRow, wantBtn, body)
+					}
+
+					// Home page Next-step card also names the computer and Live Screen path.
+					_, homeV := renderRaw(t, g.h, HomeUI, wire.PlacementNavPage, loc, uiVer, pageState{})
+					if loc == "zh-Hans" {
+						noJargon(t, "home live screen "+mode, homeV)
+					}
+					wantHome := map[string]string{"zh-Hans": "查看屏幕", "en": "View Screen"}[loc]
+					if !strings.Contains(text(homeV), wantHome) || !strings.Contains(text(homeV), humanMachine) {
+						t.Errorf("%s %s home next step missing %q / %q: %s", mode, loc, wantHome, humanMachine, text(homeV))
+					}
+				}
+			}
+
+			// Tapping the one-tap open button runs browser.run once, focuses the page, and returns a valid View + toast.
+			beforeRuns, beforeMachines := g.runs, g.machines
+			var rawRes json.RawMessage
+			if err := g.h.Call("ui.action", wire.UIParams{
+				Contribution: HomeUI, Placement: wire.PlacementNavPage, Size: "full", UIVersion: 11, Locale: "zh-Hans",
+				State: stateOf(pageState{Page: pageAccount, Account: id}), Action: actOpenBrowserVerify,
+			}, &rawRes); err != nil {
+				t.Fatalf("open_browser_verify %s: %v", mode, err)
+			}
+			var ar struct {
+				View    json.RawMessage `json:"view"`
+				Toast   string          `json:"toast"`
+				OpenURL string          `json:"open_url"`
+			}
+			if err := json.Unmarshal(rawRes, &ar); err != nil {
+				t.Fatal(err)
+			}
+			if ar.OpenURL != "" {
+				t.Errorf("open_browser_verify must not return an unsupported open_url, got %q", ar.OpenURL)
+			}
+			v := checkDecodedViewJSON(t, "open_browser_verify "+mode, ar.View)
+			noJargon(t, "open_browser_verify "+mode, v)
+			if g.runs-beforeRuns != 1 {
+				t.Errorf("open_browser_verify ran %d browser scripts, want 1", g.runs-beforeRuns)
+			}
+			if g.machines-beforeMachines != 1 {
+				t.Errorf("open_browser_verify looked up machines %d times, want 1", g.machines-beforeMachines)
+			}
+			if !strings.Contains(ar.Toast, humanMachine) || !strings.Contains(ar.Toast, "查看屏幕") {
+				t.Errorf("open_browser_verify toast = %q", ar.Toast)
+			}
+		})
+	}
+
+	// When the bound computer is offline, show offline status row without the open-browser button, and refuse taps.
+	g.mode = "human"
+	act(t, g.h, pageState{Page: pageAccount, Account: id}, actSync, nil)
+	g.mode = "offline"
+	for _, loc := range []string{"zh-Hans", "en"} {
+		_, v := renderRaw(t, g.h, HomeUI, wire.PlacementNavPage, loc, 11, pageState{Page: pageAccount, Account: id})
+		if loc == "zh-Hans" {
+			noJargon(t, "offline live screen", v)
+		}
+		body := text(v)
+		if strings.Contains(body, actOpenBrowserVerify) {
+			t.Errorf("offline %s should not show open_browser_verify button: %s", loc, body)
+		}
+		wantOff := map[string]string{"zh-Hans": "离线", "en": "Offline"}[loc]
+		if !strings.Contains(body, wantOff) {
+			t.Errorf("offline %s missing offline status %q: %s", loc, wantOff, body)
+		}
+	}
+	beforeRuns := g.runs
+	offRes := act(t, g.h, pageState{Page: pageAccount, Account: id}, actOpenBrowserVerify, nil)
+	if g.runs != beforeRuns || !strings.Contains(offRes.Toast, "不在线") {
+		t.Errorf("open_browser_verify while offline ran %d scripts, toast=%q", g.runs-beforeRuns, offRes.Toast)
+	}
+	noJargon(t, "offline open_browser_verify", offRes.View)
+
+	// Local standalone driver never shows remote Live Screen guidance.
+	if items := liveScreenItems("zh-Hans", "local", provider.CodeHumanCheck, place{
+		Provider: providerGemini, Browser: true, MachineID: "local", Local: true, Online: true,
+	}, true); len(items) != 0 {
+		t.Errorf("local driver should not show remote Live Screen items: %+v", items)
+	}
+	// Non-browser accounts never show Live Screen guidance.
+	if items := liveScreenItems("zh-Hans", "grok", provider.CodeAuthFailed, place{
+		Provider: grokBot, Browser: false,
+	}, true); len(items) != 0 {
+		t.Errorf("non-browser account should not show Live Screen items: %+v", items)
+	}
+
+	// Pairing-page Live Screen guidance names the pairing page's own button (never 「重新检查」), and hides raw MachineID
+	// when m.Name == m.MachineID.
+	pairItems := liveScreenItems("zh-Hans", "pair-dots", provider.CodeHumanCheck, place{
+		Provider: "dots", Browser: true, MachineID: "mac-raw-999", Machine: "", Online: true, Pairing: pairBrowser,
+	}, false)
+	if len(pairItems) != 1 || strings.Contains(pairItems[0].Title+pairItems[0].Subtitle, "mac-raw-999") ||
+		!strings.Contains(pairItems[0].Subtitle, "「检查登录并添加」") || strings.Contains(pairItems[0].Subtitle, "重新检查") {
+		t.Errorf("pairing liveScreenItems unexpected: %+v", pairItems)
+	}
+}
