@@ -149,12 +149,12 @@ func TestQuotaPagesRealAndEstimatedAndNoJargon(t *testing.T) {
 	grokKey := core.SessionKey(grokBot, grokAcct.AccountID, "main")
 	duetKey := core.SessionKey("claude_duet", duetAcct.AccountID, "main")
 	if err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: toolSend,
-		Args: json.RawMessage(`{"session_key":"` + grokKey + `","text":"hi"}`)}, &wire.ConnectorDescribeResult{}); err == nil || !strings.Contains(err.Error(), "额度已用尽") {
+		Args: json.RawMessage(`{"session_key":"` + grokKey + `","text":"hi"}`), OriginDeviceID: attendedOrigin}, &wire.ConnectorDescribeResult{}); err == nil || !strings.Contains(err.Error(), "额度已用尽") {
 		t.Errorf("exhausted describe should refuse clearly, got %v", err)
 	}
 	var descRes wire.ConnectorDescribeResult
 	if err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: toolSend,
-		Args: json.RawMessage(`{"session_key":"` + duetKey + `","text":"hi"}`)}, &descRes); err != nil {
+		Args: json.RawMessage(`{"session_key":"` + duetKey + `","text":"hi"}`), OriginDeviceID: attendedOrigin}, &descRes); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(descRes.Action.Name, "仅剩 15%") {

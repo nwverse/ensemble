@@ -18,11 +18,14 @@ const (
 	// ControlConfirm: list and read; every send, start and interrupt is confirmed by the user first.
 	ControlConfirm Control = "confirm"
 	// ControlFollow: list and read; sends and interrupts on a session holding a valid, unexpired, unexhausted
-	// FollowLease go without asking each time (and in the background when allow_background is set on the lease,
-	// still bounded by max_turns and expires_at); writes without an active matching lease degrade to confirm
-	// (or deny when unattended).
+	// FollowLease may pass the extension's own check (and may run in the background when allow_background is set,
+	// still bounded by max_turns and expires_at). The hub still decides whether the phone asks; skipping that card
+	// requires its guarded conditional auto-confirm policy and a one-use credential. Writes without an active matching
+	// lease degrade to confirm (or deny when unattended).
 	ControlFollow Control = "follow"
-	// ControlAuto: list and read; sends, starts and interrupts go without asking each time.
+	// ControlAuto: list and read; sends, starts and interrupts may pass the extension's own check. The hub still
+	// decides whether the phone asks; skipping that card requires its guarded conditional auto-confirm policy and a
+	// one-use credential.
 	ControlAuto Control = "auto"
 )
 

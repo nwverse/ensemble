@@ -204,8 +204,8 @@ func TestBindReposFlow(t *testing.T) {
 
 func TestRepoToolsAreGated(t *testing.T) {
 	h, club, fd, id := startDuet(t)
-	if !strings.Contains(string(pac.Manifest), `"club_agent_repo_authorize"`) || !strings.Contains(string(pac.Manifest), `"club_agent_repo_bind"`) {
-		t.Fatal("the manifest no longer confirms club_agent_repo_authorize and club_agent_repo_bind on the phone")
+	if !strings.Contains(string(pac.Manifest), `"club_agent_*"`) {
+		t.Fatal("the manifest no longer confirms every club write on the phone")
 	}
 	var reads, writes wire.ConnectorTools
 	_ = h.Call("connector.tools.list", wire.ConnectorParams{Contribution: Connector}, &reads)
@@ -230,13 +230,15 @@ func TestRepoToolsAreGated(t *testing.T) {
 	describe := func(name string, args any) (wire.ConnectorDescribeResult, error) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorDescribeResult
-		err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw}, &res)
+		err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw,
+			OriginDeviceID: attendedOrigin}, &res)
 		return res, err
 	}
 	do := func(name string, args any) (string, error) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorCallResult
-		err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "r1"}, &res)
+		err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "r1",
+			OriginDeviceID: attendedOrigin}, &res)
 		return res.Text, err
 	}
 	args := map[string]any{"account_id": id, "channel": "openlinkedin", "repos": []string{"nwverse/openlinkedin", "nwverse/ensemble"}}
@@ -356,10 +358,11 @@ func TestRepoToolsAreGated(t *testing.T) {
 			raw, _ := json.Marshal(args)
 			var dRes wire.ConnectorDescribeResult
 			if err := h.Call("connector.actions.describe", wire.ConnectorCallParams{
-				Contribution: Connector,
-				Name:         tool,
-				Args:         raw,
-				TrackKind:    "background",
+				Contribution:   Connector,
+				Name:           tool,
+				Args:           raw,
+				TrackKind:      "background",
+				OriginDeviceID: attendedOrigin,
 			}, &dRes); err == nil {
 				t.Fatalf("level=%s tool=%s allowed in background", lvl, tool)
 			}

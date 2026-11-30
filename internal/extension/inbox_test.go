@@ -695,7 +695,7 @@ func TestInboxManifestRules(t *testing.T) {
 			t.Errorf("the Inbox connector must give the assistant no tools of its own: %q", c)
 		}
 	}
-	if len(inbox.ConfirmAlways) != 0 || !slices.Equal(club.ConfirmAlways, []string{"club_agent_repo_authorize", "club_agent_repo_bind"}) {
+	if len(inbox.ConfirmAlways) != 0 || !slices.Equal(club.ConfirmAlways, []string{"club_agent_*"}) {
 		t.Errorf("confirm_always: club %v, inbox %v", club.ConfirmAlways, inbox.ConfirmAlways)
 	}
 	if d := m.Configuration.Properties["inbox_conversations"].Default; d != false {
@@ -1357,15 +1357,16 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 			t.Errorf("lost scope %q: %v", keep, m.Permissions.Hub)
 		}
 	}
-	// v0.6.0 (build 202611160608) is the first stable hub with the catalog capability, fallback, inbox_item pages
-	// and push_level; checked against the hub's release index and git history when this was written.
-	if m.Engines.Persona != ">=202611160608" || m.Engines.Protocol != 1 {
+	// origin_device_id reached connector call context in persona commit ea12d32f6 at 2026-11-28T14:35:15Z.
+	// Build numbers are UTC YYYYMMDDHHMM, so 202611281436 is the first whole build minute that cannot predate it.
+	// Older hubs would install but have no attended-client signal, causing all writes to fail closed.
+	if m.Engines.Persona != ">=202611281436" || m.Engines.Protocol != 1 {
 		t.Errorf("engines: %+v", m.Engines)
 	}
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.18" {
+	if pac.Version() != "0.7.19" {
 		t.Errorf("version %s", pac.Version())
 	}
 }

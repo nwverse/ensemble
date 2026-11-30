@@ -15,9 +15,9 @@ import (
 )
 
 // The assistant's repository tools (repos.go). club_agent_repos_list reads; club_agent_repo_bind and
-// club_agent_repo_authorize write, so the manifest's confirm_always (club_agent_repo_authorize, club_agent_repo_bind)
-// has the user confirm each on the phone, with describe's card naming the account, the channel, every repository and
-// what will change. Writes need the account at confirm, follow or auto, and are never bypassed without phone confirmation.
+// club_agent_repo_authorize write, so the manifest's confirm_always (club_agent_*) has the user confirm each on the
+// phone, with describe's card naming the account, the channel, every repository and what will change. Writes need the
+// account at confirm, follow or auto, and are never bypassed by guarded auto-confirm or a broad gate allow rule.
 const (
 	toolReposList     = "club_agent_repos_list"
 	toolRepoBind      = "club_agent_repo_bind"
@@ -64,7 +64,8 @@ func (t *tools) repoAccount(ctx context.Context, id string, op core.Operation, u
 }
 
 // repoWriteArgs checks a write's arguments: the account, the channel named, the repositories well formed.
-// Repository authorization and binding are always in confirm_always and can never be bypassed by follow or auto.
+// Repository authorization and binding are always in confirm_always and can never be bypassed by follow, auto or a
+// broad gate allow rule.
 func (t *tools) repoWriteArgs(ctx context.Context, raw json.RawMessage, unattended bool, toolName string) (*core.Space, protocol.Account, core.Control, repoArgs, []string, error) {
 	var a repoArgs
 	if err := args(raw, &a); err != nil {
@@ -166,7 +167,7 @@ func (t *tools) repoList(ctx context.Context, raw json.RawMessage) (wire.Connect
 }
 
 func (t *tools) repoDescribe(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
-	unattended := isUnattended(p.Track, p.TrackKind)
+	unattended := isUnattended(p.Track, p.TrackKind, string(p.OriginDeviceID))
 	space, acct, level, a, repos, err := t.repoWriteArgs(ctx, p.Args, unattended, p.Name)
 	if err != nil {
 		return wire.ConnectorDescribeResult{}, err
@@ -254,7 +255,7 @@ func repoSummary(acct protocol.Account, channel, channelID string, repos []strin
 func (t *tools) repoDo(ctx context.Context, p wire.ConnectorDoParams) (wire.ConnectorCallResult, error) {
 	// The checks again: the level may have changed between the card and the user's yes.
 	// Repository tools are in confirm_always and never bypass confirmation or consume a FollowLease, even at follow or auto.
-	unattended := isUnattended(p.Track, p.TrackKind)
+	unattended := isUnattended(p.Track, p.TrackKind, string(p.OriginDeviceID))
 	space, acct, level, a, repos, err := t.repoWriteArgs(ctx, p.Args, unattended, p.Name)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err

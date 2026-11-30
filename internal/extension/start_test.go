@@ -60,9 +60,9 @@ func TestAgentStartIsPerProvider(t *testing.T) {
 	call := func(method, name string, args any, out any) error {
 		raw, _ := json.Marshal(args)
 		if method == "connector.actions.do" {
-			return h.Call(method, wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-" + name + string(raw)}, out)
+			return h.Call(method, wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, OriginDeviceID: attendedOrigin, RequestID: "req-" + name + string(raw)}, out)
 		}
-		return h.Call(method, wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw}, out)
+		return h.Call(method, wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw, OriginDeviceID: attendedOrigin}, out)
 	}
 	var listed wire.ConnectorCallResult
 	if err := call("connector.tools.call", toolList, map[string]any{}, &listed); err != nil {
@@ -117,5 +117,47 @@ func TestAgentStartIsPerProvider(t *testing.T) {
 	}
 	if len(started) != 1 {
 		t.Fatalf("a refused start started: %v", started)
+	}
+}
+
+func TestGeminiStartKeepsConfirmationRules(t *testing.T) {
+	var started []string
+	gemini := &taskStarter{named: named{"gemini_tasks"}, started: &started}
+	club := core.New(core.Options{Registry: provider.NewRegistry(gemini), FollowUps: []time.Duration{}, WatchLimit: -1})
+	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), json.RawMessage(`{}`))
+	space, err := club.Space(t.Context(), core.DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct, err := space.AddAccount(t.Context(), protocol.AddAccountParams{Provider: "gemini_tasks", Credential: "fixture-credential-gemini"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]string{"account_id": acct.AccountID, "text": "Verify fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	describe := wire.ConnectorCallParams{Contribution: Connector, Name: toolStart, Args: raw, Track: "main", ApprovalProtocol: autoConfirmProtocolV1}
+	var result wire.ConnectorDescribeResult
+	setControl(t, club, acct.AccountID, core.ControlConfirm)
+	if err := h.Call("connector.actions.describe", describe, &result); err == nil || !strings.Contains(err.Error(), "后台无人值守") {
+		t.Fatalf("background start was not refused: %v", err)
+	}
+	describe.OriginDeviceID = attendedOrigin
+	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, "任务模式") {
+		t.Fatalf("attended confirm should describe the task without auto-confirm: %v", err)
+	}
+	setControl(t, club, acct.AccountID, core.ControlAuto)
+	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm == nil {
+		t.Fatalf("auto start could not describe its guarded approval: %v", err)
+	}
+	setControl(t, club, acct.AccountID, core.ControlConfirm)
+	var reply wire.ConnectorCallResult
+	call := wire.ConnectorDoParams{
+		Contribution: Connector, Name: toolStart, Args: raw, Track: "main", OriginDeviceID: attendedOrigin,
+		ApprovalMode: wire.ConnectorApprovalModeAutoConfirm, ApprovalToken: result.AutoConfirm.Token, RequestID: "fixture-start",
+	}
+	if err := h.Call("connector.actions.do", call, &reply); err == nil || !strings.Contains(err.Error(), "no longer matches") || len(started) != 0 {
+		t.Fatalf("a changed approval policy reached the provider: starts=%d err=%v", len(started), err)
 	}
 }

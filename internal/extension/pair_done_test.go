@@ -65,6 +65,7 @@ func TestKeyPairingEndsOnTheDoneStep(t *testing.T) {
 	all := text(v)
 	for _, want := range []string{"已添加「工作用演示」。它的对话已经同步好，可以在 Persona 的「Agents」页看到；之后会自动更新。", "要让 Persona 助手用这个账号吗？",
 		"关闭：Persona 助手完全看不到这个账号", "只读：Persona 助手能读它的对话", "可代发（逐次确认）：还能替你给它发消息，每次发之前都先在手机上问你",
+		"当面操作仍在手机确认", "后台、定时或其他无人值守的写入会被拒绝",
 		"不选就一直保持关闭", "要不要让它直接当你的主助手？", "和上面不一样", "好了", "打开这个账号"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("done step lacks %q: %s", want, all)
@@ -86,7 +87,7 @@ func TestKeyPairingEndsOnTheDoneStep(t *testing.T) {
 		now   string
 	}{
 		{core.ControlRead, "已设为只读：Persona 助手现在能读这个账号的对话，但不会替你发消息", "现在是「只读」"},
-		{core.ControlConfirm, "已设为可代发：Persona 助手能读，也能替你发消息，每次发之前先在手机上问你", "现在是「可代发（逐次确认）」"},
+		{core.ControlConfirm, "已设为可代发：Persona 助手能读，也能替你发消息，每次发之前先在手机上问你（Persona 里的宽泛放行规则不能跳过）", "现在是「可代发（逐次确认）」"},
 		{core.ControlOff, "已关闭：Persona 助手现在看不到这个账号", "现在是「关闭」"},
 	} {
 		res := act(t, h, st, actControl, map[string]string{fieldControl: string(c.level)})

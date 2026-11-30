@@ -229,7 +229,10 @@ func TestAccountPageControlsFirstAndRename(t *testing.T) {
 	if control < 0 || main < 0 || quota < 0 || control > quota || main > quota || renameSection(v) > control {
 		t.Fatalf("order: control %d, main %d, quota %d: %s", control, main, quota, text(v))
 	}
-	if f := v.Sections[control].Footer; !strings.Contains(f, "只读：Persona 助手能读") || !strings.Contains(f, "可代发：还能替你给它发消息") {
+	if f := v.Sections[control].Footer; !strings.Contains(f, "只读：Persona 助手能读") ||
+		!strings.Contains(f, "可代发：还能替你给它发消息") ||
+		!strings.Contains(f, "当面操作仍会在手机确认") ||
+		!strings.Contains(f, "无人值守的写入会被拒绝") {
 		t.Errorf("助手指挥 is not explained: %q", f)
 	}
 	if f := v.Sections[main].Footer; !strings.Contains(f, "和上面的「助手指挥」不一样") {
@@ -410,10 +413,8 @@ func TestCheckAgainSaysWhetherItIsFixed(t *testing.T) {
 // Switching to auto requires an explicit secondary confirmation card before saving, and explains the safety guards;
 // repository authorization and binding stay in confirm_always.
 func TestAutoLevelRequiresExplicitConfirmAndExplainsGuards(t *testing.T) {
-	if strings.Contains(string(pac.Manifest), `"club_agent_*"`) ||
-		!strings.Contains(string(pac.Manifest), `"club_agent_repo_authorize"`) ||
-		!strings.Contains(string(pac.Manifest), `"club_agent_repo_bind"`) {
-		t.Fatalf("manifest confirm_always should be narrowed to repo tools: %s", pac.Manifest)
+	if !strings.Contains(string(pac.Manifest), `"club_agent_*"`) {
+		t.Fatalf("manifest confirm_always must cover every club write: %s", pac.Manifest)
 	}
 	h, club := start(t)
 	act(t, h, pageState{Page: pagePair, Provider: echo.Name}, actPair, map[string]string{fieldCredential: demoCredential})
@@ -431,7 +432,8 @@ func TestAutoLevelRequiresExplicitConfirmAndExplainsGuards(t *testing.T) {
 	if got, _ := space.AssistantControl(context.Background(), id); got != core.ControlOff {
 		t.Fatalf("auto was persisted before secondary confirmation: %q", got)
 	}
-	for _, want := range []string{"确认开启「直接放行」？", "风险与安全护栏说明", "确认开启直接放行", "取消，保持当前档位"} {
+	for _, want := range []string{"确认开启「直接放行」？", "风险与安全护栏说明", "无人值守的写入会被拒绝",
+		"确认开启直接放行", "取消，保持当前档位"} {
 		if !strings.Contains(text(res.View), want) {
 			t.Errorf("confirmation card lacks %q: %s", want, text(res.View))
 		}
@@ -575,6 +577,12 @@ func TestFollowLeaseUICreateListRevokeAndListTool(t *testing.T) {
 			t.Errorf("account view lacks %q: %s", want, text(grantRes.View))
 		}
 	}
+	if got := text(grantRes.View); !strings.Contains(got, "当面操作仍手机确认且不消耗轮次") ||
+		!strings.Contains(got, "无人值守的写入会被拒绝") ||
+		!strings.Contains(got, "你当面操作会恢复为每次先在手机上问你") ||
+		!strings.Contains(got, "后台、定时或其他无人值守的写入会被拒绝") {
+		t.Errorf("lease copy does not distinguish attended confirmation from unattended refusal: %s", got)
+	}
 
 	// Verify club_agents_list exposes assistant_control="follow" and active follow_leases without leaking credential.
 	var listRes wire.ConnectorCallResult
@@ -602,7 +610,9 @@ func TestFollowLeaseUICreateListRevokeAndListTool(t *testing.T) {
 		t.Fatalf("active leases: %+v %v", leases, err)
 	}
 	revRes := act(t, h, page, actLeaseRevoke, map[string]string{valLeaseID: leases.Leases[0].LeaseID})
-	if !strings.Contains(revRes.Toast, "已撤销这条跟进租约") {
+	if !strings.Contains(revRes.Toast, "已撤销这条跟进租约") ||
+		!strings.Contains(revRes.Toast, "你当面操作已恢复为每次先在手机上问你") ||
+		!strings.Contains(revRes.Toast, "后台、定时或其他无人值守的写入会被拒绝") {
 		t.Fatalf("revoke toast: %q", revRes.Toast)
 	}
 	noJargon(t, "account after revoke", revRes.View)
@@ -668,22 +678,31 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorDescribeResult
 		err := h.Call("connector.actions.describe", wire.ConnectorCallParams{
-			Contribution: Connector,
-			Name:         name,
-			Args:         raw,
-			TrackKind:    trackKind,
+			Contribution:     Connector,
+			Name:             name,
+			Args:             raw,
+			ApprovalProtocol: autoConfirmProtocolV1,
+			TrackKind:        trackKind,
+			OriginDeviceID:   attendedOrigin,
 		}, &res)
 		return res, err
 	}
-	doTrack := func(name, trackKind, reqID string, args any) (string, error) {
+	doTrack := func(name, trackKind, reqID string, args any, tokens ...string) (string, error) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorCallResult
+		mode, token := "", ""
+		if len(tokens) > 0 {
+			mode, token = wire.ConnectorApprovalModeAutoConfirm, tokens[0]
+		}
 		err := h.Call("connector.actions.do", wire.ConnectorDoParams{
-			Contribution: Connector,
-			Name:         name,
-			Args:         raw,
-			RequestID:    reqID,
-			TrackKind:    trackKind,
+			Contribution:   Connector,
+			Name:           name,
+			Args:           raw,
+			RequestID:      reqID,
+			ApprovalMode:   mode,
+			ApprovalToken:  token,
+			TrackKind:      trackKind,
+			OriginDeviceID: attendedOrigin,
 		}, &res)
 		return res.Text, err
 	}
@@ -709,14 +728,17 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 		t.Fatal("expected background do rejected when allow_background=false")
 	}
 
-	// Attended call on mainKey consumes turn 1 and turn 2.
+	// Attended calls on mainKey consume turn 1 and turn 2 only with accepted guarded auto-confirm.
 	if d, err := describeTrack(toolSend, "main", map[string]any{"session_key": mainKey, "text": "turn-1"}); err != nil || !strings.Contains(d.Action.Name, "跟进租约生效：剩余 2/2 轮") {
 		t.Fatalf("describe with lease: %+v %v", d, err)
-	}
-	if _, err := doTrack(toolSend, "main", "req-f-1", map[string]any{"session_key": mainKey, "text": "turn-1"}); err != nil {
+	} else if d.AutoConfirm == nil {
+		t.Fatal("follow with a lease did not return an auto-confirm credential")
+	} else if _, err := doTrack(toolSend, "main", "req-f-1", map[string]any{"session_key": mainKey, "text": "turn-1"}, d.AutoConfirm.Token); err != nil {
 		t.Fatalf("do turn 1: %v", err)
 	}
-	if _, err := doTrack(toolSend, "main", "req-f-2", map[string]any{"session_key": mainKey, "text": "turn-2"}); err != nil {
+	if d, err := describeTrack(toolSend, "main", map[string]any{"session_key": mainKey, "text": "turn-2"}); err != nil || d.AutoConfirm == nil {
+		t.Fatalf("describe turn 2: %+v %v", d, err)
+	} else if _, err := doTrack(toolSend, "main", "req-f-2", map[string]any{"session_key": mainKey, "text": "turn-2"}, d.AutoConfirm.Token); err != nil {
 		t.Fatalf("do turn 2: %v", err)
 	}
 	if got, ok, _ := space.Store().FollowLease(ctx, lease.LeaseID); !ok || got.UsedTurns != 2 || got.Status(nowMs.Load()) != store.LeaseExhausted {
@@ -745,7 +767,9 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 	if _, err := describeTrack(toolSend, "background", map[string]any{"session_key": otherKey, "text": "wrong-session"}); err == nil {
 		t.Fatal("background send on mismatched session_key must be denied")
 	}
-	if _, err := doTrack(toolSend, "background", "req-bg-ok", map[string]any{"session_key": mainKey, "text": "bg-ok"}); err != nil {
+	if d, err := describeTrack(toolSend, "background", map[string]any{"session_key": mainKey, "text": "bg-ok"}); err != nil || d.AutoConfirm == nil {
+		t.Fatalf("background describe: %+v %v", d, err)
+	} else if _, err := doTrack(toolSend, "background", "req-bg-ok", map[string]any{"session_key": mainKey, "text": "bg-ok"}, d.AutoConfirm.Token); err != nil {
 		t.Fatalf("background send with allow_background=true failed: %v", err)
 	}
 	if _, err := doTrack(toolSend, "background", "req-bg-over", map[string]any{"session_key": mainKey, "text": "bg-over"}); err == nil {
@@ -760,7 +784,12 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 	// Burst rate limit: BurstMaxWrites (5) succeed in 60s, the 6th is blocked with RATE_LIMITED.
 	for i := range core.BurstMaxWrites {
 		reqID := fmt.Sprintf("req-auto-burst-%d", i)
-		if _, err := doTrack(toolSend, "main", reqID, map[string]any{"session_key": mainKey, "text": fmt.Sprintf("auto-%d", i)}); err != nil {
+		args := map[string]any{"session_key": mainKey, "text": fmt.Sprintf("auto-%d", i)}
+		d, err := describeTrack(toolSend, "main", args)
+		if err != nil || d.AutoConfirm == nil {
+			t.Fatalf("auto describe %d: %+v %v", i, d, err)
+		}
+		if _, err := doTrack(toolSend, "main", reqID, args, d.AutoConfirm.Token); err != nil {
 			t.Fatalf("auto send %d failed: %v", i, err)
 		}
 	}
@@ -773,7 +802,12 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 
 	// Advance clock past burst window and trigger LocalUnconfirmed via echo.MarkUnconfirmed ("#unconfirmed").
 	nowMs.Add(2 * 60_000)
-	outUnconf, err := doTrack(toolSend, "main", "req-unconf-1", map[string]any{"session_key": mainKey, "text": "ping " + echo.MarkUnconfirmed})
+	unconfirmedArgs := map[string]any{"session_key": mainKey, "text": "ping " + echo.MarkUnconfirmed}
+	d, err := describeTrack(toolSend, "main", unconfirmedArgs)
+	if err != nil || d.AutoConfirm == nil {
+		t.Fatalf("describe unconfirmed send: %+v %v", d, err)
+	}
+	outUnconf, err := doTrack(toolSend, "main", "req-unconf-1", unconfirmedArgs, d.AutoConfirm.Token)
 	if err != nil || !strings.Contains(outUnconf, "没有得到确认") {
 		t.Fatalf("expected unconfirmed send result, got %q %v", outUnconf, err)
 	}

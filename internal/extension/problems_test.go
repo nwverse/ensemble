@@ -159,7 +159,7 @@ func (g *geminiHub) send(t *testing.T, key string) string {
 	raw, _ := json.Marshal(map[string]any{"session_key": key, "text": "继续"})
 	var res wire.ConnectorCallResult
 	if err := g.h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: toolSend, Args: raw,
-		RequestID: "req-" + g.mode + time.Now().String()}, &res); err != nil {
+		RequestID: "req-" + g.mode + time.Now().String(), OriginDeviceID: attendedOrigin}, &res); err != nil {
 		return "error: " + err.Error()
 	}
 	return res.Text

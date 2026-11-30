@@ -37,6 +37,7 @@ func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 func storePatch(level string) store.AccountPatch { return store.AccountPatch{AssistantControl: &level} }
 
 const demoCredential = "echo-synthetic-0001"
+const attendedOrigin = wire.ConnectorOriginDeviceID("dev_test_attended")
 
 // startHost is exttest.Start with machines.status answered as a hub without the computer does: the accounts page
 // reads each account's takeover machine, and the host's own answer ({}) does not hold to the call's schema.
@@ -236,13 +237,15 @@ func TestAssistantTools(t *testing.T) {
 	describe := func(name string, args any) (wire.ConnectorDescribeResult, error) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorDescribeResult
-		err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw}, &res)
+		err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw,
+			OriginDeviceID: attendedOrigin}, &res)
 		return res, err
 	}
 	do := func(name string, args any) (string, error) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorCallResult
-		err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-1"}, &res)
+		err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-1",
+			OriginDeviceID: attendedOrigin}, &res)
 		return res.Text, err
 	}
 
@@ -628,7 +631,8 @@ func TestAssistantToolsExcludeActiveAssistantSessions(t *testing.T) {
 	describe := func(name string, args any) error {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorDescribeResult
-		return h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw}, &res)
+		return h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw,
+			OriginDeviceID: attendedOrigin}, &res)
 	}
 
 	out, err := callTool(toolList, map[string]any{})

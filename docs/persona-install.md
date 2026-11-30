@@ -133,7 +133,47 @@ Multiple Google accounts signed in to the same browser can now be paired and dri
   with `MODEL_UNAVAILABLE` instead of silently sending with the wrong model. `club_agents_list` surfaces
   `default_model`, `current_model`, and selectable `available_models`.
 
-No new permissions or configuration fields are added.
+No new permissions or extension configuration fields are added by the multi-account/model work.
+
+The same release restores the confirmation floor and adds guarded conditional auto-confirm for the 5-level control
+model:
+- **A hard confirmation floor.** `club_agent_*` is back in the `club` connector's `confirm_always` (the pattern is now
+  the broad `club_agent_*`), so a broad `connector_gate` allow rule cannot let `confirm`-level sends, starts,
+  interrupts or repository writes skip the phone.
+- **A minimum hub build that supplies the attended-client signal.** The manifest now requires
+  `engines.persona >=202611281436`. Persona build numbers are UTC `YYYYMMDDHHMM`; `origin_device_id` reached connector
+  call context in `ea12d32f6ffdf755781c98eb326fb876d93fa06a` at `2026-11-28 14:35:15 UTC`. The first whole build minute
+  that cannot predate that commit is `202611281436`, so hubs in the older version window refuse the install instead of
+  installing and then denying every write for lack of a live-client signal.
+- **Guarded conditional auto-confirm.** For `auto`, or `follow` with an active lease on the exact session, Ensemble can
+  now answer the hub's `guarded-auto-confirm-v1` negotiation with a short-lived, one-use token bound to the action and
+  raw arguments. It is honored only when `manager.json` also has a matching `connector_auto_confirm` policy. Without
+  that policy an attended call with a verified live device still asks on the phone. A write with no positive live-client
+  signal (scheduled/background work, an older hub without `origin_device_id`, or an otherwise unattributed caller) is
+  classified unattended and refused, not completed by a card.
+- **Lease accounting matches the real bypass.** A follow lease turn is consumed only when an auto-confirm token is
+  accepted. A card-confirmed send does not consume the lease. Background follow writes require a valid auto-confirm
+  credential instead of incrementing a lease just because a card could not have appeared.
+
+The opt-in policy names the exact extension, connector and actions (it is off by default):
+
+```json
+{
+  "connector_auto_confirm": [
+    {
+      "name": "Ensemble guarded writes",
+      "extension": "personal-agent-club",
+      "connector": "club",
+      "actions": ["club_agent_send", "club_agent_start", "club_agent_interrupt"],
+      "min_version": "0.7.15",
+      "max_ttl_seconds": 120
+    }
+  ]
+}
+```
+
+Repository authorization/binding remains phone-confirmed and owner-only management stays unavailable to the assistant.
+See `docs/permission-model.md` for the full order of checks and fallback behavior.
 
 ## What 0.7.14 adds
 
@@ -309,9 +349,10 @@ channel is a side chat of it. No new permission or setting.
 Alerts: a reply that waits for you (choices, or a request to sign in or approve a link) is also pushed to the phone, once.
 Replies already waiting at the upgrade are not alerted, only later ones.
 This needs the hub scope `notify`, so the hub asks again at upgrade; without it everything else works and no alert is sent.
-The setting `inbox_push` (on) turns the alerts off. The manifest also says `engines.persona` `>=202611160608`: the first
-stable hub (v0.6.0) with the connector `catalog` capability, `fallback`, `inbox_item` pages and `push_level`, found from the
-hub's release index and git history. An older hub will refuse the install, and a development build (number 0) is not checked.
+The setting `inbox_push` (on) turns the alerts off. Version 0.7.0 first needed hub build `202611160608` for the connector
+`catalog` capability, `fallback`, `inbox_item` pages and `push_level`. Version 0.7.15 raises the manifest floor to
+`>=202611281436`: the first UTC build minute after Persona commit `ea12d32f6` began carrying `origin_device_id` through
+connector calls. An older hub refuses the install, and a development build (number 0) is not checked.
 
 ## What 0.7.0 adds
 
@@ -441,7 +482,11 @@ An account's page starts with its state (and, when it needs you, what to do, *�
 Bot account, *重新登录* / sign in again), then:
 
 - the name field (**名字**): rename it (shown only in Persona);
-- **助手指挥** (assistant control): *关闭* (off, the default), *只读* (read), *可代发（逐次确认）* (confirm), *持续跟进* (follow: chats with an active follow-up lease below can continue turns within their turn and time caps) or *直接放行* (auto: requires an explicit secondary confirmation card and is guarded by allowance pre-check, unconfirmed-send protection, per-chat burst limits, and mandatory phone confirmation for repository tools);
+- **助手指挥** (assistant control): *关闭* (off, the default), *只读* (read), *可代发（逐次确认）* (confirm:
+  always asks on the phone, even with a broad gate allow rule), *持续跟进* (follow: an exact-session lease can skip the
+  card only when the hub's `connector_auto_confirm` policy also applies) or *直接放行* (auto: skips the card only under
+  that same explicit hub policy). Without the policy, an attended call still asks; an unattended write is refused.
+  Both retain allowance, unconfirmed-send, per-chat burst and repository confirmation guards);
 - **主助手** (main assistant): the account itself answering as a Persona main assistant. With
   `assistant_runtime` off the page says to switch that on instead of offering a switch that does nothing;
 - syncing (sync now, pause, resume; for a Grok Bot account that works, *重新登录* waits here with a line saying it is
@@ -463,9 +508,19 @@ The connector `club` (**让 Persona 助手使用 Ensemble** in Settings › Conn
 
 - An account the assistant may use is chosen on its page under **助手指挥** (assistant control): *关闭* (off, the
   default for every account: the assistant does not see it), *只读* (read: list and read), *可代发（逐次确认）*
-  (confirm: writes ask on your phone first), *持续跟进* (follow: continues turns in a chat holding an active `FollowLease` within its turn and TTL caps, degrading to confirm elsewhere), or *直接放行* (auto: writes without asking each time, subject to safety guards; see `docs/permission-model.md`).
-- Repository authorization and binding (`club_agent_repo_authorize`, `club_agent_repo_bind`) are listed in the manifest's
-  `confirm_always`, so they are always confirmed on your phone whatever the control level or gate rules say.
+  (confirm: writes ask on your phone first, even if a broad `connector_gate` rule says `allow`), *持续跟进* (follow:
+  continues in a chat holding an active `FollowLease`; it skips the card only with the explicit hub
+  `connector_auto_confirm` policy. Without it, an attended call asks and that confirmation does not consume a lease
+  turn; an unattended call is refused), or *直接放行* (auto: skips the per-write question only with that same explicit
+  policy. Without it, an attended call asks and an unattended call is refused. Safety guards always apply; see
+  `docs/permission-model.md`).
+- All `club_agent_*` writes are in the manifest's `confirm_always`, so a broad hub allow rule cannot loosen the phone
+  confirmation floor. Guarded auto-confirm is a separate, explicit hub policy and one-use token path; it does not apply
+  to repository authorization/binding or owner-only management.
+- If the hub does not configure `connector_auto_confirm`, this is expected behavior: *持续跟进* and *直接放行* still
+  ask on the phone for an attended call with a verified live device. A call without `origin_device_id` is treated as
+  unattended and its write is refused unless guarded auto-confirm is accepted; it is not silently completed by a card.
+  The extension never claims a card was skipped unless the hub authorized and accepted the token.
 - Starting a new session and interrupting a turn depend on the provider; where they are not available the tool says
   so before anything is asked. `club_agents_list` says `can_start` per account; Gemini Tasks starts a task in its
   Task mode (with its remote computer), never a plain chat.

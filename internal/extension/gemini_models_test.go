@@ -334,10 +334,13 @@ func TestGeminiModelToolsListStartSendAndRefusal(t *testing.T) {
 
 	invoke := func(method, name string, args any, out any) error {
 		raw, _ := json.Marshal(args)
+		// #67's origin-aware confirmation floor treats a call without a hub-verified device as unattended and refuses
+		// writes at every level; these model-selection cases exercise an attended owner call (the same attendedOrigin
+		// harness signal the shared shell/repos/quota tests use).
 		if method == "connector.actions.do" {
-			return h.Call(method, wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-" + name + string(raw)}, out)
+			return h.Call(method, wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-" + name + string(raw), OriginDeviceID: attendedOrigin}, out)
 		}
-		return h.Call(method, wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw}, out)
+		return h.Call(method, wire.ConnectorCallParams{Contribution: Connector, Name: name, Args: raw, OriginDeviceID: attendedOrigin}, out)
 	}
 
 	// 1. club_agents_list exposes default_model, current_model, and selectable available_models (without disabled "Locked").

@@ -12,9 +12,9 @@
 |---|---|---|---|---|---|
 | `off` | 关闭 / Off | 拒绝（对助手不可见） | 拒绝 | 拒绝 | 永远拒绝（仅限主人） |
 | `read` | 只读 / Read | 允许 | 拒绝 | 仅读允许，写拒绝 | 永远拒绝（仅限主人） |
-| `confirm` | 可代发（逐次确认） / Confirm | 允许 | 逐次确认 (`Confirm`) | 仅读允许，写拒绝 | 永远拒绝（仅限主人） |
-| `follow` | 持续跟进 / Follow | 允许 | 持有精确匹配 `session_key` 且未过期、未耗尽轮次的 `FollowLease` 的 `OpSend`/`OpInterrupt` 直接放行（`Allow`）；其余会话、新开会话（`OpStart`）或租约到期/耗尽后自动降级回 `Confirm` | 仅当持有精确匹配 `session_key`、未过期、未耗尽轮次且 `allow_background=true` 的 `FollowLease` 时允许；否则拒绝 (`Deny`) | 永远拒绝（仅限主人） |
-| `auto` | 直接放行 / Auto | 允许 | 在线直接放行 (`Allow`)，受全套安全护栏约束；仓库挂载与授权仍每次强制手机确认 | 仅读允许，写拒绝 | 永远拒绝（仅限主人） |
+| `confirm` | 可代发（逐次确认） / Confirm | 允许 | 逐次确认 (`Confirm`)；manifest `confirm_always` 会把 Hub 的宽泛 allow 规则重新夹回手机卡片 | 仅读允许，写拒绝 | 永远拒绝（仅限主人） |
+| `follow` | 持续跟进 / Follow | 允许 | 扩展内部仅对精确匹配 `session_key` 且未过期、未耗尽轮次的 `FollowLease` 放行 `OpSend`/`OpInterrupt`；Hub 是否免卡片还取决于显式的 `connector_auto_confirm` 策略。没有策略时，有在线设备来源的调用仍手机确认；无人值守拒绝 | 仅持有精确匹配、未过期、未耗尽且 `allow_background=true` 的租约时允许；无人值守写入仍必须拿到 Hub 的 guarded auto-confirm 授权，否则拒绝 | 永远拒绝（仅限主人） |
+| `auto` | 直接放行 / Auto | 允许 | 扩展内部允许在线发送、新开会话和打断；Hub 是否免卡片还取决于显式的 `connector_auto_confirm` 策略。没有策略时，有在线设备来源的调用仍手机确认；无人值守拒绝。仓库挂载与授权永远强制手机确认 | 仅读允许，写拒绝 | 永远拒绝（仅限主人） |
 
 ### 安全红线：`OpManage` 永远仅限主人（Owner-only）
 
@@ -29,7 +29,7 @@
 
 ## 二、按会话持续跟进租约（`FollowLease`）
 
-当用户希望主 Agent 在**某一个指定对话**中围绕同一件事连续跟进多轮，而不必每发一句话都在手机上确认，同时又不希望放开整个账号的所有会话时，可将账号设为 `follow`（持续跟进），并为目标会话创建一条 `FollowLease`（实现于 `internal/core/follow.go` 与 `internal/store/`）。
+当用户希望主 Agent 在**某一个指定对话**中围绕同一件事连续跟进多轮，同时不希望放开整个账号的所有会话时，可将账号设为 `follow`（持续跟进），并为目标会话创建一条 `FollowLease`（实现于 `internal/core/follow.go` 与 `internal/store/`）。扩展内部的租约放行不会自行跳过 Persona Hub 的手机确认；要免卡片，Hub 还必须配置本节后面的 `connector_auto_confirm` 策略。
 
 ### 1. 数据模型与持久化字段
 
@@ -40,7 +40,7 @@
 - `session_key`：精确绑定的会话标识（如 `agent:<provider>:<account_id>:<external_id>`，只读会话不可签发租约）
 - `created_at` / `expires_at`：创建时间与到期时间戳（毫秒），支持常用档位 **`2h`**（默认）、**`6h`**、**`24h`**（上限 24 小时）
 - `max_turns`：允许连续跟进的最大轮次上限，支持常用档位 **`10`**（默认）、**`20`**、**`50`**（上限 50 轮）
-- `used_turns`：已消耗轮次，每次通过租约放行写操作时在存储层**原子递增**（SQLite 单语句条件 `UPDATE ... WHERE used_turns < max_turns RETURNING` / 内存互斥锁），严禁并发竞态超额
+- `used_turns`：已消耗轮次。只有 `actions.do` 携带有效、单次使用的 guarded auto-confirm 凭证并被扩展接受时，才在存储层**原子递增**（SQLite 单语句条件 `UPDATE ... WHERE used_turns < max_turns RETURNING` / 内存互斥锁）；手机卡片确认的写入不消耗轮次，严禁并发竞态超额
 - `allow_background`：是否允许后台跟进；即使开启，也**必须同时受同一 `max_turns` 与 `expires_at` 双重封顶**
 - `revoked_at` / `revoke_reason`：撤销时间戳与撤销原因（`manual`、`replaced`、`control_confirm`、`control_read`、`control_off`、`account_removed` 等）
 - `note`：主人填写的跟进备注（可选）
@@ -65,7 +65,7 @@
 
 ## 三、`auto`（Bypass）模式与安全护栏
 
-当主人希望某个个人 Agent 账号允许主助手在在线对话中直接发消息、新开会话或打断，而不必每次手机确认时，可将其切为 `auto`（直接放行）。
+当主人希望某个个人 Agent 账号允许主助手在在线对话中直接发消息、新开会话或打断时，可将其切为 `auto`（直接放行）。这是**扩展内核**的放行；Persona Hub 仍拥有最终的手机确认决定权。只有 Hub 的 `connector_auto_confirm` 策略匹配，且扩展为这次调用签发并通过单次校验的凭证时，`actions.do` 才会不带卡片执行；否则有在线设备来源的调用会出现普通手机确认卡片，无人值守调用则拒绝。
 
 ### 1. 显式二次确认（防误触落盘）
 
@@ -91,16 +91,52 @@
 
 ## 四、与 Persona Hub 门禁的分工
 
-1. **Manifest `confirm_always` 收窄与底线**：
-   - `persona-extension.json` 中 `club` 连接器的 `confirm_always` 设定为：
-     ```json
-     "confirm_always": [
-       "club_agent_repo_authorize",
-       "club_agent_repo_bind"
-     ]
-     ```
-   - 这意味着：**GitHub 仓库授权（`club_agent_repo_authorize`）与频道仓库挂载（`club_agent_repo_bind`）在 Persona Hub 层永远强制手机确认**，并且在扩展内部 `repos_tools.go` 中也显式锁定为 `Confirm`（绝不消耗 `FollowLease`、绝不标记 `Bypass=true`、后台任务永远拒绝）。
-2. **常规写操作的双层协同**：
-   - 对于 `club_agent_send`、`club_agent_start`、`club_agent_interrupt`：
-     - **第一层（Persona Hub 网关）**：根据主人的 Hub 网关规则与会话上下文（在线交互 vs 后台任务）执行门禁调度；
-     - **第二层（Ensemble 扩展内核与护栏）**：在 `actions.describe` 与 `actions.do` 双阶段执行 5 级权限矩阵、`FollowLease` 精确 `session_key` 校验与原子扣减、额度预检、`LocalUnconfirmed` 拦截、单会话突发限流以及二次重验（防止用户在确认卡片弹出期间降级了账号权限）。
+### 1. `confirm_always`：硬性确认底线
+
+`persona-extension.json` 中 `club` 连接器恢复为覆盖所有写操作：
+
+```json
+"confirm_always": [
+  "club_agent_*"
+]
+```
+
+Persona Hub 的 `connector_gate` 先按规则决定 `allow` / `confirm` / `deny`；若命中的是 `allow`，但 action 在 `confirm_always` 里，Hub 会把它重新夹回 `confirm`。因此：
+
+- `{"connector":"*","action":"*","decision":"allow"}` 或任何匹配 `club` 的宽泛 allow 规则，**不能**让 `club_agent_send`、`club_agent_start`、`club_agent_interrupt` 或仓库写操作绕过手机确认。
+- `confirm` 级别的账号始终停在手机确认；这正是扩展-side 的硬底线，而不是 `actions.do` 里的审计标签。
+- `deny` 仍然优先；显式 `confirm` 规则也仍然优先于 guarded auto-confirm。
+
+### 2. Guarded conditional auto-confirm（`connector_auto_confirm`）
+
+只有当 Hub 侧显式配置了匹配的 `connector_auto_confirm` 策略时，`auto` 或持有精确会话租约的 `follow` 才能免卡片。策略默认关闭；没有它时，有真实在线设备来源（非空 `origin_device_id`）的调用仍会手机确认；无人值守或没有该在线来源信号的写操作会被拒绝，而不是靠卡片完成。
+
+`manager.json` 示例（按实际安装来源和版本调整）：
+
+```json
+{
+  "connector_auto_confirm": [
+    {
+      "name": "Ensemble guarded writes",
+      "extension": "personal-agent-club",
+      "connector": "club",
+      "actions": [
+        "club_agent_send",
+        "club_agent_start",
+        "club_agent_interrupt"
+      ],
+      "min_version": "0.7.15",
+      "max_ttl_seconds": 120
+    }
+  ]
+}
+```
+
+协议要点：
+
+1. Hub 只在自身策略、调用者身份、`ConfirmEach`/deny/confirm 规则、重复字段等条件都通过时，在 `actions.describe` 发送 `approval_protocol: "guarded-auto-confirm-v1"`。
+2. Ensemble 仅在以下情况返回 `auto_confirm: {token, expires_at}`：账号为 `auto`，或 `follow` 且该 `session_key` 有生效中的精确租约；额度、`LocalUnconfirmed`、突发限流等护栏已通过；写操作是 `club_agent_send` / `club_agent_start` / `club_agent_interrupt`。`confirm`、仓库工具、`OpManage` 永不签发。
+3. token 只存在进程内存中，短时有效（本版本 60 秒），并与 `(action, 原始 args 字节, account, session, lease, control level, operation)` 绑定；单次使用，用完即删，不记日志、不落盘。
+4. `actions.do` 带 `approval_mode: "auto_confirm"` 与 `approval_token` 时，扩展重新校验绑定和当前权限；任何过期、重放、参数变化、会话不匹配、租约失效或等级降级都会直接报错，不会降级成卡片，也不会执行写入。
+5. `follow` 只在 auto-confirm 被接受时消耗一轮租约；普通手机确认的写入不消耗租约。后台 follow 也必须有有效 auto-confirm 凭证，否则拒绝。
+6. 仓库授权/绑定（`club_agent_repo_authorize`、`club_agent_repo_bind`）继续每次强制手机确认，不参与 auto-confirm；`OpManage` 永远仅限主人。

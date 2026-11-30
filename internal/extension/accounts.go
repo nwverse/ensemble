@@ -574,8 +574,8 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 		return v
 	}
 	about := wire.Section{Items: []wire.Component{{Type: "text",
-		Text: l.t("这里把你在 Grok、Muse、Claude、Gemini、ChatGPT 等 AI 服务上的账号接进 Persona。接好后，它们的对话会出现在 Persona 的「Agents」页，你在 Persona 里就能看、能直接给它们发消息。你还可以允许 Persona 助手替你读这些对话、替你发消息，每次发之前都会先在手机上问你。",
-			"This brings your accounts at AI services such as Grok, Muse, Claude, Gemini and ChatGPT into Persona. Their chats then show on Persona's Agents page, where you read them and write to them. You can also let the Persona assistant read them and write for you, asking you on your phone before each message.")}}}
+		Text: l.t("这里把你在 Grok、Muse、Claude、Gemini、ChatGPT 等 AI 服务上的账号接进 Persona。接好后，它们的对话会出现在 Persona 的「Agents」页，你在 Persona 里就能看、能直接给它们发消息。你还可以允许 Persona 助手替你读这些对话、替你发消息；默认每次发之前都会先在手机上问你，只有你在 Persona 里明确允许自动确认后才可能免卡片。",
+			"This brings your accounts at AI services such as Grok, Muse, Claude, Gemini and ChatGPT into Persona. Their chats then show on Persona's Agents page, where you read them and write to them. You can also let the Persona assistant read them and write for you. By default it asks on your phone before each message; a card is skipped only when you explicitly allow automatic confirmation in Persona.")}}}
 	state := wire.Section{Title: l.t("现在的状态", "Where things stand"),
 		Items: []wire.Component{{Type: "text", Text: o.stateLine(l)}}}
 	if step, ok := o.nextStep(l, at); ok {
@@ -1218,8 +1218,8 @@ func assistantSection(l lang, acct protocol.Account, control core.Control, confi
 		items = append(items, autoConfirmItems(l)...)
 	}
 	return wire.Section{Title: l.t("助手指挥：Persona 助手能不能用这个账号", "Assistant control: may the Persona assistant use this account"),
-		Footer: l.t("关闭：Persona 助手完全看不到它（新账号默认这样）。只读：Persona 助手能读它的对话，帮你总结、提醒。可代发：还能替你给它发消息，每次发之前都先在手机上问你。持续跟进：按下面开启的对话租约，在指定对话、限定轮数和有效期内连续跟进，其余写操作仍先在手机上问你。直接放行：发消息不再逐次询问（需先二次确认，受额度、未确认发送、突发频率限制及仓库强制确认保护）。",
-			"Off: the Persona assistant does not see it (new accounts start so). Read: it can read the chats to sum up and remind you. Confirm: it can also write for you, asking on your phone before each message. Follow: it continues turns in chats that have an active follow-up lease below, and asks first elsewhere. Auto: it writes without asking each time (requires a second confirmation and is guarded by allowance, unconfirmed-send, burst-limit and repository confirmation rules)."),
+		Footer: l.t("关闭：Persona 助手完全看不到它（新账号默认这样）。只读：Persona 助手能读对话，帮你总结、提醒。可代发：还能替你给它发消息，每次发之前都先在手机上问你（Persona 里的宽泛放行规则不能跳过）。持续跟进：按下方租约跟进；只有 Persona 里明确允许自动确认时，租约内才免卡片并消耗 1 轮。没开启时，你在 Persona 里当面操作仍在手机确认且不消耗轮次；后台、定时或其他无人值守的写入会被拒绝。直接放行：只有 Persona 里明确允许自动确认时才免逐次询问。没开启时，你在 Persona 里当面操作仍会在手机确认；后台、定时或其他无人值守的写入会被拒绝。所有写操作都受额度、未确认发送、突发频率和仓库强制确认保护。",
+			"Off: the Persona assistant does not see it (new accounts start so). Read: it can read the chats to sum up and remind you. Confirm: it can also write, asking on your phone before each message (a broad Persona allow rule cannot skip this). Follow: continues under a lease below; only when Persona explicitly allows automatic confirmation may a leased turn skip the card and consume one turn. Otherwise an attended action you take in Persona still asks on the phone and does not consume the lease; background, scheduled, or other unattended writes are refused. Auto: skips the per-write question only when Persona explicitly allows automatic confirmation. Otherwise an attended action still asks, and background, scheduled, or other unattended writes are refused. Every write keeps allowance, unconfirmed-send, burst-limit and repository confirmation guards."),
 		Items: items}
 }
 
@@ -1231,8 +1231,8 @@ func autoConfirmItems(l lang) []wire.Component {
 			Key:   "confirm-auto-card",
 			Icon:  "warning",
 			Title: l.t("确认开启「直接放行」？", "Turn on Auto (direct bypass)?"),
-			Subtitle: l.t("风险与安全护栏说明：开启后，Persona 助手在这个账号里发消息、新开对话或打断时不再每次先在手机上问你。以下护栏全程生效：额度用完或对方限流时自动拦截、上一条消息未确认送达时暂停连发、单对话高频突发自动限流，且挂载或授权仓库仍每次强制手机确认，账号配对与权限管理仅限你自己操作。",
-				"Risk & safety guards: once on, the Persona assistant sends, starts chats and interrupts on this account without asking each time. Guards stay active: sends pause when out of allowance or when a previous send is unconfirmed, per-chat burst limits prevent loops, repository mounts always require phone confirmation, and account management stays owner-only."),
+			Subtitle: l.t("风险与安全护栏说明：开启后，只有 Persona 里也明确允许自动确认，助手在这个账号里发消息、新开对话或打断时才不再每次问你。Persona 没允许时，你当面操作仍会手机确认；后台、定时或其他无人值守的写入会被拒绝。以下护栏全程生效：额度用完或对方限流时自动拦截、上一条消息未确认送达时暂停连发、单对话高频突发自动限流，且挂载或授权仓库仍每次强制手机确认，账号配对与权限管理仅限你自己操作。",
+				"Risk & safety guards: once on, the assistant skips the per-write phone question only if Persona also explicitly allows automatic confirmation. Without that setting, an attended action still asks on the phone; background, scheduled, or other unattended writes are refused. Guards stay active: sends pause when out of allowance or when a previous send is unconfirmed, per-chat burst limits prevent loops, repository mounts always require phone confirmation, and account management stays owner-only."),
 			Badge: &wire.Badge{Text: l.t("需二次确认", "Confirm required"), Tone: wire.ToneCaution},
 		},
 		{
@@ -1242,8 +1242,8 @@ func autoConfirmItems(l lang) []wire.Component {
 			Role:  "destructive",
 			Action: &wire.Action{
 				ID: actControlAutoConfirm,
-				Confirm: l.t("确认将这个账号设为「直接放行」？开启后助手发消息不再逐次询问，仍受额度、未确认发送、突发频率限制和仓库强制确认保护。",
-					"Confirm setting this account to Auto? The assistant will send without asking each time, still guarded by allowance, unconfirmed-send, burst-limit and repository confirmation rules."),
+				Confirm: l.t("确认将这个账号设为「直接放行」？只有 Persona 里明确允许自动确认时才免逐次询问。没允许时，你当面操作仍会手机确认；后台、定时或其他无人值守的写入会被拒绝。所有写入仍受额度、未确认发送、突发频率限制和仓库强制确认保护。",
+					"Confirm setting this account to Auto? It skips the per-write question only when Persona explicitly allows automatic confirmation. Otherwise an attended action still asks on the phone, and background, scheduled, or other unattended writes are refused. Every write remains guarded by allowance, unconfirmed-send, burst-limit and repository confirmation rules."),
 			},
 		},
 		{
@@ -1332,8 +1332,8 @@ func (a *accounts) followLeaseSection(ctx context.Context, space *core.Space, l 
 					Action: &wire.Action{
 						ID:     actLeaseRevoke,
 						Values: map[string]string{valLeaseID: fl.LeaseID},
-						Confirm: l.t("撤销后，Persona 助手在这个对话里发消息会恢复为每次先在手机上问你。确认撤销吗？",
-							"Once revoked, the Persona assistant will ask on your phone before each message in this chat again. Revoke?"),
+						Confirm: l.t("撤销后，Persona 助手在这个对话里发消息时，你当面操作会恢复为每次先在手机上问你；后台、定时或其他无人值守的写入会被拒绝。确认撤销吗？",
+							"Once revoked, an attended action from you in this chat asks on your phone before each message again; background, scheduled, or other unattended writes are refused. Revoke?"),
 					},
 				},
 			)
@@ -1435,8 +1435,8 @@ func (a *accounts) followLeaseSection(ctx context.Context, space *core.Space, l 
 	}
 	return wire.Section{
 		Title: l.t("持续跟进租约：按对话授权助手跟进", "Follow-up leases: authorize the assistant per chat"),
-		Footer: l.t("在「助手指挥」设为「持续跟进」时生效：拿到租约的那个对话在有效时长和轮数上限内可连续跟进（可选开启后台跟进，同样受轮数和时长双重封顶）；超限、到期或没设租约的对话自动退回逐次手机确认。把助手指挥降为关闭、只读或逐次确认，或移除账号时，所有租约会自动撤销。",
-			"Active when Assistant control is set to Follow: the chosen chat may continue turns within the duration and turn cap (and in the background when switched on, under the same caps); expired, exhausted or other chats fall back to per-message confirmation. Stepping down to Off, Read or Confirm, or removing the account, revokes all leases automatically."),
+		Footer: l.t("在「助手指挥」设为「持续跟进」时生效：拿到租约的那个对话在有效时长和轮数上限内可跟进（可选开启后台跟进，同样受轮数和时长双重封顶）。只有 Persona 里明确允许自动确认时，租约内才免卡片并消耗 1 轮。没开启时，你在 Persona 里当面操作仍手机确认且不消耗轮次；后台、定时或其他无人值守的写入会被拒绝。超限、到期或没设租约的对话自动退回逐次手机确认。把助手指挥降为关闭、只读或逐次确认，或移除账号时，所有租约会自动撤销。",
+			"Active when Assistant control is set to Follow: the chosen chat may continue within the duration and turn cap (and in the background when switched on, under the same caps). Only when Persona explicitly allows automatic confirmation may a leased turn skip the card and consume one turn. Otherwise an attended action you take in Persona still asks on the phone and does not consume the lease; background, scheduled, or other unattended writes are refused. Expired, exhausted or other chats fall back to per-message confirmation. Stepping down to Off, Read or Confirm, or removing the account, revokes all leases automatically."),
 		Items: items,
 	}
 }
@@ -1810,11 +1810,11 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		case core.ControlRead:
 			return done(l.t("已设为只读：Persona 助手现在能读这个账号的对话，但不会替你发消息", "Set to Read: the Persona assistant can now read this account's chats, not write"))
 		case core.ControlConfirm:
-			return done(l.t("已设为可代发：Persona 助手能读，也能替你发消息，每次发之前先在手机上问你", "Set to Confirm: the Persona assistant can read and write, asking you each time"))
+			return done(l.t("已设为可代发：Persona 助手能读，也能替你发消息，每次发之前先在手机上问你（Persona 里的宽泛放行规则不能跳过）", "Set to Confirm: the Persona assistant can read and write, asking you each time (a broad Persona allow rule cannot skip it)"))
 		case core.ControlFollow:
-			return done(l.t("已设为持续跟进：持有生效租约的对话在限定轮数和有效期内可连续跟进，其余写操作仍每次先在手机上问你", "Set to Follow: chats with an active lease can continue within their turn and time limits; other writes still ask you each time"))
+			return done(l.t("已设为持续跟进：只有 Persona 里明确允许自动确认时，有效租约内才免卡片并消耗 1 轮。没开启时，你当面操作仍手机确认且不消耗轮次；后台、定时或无人值守的写入会被拒绝", "Set to Follow: only when Persona explicitly allows automatic confirmation may an active lease skip the card and consume one turn. Otherwise an attended action still asks and does not consume the lease; background, scheduled, or unattended writes are refused"))
 		case core.ControlAuto:
-			return done(l.t("已开启直接放行：Persona 助手发消息不再逐次询问，额度预检、未确认发送保护、单对话频率限制与仓库强制确认护栏已生效", "Set to Auto: the Persona assistant can write without asking each time; allowance, unconfirmed-send, burst-limit and repository confirmation guards are active"))
+			return done(l.t("已开启直接放行：只有 Persona 里明确允许自动确认时才免逐次询问。没允许时，你当面操作仍会手机确认；后台、定时或无人值守的写入会被拒绝。额度、未确认发送、单对话频率和仓库强制确认护栏已生效", "Set to Auto: the per-write question is skipped only when Persona explicitly allows automatic confirmation. Otherwise an attended action still asks, and background, scheduled, or unattended writes are refused. Allowance, unconfirmed-send, burst-limit and repository confirmation guards are active"))
 		}
 		return done(l.t("已关闭：Persona 助手现在看不到这个账号", "Off: the Persona assistant no longer sees this account"))
 	case actControlAutoConfirm:
@@ -1822,7 +1822,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		if err := update(map[string]any{"assistant_control": core.ControlAuto}); err != nil {
 			return failed(err, "")
 		}
-		return done(l.t("已开启直接放行：Persona 助手发消息不再逐次询问，额度预检、未确认发送保护、单对话频率限制与仓库强制确认护栏已生效", "Set to Auto: the Persona assistant can write without asking each time; allowance, unconfirmed-send, burst-limit and repository confirmation guards are active"))
+		return done(l.t("已开启直接放行：只有 Persona 里明确允许自动确认时才免逐次询问。没允许时，你当面操作仍会手机确认；后台、定时或无人值守的写入会被拒绝。额度、未确认发送、单对话频率和仓库强制确认护栏已生效", "Set to Auto: the per-write question is skipped only when Persona explicitly allows automatic confirmation. Otherwise an attended action still asks, and background, scheduled, or unattended writes are refused. Allowance, unconfirmed-send, burst-limit and repository confirmation guards are active"))
 	case actControlAutoCancel:
 		st.ConfirmAuto = false
 		return done(l.t("已取消开启直接放行，保持当前档位", "Canceled turning on Auto; kept the current level"))
@@ -1887,7 +1887,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		}, &revRes); err != nil {
 			return failed(err, "")
 		}
-		return done(l.t("已撤销这条跟进租约：助手在这个对话发消息已恢复为每次先在手机上问你", "Follow-up lease revoked: the assistant will ask on your phone before each message in this chat again"))
+		return done(l.t("已撤销这条跟进租约：助手在这个对话里发消息时，你当面操作已恢复为每次先在手机上问你；后台、定时或其他无人值守的写入会被拒绝", "Follow-up lease revoked: an attended action in this chat asks on your phone before each message again; background, scheduled, or other unattended writes are refused"))
 	case actLeaseRevokeAll:
 		var revRes protocol.RevokeFollowLeaseResult
 		if err := call(ctx, a.club, protocol.MethodClubLeasesRevoke, protocol.RevokeFollowLeaseParams{

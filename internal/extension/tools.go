@@ -24,18 +24,22 @@ import (
 // Connector is the id of the connector this extension contributes for the assistant's tools: club_agents_list,
 // club_agent_read and club_agent_repos_list are reads; club_agent_send, club_agent_start, club_agent_interrupt,
 // club_agent_repo_bind and club_agent_repo_authorize are writes, which the hub runs only after its gate lets them
-// through. The manifest lists club_agent_repo_authorize and club_agent_repo_bind in confirm_always, so repository
-// authorization and binding are always confirmed on the user's phone whatever the gate's rules say.
+// through. The manifest lists club_agent_* in confirm_always, so a broad gate allow rule cannot bypass confirmation;
+// guarded auto-confirm additionally needs the hub's explicit connector_auto_confirm policy and a one-use credential.
 //
 // What the assistant sees and may do is decided per account by its 5-level assistant_control (core.DecideWithLease):
 //   - "off" (every new and imported account): hidden from every answer as if it did not exist;
 //   - "read": list and read only;
 //   - "confirm": list, read, and write with per-call confirmation;
 //   - "follow": list, read, and continue turns in a session holding an active FollowLease (bounded by max_turns and
-//     expires_at, with optional background follow-up when allow_background is true); writes without an active matching
-//     lease degrade to "confirm" (or are denied when unattended);
-//   - "auto": list, read, and write without per-turn confirmation (guarded by quota pre-check, LocalUnconfirmed
-//     protection, per-session burst rate limiting, and audit logging; repository tools and OpManage are never bypassed).
+//     expires_at, with optional background follow-up when allow_background is true); an attended call still gets the
+//     hub's phone card unless its connector_auto_confirm policy and this extension's one-use token accept it, and an
+//     unattended call is denied without that accepted token; writes without an active matching lease degrade to
+//     "confirm" (or are denied when unattended);
+//   - "auto": list, read, and pass the extension's own write checks; the hub's phone card remains unless its explicit
+//     connector_auto_confirm policy and this extension's one-use token accept an attended call, while unattended calls
+//     are denied without them (also guarded by quota pre-check, LocalUnconfirmed protection, per-session burst rate
+//     limiting, and audit logging; repository tools and OpManage are never bypassed).
 const Connector = "club"
 
 // Tool names.
@@ -55,8 +59,9 @@ const (
 )
 
 type tools struct {
-	club    *core.Club
-	browser browser.Driver
+	club         *core.Club
+	browser      browser.Driver
+	autoConfirms autoConfirmVault
 }
 
 func toolsHandler(club *core.Club, drv browser.Driver) ext.Handler {
@@ -81,11 +86,11 @@ var readTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 }}
 
 var writeTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
-	{Name: toolSend, Description: "以用户的身份给一个个人 Agent 会话发一条消息（追问也用它），排在 Agent 当前这一轮之后。每次都要用户在手机上确认。支持模型选择的账号（如 Gemini）可传 model 在发送前切换模型；目标模型不可用时会直接拒绝，不会静默改用别的模型。结果不确定时不要重发，先用 club_agent_read 看是否已送达。",
+	{Name: toolSend, Description: "以用户的身份给一个个人 Agent 会话发一条消息（追问也用它），排在 Agent 当前这一轮之后。默认每次都要用户在手机上确认；只有账号级别和 Persona Hub 的 connector_auto_confirm 策略都明确允许时才可免卡片。支持模型选择的账号（如 Gemini）可传 model 在发送前切换模型；目标模型不可用时会直接拒绝，不会静默改用别的模型。结果不确定时不要重发，先用 club_agent_read 看是否已送达。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"text":{"type":"string"},"model":{"type":"string","description":"可选：发送前切换到的模型名（如 Carbon、Hydrogen 等；仅支持模型选择的账号生效；留空则沿用账号默认模型或页面当前模型）"}},"required":["session_key","text"]}`)},
-	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key，之后用 club_agent_send 续聊、club_agent_read 读回复。只有 club_agents_list 里 can_start 为 true 的账号支持。Gemini（gemini_tasks）新开的是任务模式（Task mode）的任务，带远程计算机终端（Debian 12），要它跑命令、写代码就用这个，不要发到它的普通主聊天里；可传 model 指定模型（如 Carbon），留空则用账号默认模型或页面当前模型，模型不可用时会直接拒绝，绝不静默用错模型。",
+	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key，之后用 club_agent_send 续聊、club_agent_read 读回复。只有 club_agents_list 里 can_start 为 true 的账号支持。Gemini（gemini_tasks）新开的是任务模式（Task mode）的任务，带远程计算机终端（Debian 12），要它跑命令、写代码就用这个，不要发到它的普通主聊天里；可传 model 指定模型（如 Carbon），留空则用账号默认模型或页面当前模型，模型不可用时会直接拒绝，绝不静默用错模型。默认每次都要用户在手机上确认；账号级别和 Persona Hub 的 connector_auto_confirm 策略均允许时，可以免卡片。",
 		InputSchema: schema(`{"type":"object","properties":{"account_id":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"},"model":{"type":"string","description":"可选：这次任务使用的模型名（如 Carbon、Hydrogen 等；留空则沿用账号默认模型或页面当前模型；不可用时会拒绝发送）"}},"required":["account_id","text"]}`)},
-	{Name: toolInterrupt, Description: "停掉 Agent 当前这一轮，会话保留；带 then 时紧接着发新指令。不支持打断的 Agent 会如实说明。",
+	{Name: toolInterrupt, Description: "停掉 Agent 当前这一轮，会话保留；带 then 时紧接着发新指令。不支持打断的 Agent 会如实说明。默认每次都要用户在手机上确认；只有直接放行或该会话有效跟进租约与 Persona Hub 的 connector_auto_confirm 策略都明确允许时才可免卡片。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"then":{"type":"string"}},"required":["session_key"]}`)},
 }}
 
@@ -148,9 +153,14 @@ func (t *tools) status(ctx context.Context, _ wire.ConnectorParams) (wire.Connec
 	return wire.ConnectorStatus{State: wire.ConnectorStateOk, Account: fmt.Sprintf("%d 个账号交给助手", len(accts))}, nil
 }
 
-// isUnattended reports whether a connector call originates from an unattended/background track where no human is
-// present to confirm interactive prompts.
-func isUnattended(track, trackKind string) bool {
+// isUnattended reports whether a connector call lacks a positive signal that a live paired client originated it.
+// Persona sets origin_device_id only from a verified paired device; it is absent for scheduled tasks, channels,
+// extension calls, coding agents, and older hubs. Track=main and an empty track kind are not evidence of attendance,
+// so only a non-empty origin is treated as attended.
+func isUnattended(track, trackKind, originDeviceID string) bool {
+	if strings.TrimSpace(originDeviceID) == "" {
+		return true
+	}
 	tk := strings.ToLower(strings.TrimSpace(trackKind))
 	switch tk {
 	case "background", "cron", "scheduled", "unattended", "headless", "autonomous", "subtask", "job":
@@ -248,9 +258,9 @@ func levelWords(c core.Control) string {
 	case core.ControlConfirm:
 		return "列出、读，写操作逐次确认"
 	case core.ControlFollow:
-		return "列出、读，持有跟进租约的会话可连续跟进，其余写操作逐次确认"
+		return "列出、读，持有跟进租约的会话可在 Hub 开启 guarded auto-confirm 时连续跟进；未开启时有在线设备来源的调用仍逐次确认，无人值守写入拒绝"
 	case core.ControlAuto:
-		return "列出、读，写操作直接放行（受安全护栏与仓库强制确认约束）"
+		return "列出、读，Hub 开启 guarded auto-confirm 时写操作直接放行；未开启时有在线设备来源的调用仍逐次确认，无人值守写入拒绝（受安全护栏与仓库强制确认约束）"
 	}
 	return "不可见"
 }
@@ -578,7 +588,7 @@ func startWords(code string) (string, bool) {
 }
 
 func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
-	unattended := isUnattended(p.Track, p.TrackKind)
+	unattended := isUnattended(p.Track, p.TrackKind, string(p.OriginDeviceID))
 	switch p.Name {
 	case toolRepoBind, toolRepoAuthorize:
 		return t.repoDescribe(ctx, p)
@@ -616,8 +626,13 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if level == core.ControlFollow && lease != nil && verdict == core.Allow {
 			actionName += fmt.Sprintf("（跟进租约生效：剩余 %d/%d 轮）", lease.RemainingTurns(), lease.MaxTurns)
 		}
-		return wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
-			Visible: providerName("zh", sess.Provider)}, Summary: strings.TrimSpace(a.Text)}, nil
+		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
+			Visible: providerName("zh", sess.Provider)}, Summary: strings.TrimSpace(a.Text)}
+		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
+			accountID: sess.AccountID, sessionKey: sess.SessionKey, leaseID: autoConfirmLeaseID(level, lease),
+			level: level, operation: core.OpSend,
+		}, verdict)
+		return res, nil
 	case toolStart:
 		var a startArgs
 		if err := args(p.Args, &a); err != nil {
@@ -688,18 +703,25 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 				actionName += "（额度偏低）"
 			}
 		}
-		return wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
-			Visible: providerName("zh", acct.Provider)}, Summary: strings.TrimSpace(a.Text)}, nil
+		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
+			Visible: providerName("zh", acct.Provider)}, Summary: strings.TrimSpace(a.Text)}
+		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
+			accountID: acct.AccountID, level: level, operation: core.OpStart,
+		}, core.Decide(level, core.OpStart, unattended))
+		return res, nil
 	case toolInterrupt:
 		var a interruptArgs
 		if err := args(p.Args, &a); err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		canInterrupt := supported(protocol.MethodClubSessionsInterrupt)
 		op := core.OpInterrupt
-		if !supported(protocol.MethodClubSessionsInterrupt) {
+		if !canInterrupt {
 			if strings.TrimSpace(a.Then) == "" {
 				return wire.ConnectorDescribeResult{}, protocol.Unsupported("这个 Agent 不能打断")
 			}
+		}
+		if strings.TrimSpace(a.Then) != "" {
 			op = core.OpSend
 		}
 		space, sess, level, lease, verdict, err := t.sendableWithLease(ctx, a.SessionKey, a.Then, op, unattended, toolInterrupt)
@@ -729,7 +751,7 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			return wire.ConnectorDescribeResult{}, err
 		}
 		name := "打断 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
-		if op == core.OpSend {
+		if !canInterrupt {
 			name = "不能打断，改为排队发给 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
 		}
 		if strings.TrimSpace(a.Then) != "" && sess.Quota != nil && sess.Quota.State == protocol.QuotaLow {
@@ -742,8 +764,13 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if level == core.ControlFollow && lease != nil && verdict == core.Allow {
 			name += fmt.Sprintf("（跟进租约生效：剩余 %d/%d 轮）", lease.RemainingTurns(), lease.MaxTurns)
 		}
-		return wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: name, Visible: providerName("zh", sess.Provider)},
-			Summary: strings.TrimSpace(a.Then)}, nil
+		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: name, Visible: providerName("zh", sess.Provider)},
+			Summary: strings.TrimSpace(a.Then)}
+		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
+			accountID: sess.AccountID, sessionKey: sess.SessionKey, leaseID: autoConfirmLeaseID(level, lease),
+			level: level, operation: op,
+		}, verdict)
+		return res, nil
 	}
 	return wire.ConnectorDescribeResult{}, ext.UnknownMethod(p.Name)
 }
@@ -897,8 +924,12 @@ func (t *tools) accountWithSpace(ctx context.Context, id string, op core.Operati
 }
 
 func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.ConnectorCallResult, error) {
+	approved, err := t.takeAutoConfirm(p)
+	if err != nil {
+		return wire.ConnectorCallResult{}, err
+	}
 	// The checks again: the level may have changed between the card and the user's yes.
-	unattended := isUnattended(p.Track, p.TrackKind)
+	unattended := isUnattended(p.Track, p.TrackKind, string(p.OriginDeviceID))
 	switch p.Name {
 	case toolRepoBind, toolRepoAuthorize:
 		return t.repoDo(ctx, p)
@@ -907,7 +938,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		if err := args(p.Args, &a); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
-		return t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend)
+		return t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend, approved)
 	case toolStart:
 		var a startArgs
 		if err := args(p.Args, &a); err != nil {
@@ -923,6 +954,11 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		}
 		if !supported(protocol.MethodClubSessionsStart) || !space.CanStart(acct.Provider) {
 			return wire.ConnectorCallResult{}, cannotStart(acct.Provider)
+		}
+		// The guarded credential is re-checked against the current account/level/op/lease before any side effect:
+		// a token issued at another control level (e.g. Auto, then stepped back to Confirm) fails closed.
+		if err := t.checkAutoConfirm(approved, acct.AccountID, "", level, core.OpStart, nil); err != nil {
+			return wire.ConnectorCallResult{}, err
 		}
 		if explicitModel != "" && !space.SupportsModels(acct.Provider) {
 			return wire.ConnectorCallResult{}, protocol.Unsupported(providerName("zh", acct.Provider) + " 不支持指定模型，请去掉 model 参数再试。").
@@ -954,7 +990,10 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			})
 			return wire.ConnectorCallResult{}, burstRateLimitError(waitMs)
 		}
-		verdict := core.Decide(level, core.OpStart, unattended)
+		verdict, reason, bypass := core.Confirm, "confirmed_by_owner", false
+		if approved != nil {
+			verdict, reason, bypass = core.Allow, "guarded_auto_confirm", true
+		}
 		space.RecordAudit(core.AuditEntry{
 			AccountID:  acct.AccountID,
 			Tool:       toolStart,
@@ -962,8 +1001,8 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			Level:      level,
 			Unattended: unattended,
 			Verdict:    verdict,
-			Bypass:     level == core.ControlAuto,
-			Reason:     "start_session",
+			Bypass:     bypass,
+			Reason:     reason,
 		})
 		var res json.RawMessage
 		startPayload := map[string]any{"account_id": a.AccountID,
@@ -987,17 +1026,17 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			if strings.TrimSpace(a.Then) == "" {
 				return wire.ConnectorCallResult{}, protocol.Unsupported("这个 Agent 不能打断")
 			}
-			return t.sendWithContext(ctx, a.SessionKey, a.Then, p.RequestID, "没有打断成功（这个 Agent 不能打断），新指令排在当前这一轮之后。", unattended, toolInterrupt)
+			return t.sendWithContext(ctx, a.SessionKey, a.Then, p.RequestID, "没有打断成功（这个 Agent 不能打断），新指令排在当前这一轮之后。", unattended, toolInterrupt, approved)
 		}
 		op := core.OpInterrupt
 		if strings.TrimSpace(a.Then) != "" {
 			op = core.OpSend
 		}
-		space, sess, level, _, _, err := t.sendableWithLease(ctx, a.SessionKey, a.Then, op, unattended, toolInterrupt)
+		space, sess, level, lease, _, err := t.sendableWithLease(ctx, a.SessionKey, a.Then, op, unattended, toolInterrupt)
 		if err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
-		if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpInterrupt, unattended, p.RequestID, toolInterrupt); err != nil {
+		if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, op, unattended, p.RequestID, toolInterrupt, lease, approved); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
 		if err := call(ctx, t.club, protocol.MethodClubSessionsInterrupt, map[string]any{"session_key": a.SessionKey}, nil); err != nil {
@@ -1011,12 +1050,29 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }
 
-func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.Space, sess protocol.Session, level core.Control, op core.Operation, unattended bool, requestID, toolName string) error {
+func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.Space, sess protocol.Session, level core.Control, op core.Operation, unattended bool, requestID, toolName string, lease *store.FollowLease, approved *autoConfirmRecord) error {
+	if err := t.checkAutoConfirm(approved, sess.AccountID, sess.SessionKey, level, op, lease); err != nil {
+		return err
+	}
 	// If this requestID was already enqueued in outbox, allow idempotent replay without re-checking unconfirmed or burst guards.
 	if requestID != "" {
 		if existing, ok, err := space.Store().Outbox(ctx, clientID(requestID)); err == nil && ok && existing.SessionKey == sess.SessionKey {
 			return nil
 		}
+	}
+	if unattended && approved == nil {
+		space.RecordAudit(core.AuditEntry{
+			AccountID:  sess.AccountID,
+			SessionKey: sess.SessionKey,
+			Tool:       toolName,
+			Operation:  op,
+			Level:      level,
+			Unattended: true,
+			Verdict:    core.Deny,
+			Guard:      "unattended_requires_auto_confirm",
+			Reason:     "no_guarded_auto_confirm",
+		})
+		return protocol.Invalid("后台任务没有获得 Persona Hub 的 guarded auto-confirm 授权，不能发送或打断")
 	}
 	if row, unconfirmed, err := space.HasUnconfirmedSend(ctx, sess.SessionKey); err != nil {
 		return err
@@ -1048,13 +1104,27 @@ func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.S
 		})
 		return burstRateLimitError(waitMs)
 	}
-	switch level {
-	case core.ControlFollow:
-		consumed, ok, err := space.ConsumeFollowLease(ctx, sess.SessionKey, unattended, requestID)
-		if err != nil {
-			return err
-		}
-		if ok {
+	if approved != nil {
+		switch level {
+		case core.ControlFollow:
+			consumed, ok, err := space.ConsumeFollowLease(ctx, sess.SessionKey, unattended, requestID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				space.RecordAudit(core.AuditEntry{
+					AccountID:  sess.AccountID,
+					SessionKey: sess.SessionKey,
+					Tool:       toolName,
+					Operation:  op,
+					Level:      level,
+					Unattended: unattended,
+					Verdict:    core.Deny,
+					Guard:      "guarded_auto_confirm_lease_unavailable",
+					Reason:     "no_active_exact_session_lease",
+				})
+				return protocol.Invalid("这个会话没有生效中的后台跟进租约（或租约已到期、轮次已用完），自动确认已取消")
+			}
 			space.RecordAudit(core.AuditEntry{
 				AccountID:  sess.AccountID,
 				SessionKey: sess.SessionKey,
@@ -1066,24 +1136,27 @@ func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.S
 				LeaseID:    consumed.LeaseID,
 				LeaseUsed:  consumed.UsedTurns,
 				LeaseMax:   consumed.MaxTurns,
-				Reason:     "follow_lease_consumed",
+				Guard:      "guarded_auto_confirm",
+				Reason:     "auto_confirm_follow_lease_consumed",
 			})
-			return nil
-		}
-		if unattended {
+		case core.ControlAuto:
 			space.RecordAudit(core.AuditEntry{
 				AccountID:  sess.AccountID,
 				SessionKey: sess.SessionKey,
 				Tool:       toolName,
 				Operation:  op,
 				Level:      level,
-				Unattended: true,
-				Verdict:    core.Deny,
-				Guard:      "lease_unavailable_unattended",
-				Reason:     "no_active_background_lease",
+				Unattended: unattended,
+				Verdict:    core.Allow,
+				Bypass:     true,
+				Guard:      "guarded_auto_confirm",
+				Reason:     "auto_confirm",
 			})
-			return protocol.Invalid("这个会话没有生效中的后台跟进租约（或租约已到期、轮次已用完），后台任务不能发送或打断")
 		}
+		return nil
+	}
+	switch level {
+	case core.ControlFollow:
 		space.RecordAudit(core.AuditEntry{
 			AccountID:  sess.AccountID,
 			SessionKey: sess.SessionKey,
@@ -1092,20 +1165,8 @@ func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.S
 			Level:      level,
 			Unattended: false,
 			Verdict:    core.Confirm,
-			Guard:      "follow_fallback_confirm",
-			Reason:     "no_active_lease_confirmed_once",
-		})
-	case core.ControlAuto:
-		space.RecordAudit(core.AuditEntry{
-			AccountID:  sess.AccountID,
-			SessionKey: sess.SessionKey,
-			Tool:       toolName,
-			Operation:  op,
-			Level:      level,
-			Unattended: unattended,
-			Verdict:    core.Allow,
-			Bypass:     true,
-			Reason:     "auto_bypass_allowed",
+			Guard:      "follow_card_confirm",
+			Reason:     "phone_confirmed_lease_not_consumed",
 		})
 	default:
 		space.RecordAudit(core.AuditEntry{
@@ -1123,19 +1184,21 @@ func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.S
 }
 
 func (t *tools) send(ctx context.Context, key, text, requestID, before string) (wire.ConnectorCallResult, error) {
-	return t.sendWithContext(ctx, key, text, requestID, before, false, toolSend)
+	return t.sendWithModel(ctx, key, text, "", requestID, before, false, toolSend, nil)
 }
 
-func (t *tools) sendWithContext(ctx context.Context, key, text, requestID, before string, unattended bool, toolName string) (wire.ConnectorCallResult, error) {
-	return t.sendWithModel(ctx, key, text, "", requestID, before, unattended, toolName)
+// sendWithContext is the non-model entry used by the interrupt-fallback path and other callers that carry no model
+// argument; the guarded auto-confirm credential (if any) is threaded through to the shared model-aware path.
+func (t *tools) sendWithContext(ctx context.Context, key, text, requestID, before string, unattended bool, toolName string, approved *autoConfirmRecord) (wire.ConnectorCallResult, error) {
+	return t.sendWithModel(ctx, key, text, "", requestID, before, unattended, toolName, approved)
 }
 
-func (t *tools) sendWithModel(ctx context.Context, key, text, model, requestID, before string, unattended bool, toolName string) (wire.ConnectorCallResult, error) {
+func (t *tools) sendWithModel(ctx context.Context, key, text, model, requestID, before string, unattended bool, toolName string, approved *autoConfirmRecord) (wire.ConnectorCallResult, error) {
 	explicitModel, err := core.ValidateModelName(model)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
-	space, sess, level, _, _, err := t.sendableWithLease(ctx, key, text, core.OpSend, unattended, toolName)
+	space, sess, level, lease, _, err := t.sendableWithLease(ctx, key, text, core.OpSend, unattended, toolName)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
@@ -1143,7 +1206,7 @@ func (t *tools) sendWithModel(ctx context.Context, key, text, model, requestID, 
 		return wire.ConnectorCallResult{}, protocol.Unsupported(providerName("zh", sess.Provider) + " 不支持指定模型，请去掉 model 参数再试。").
 			Because(provider.CodeModelUnavailable)
 	}
-	if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, unattended, requestID, toolName); err != nil {
+	if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, unattended, requestID, toolName, lease, approved); err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
 	return t.sendAuthorizedWithModel(ctx, space, sess, text, explicitModel, requestID, before)

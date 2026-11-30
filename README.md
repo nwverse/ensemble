@@ -154,9 +154,9 @@ proxy. Without a data directory (run by hand) it keeps everything in memory.
 #### Chats in Persona's Inbox
 
 Off by default. The setting `inbox_conversations` ("把 AI 对话放进收件箱") makes each chat of the paired accounts one row in
-Persona's Inbox, through a second connector, `ensemble` (it gives the assistant no tools; `club` and its `club_agent_*` tools,
-every send confirmed on the phone, are unchanged). Each account's page has its own switch (on unless turned off), separate from
-"助手指挥".
+Persona's Inbox, through a second connector, `ensemble` (it gives the assistant no tools; `club` and its `club_agent_*` tools
+keep their 5-level control and manifest confirmation floor). Each account's page has its own switch (on unless turned off),
+separate from "助手指挥".
 
 - **The row**: thread = the session key; title = account · chat name; preview = the newest reply; unread follows the chat's
   unread count; `last` = the newest message's id, so a repeated sync adds nothing. A chat whose newest message is the owner's own
@@ -283,9 +283,13 @@ Rules the core keeps:
   moves no conversation, its preview or its unread count.
 - **Credentials** go in and never come out: no method returns one, nothing logs one.
 - **Quota** combines real provider readings (Groq's `x-ratelimit-*` headers, Grok Bot's `DashboardService/GetSandUsageStatus` and `GetCurrentPeriodUsage`, Claude Duet's `/api/organizations/<id>/usage` including `five_hour`, `seven_day`, and `maple_sundial` Duet credit, ChatGPT Dots' `/backend-api/wham/usage`, Muse's Settings › General › Usage server action / dialog, Gemini's `/usage?hl=en` or per-account `/u/<n>/usage?hl=en` via an isolated temporary tab, optional Manus/muse2api rate-limit headers, and any 429) with honest local 5h/24h send-count estimates (`account.usage`) before the first reading or for services that do not publish real-time quota (Cue, muse2api). `state` is `ok` (more than 20% left), `low` (20% or less) or `exhausted` (none left, provider refusal flag, or a 429 until `Retry-After` or five minutes); the tightest dimension is on top, all windows in `buckets`; `stale` after 15 minutes without an answer; `show` mirrors the account's `show_quota`. Unknown is no `quota` at all. A change of state or staleness is announced with `agentsrc.updated`. Sends to an account freshly known to be exhausted are refused before hitting the provider (`conflict`, `QUOTA_EXHAUSTED`) with the reset time so callers warn instead of failing silently; manual sync (`club.accounts.sync`) refreshes the reading immediately.
-- **Assistant control** per account (`off`, `read`, `confirm`, `auto`; `off` by default, and for every imported
-  account): what the Persona assistant may do with that account's agents. With nobody present (scheduled tasks,
-  background follow-ups) the assistant may only read, whatever the level.
+- **Assistant control** per account (`off`, `read`, `confirm`, `follow`, `auto`; `off` by default, and for every imported
+  account): what the Persona assistant may do with that account's agents. All `club_agent_*` writes are in the manifest's
+  `confirm_always`, so a broad `connector_gate` allow rule cannot bypass a phone card. `auto` and `follow` with an active
+  exact-session lease can skip it only when the hub also enables the explicit `connector_auto_confirm` policy and accepts
+  a short-lived one-use token bound to the action and raw arguments. A follow lease is consumed only on that accepted
+  auto-confirm path, never on a card-confirmed write. With nobody present (scheduled tasks, background follow-ups) a
+  write still needs that guarded auto-confirm authorization; otherwise only reads are allowed.
 - **Remote terminal & shell entry** per account: SSH-reachable cloud environments (Muse, Grok Bot, Echo) support saving a non-secret SSH / Tailscale SSH target (no passwords or private keys ever stored), running a fixed read-only status probe (`uname -srm && uptime`), and running commands only after explicit two-step staging + owner confirmation (`20 s` timeout, `16 KB` output cap, ANSI stripping). Grok Bot also reads cloud sandbox state read-only (`SandBoxService/GetSandBoxRunState`) without waking sleeping sandboxes, Muse/Grok Bot offer a two-step confirmed chat-assisted sandbox runner, and Gemini reads its remote computer status read-only (`W8adn` / `GetVmSettings` + `MaZiqc` task counts + per-account `/u/<n>/gemini-spark` links) and runs two-step confirmed WebShell commands in a dedicated per-account Task-mode (`data-value="40"`, scoped `ensemble.gemini.computer.<hash>` with `/u/0` legacy migration) conversation isolated from the main chat and other Google accounts in the same browser. Hosted web/API services without a shell clearly label themselves and link to `nwverse/persona#16741` for the Persona core interfaces needed for native/embedded webshell support.
 
 ## Layout
