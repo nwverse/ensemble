@@ -204,7 +204,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 					if st, ok := res.(protocol.StatusResult); ok {
 						for i := range st.Accounts {
 							if st.Accounts[i].AvatarURL == "" {
-								st.Accounts[i].AvatarURL = names.Icon(st.Accounts[i].Provider)
+								st.Accounts[i].AvatarURL = names.ProductAvatar(st.Accounts[i].Provider)
 							}
 						}
 						return st, nil

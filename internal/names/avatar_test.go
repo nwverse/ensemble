@@ -2,6 +2,7 @@ package names
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	_ "image/png"
 	"io"
@@ -16,9 +17,9 @@ import (
 	"time"
 )
 
-// productHosts are the hosts each product's icon may come from: the site the provider's code talks to (its API,
+// productHosts are the hosts each product's remote icon may come from: the site the provider's code talks to (its API,
 // sign-in or the page it drives), its maker's branding path, the App Store's image server for its own app, or the
-// image CDN of its own page; a provider missing here may have no icon.
+// image CDN of its own page; a provider missing here has no remote icon (it uses a bundled mark tile or letters).
 var productHosts = map[string][]string{
 	"claude_duet":  {"is1-ssl.mzstatic.com"},                 // the App Store artwork of its own app, com.anthropic.aibo
 	"muse":         {"muse.ai"},                              // browser.SiteMuse: https://muse.ai/
@@ -26,7 +27,6 @@ var productHosts = map[string][]string{
 	"groq":         {"groq.com"},                             // groq.Origin https://api.groq.com
 	"dots":         {"images.ctfassets.net"},                 // the dot chatgpt.com/features/dots shows, chatgpt.com's image CDN
 	"gemini_tasks": {"gemini.google.com", "www.gstatic.com"}, // browser.SiteGeminiTasks; Google's product branding
-	"grok_bot":     {"is1-ssl.mzstatic.com"},                 // the App Store artwork of its own app, co.anysphere.sand
 }
 
 // Every service's avatar is, in order: its own picture when it has one (https, or an image data URL), else its
@@ -138,17 +138,30 @@ func TestDuetAndDotsAreTheirOwn(t *testing.T) {
 }
 
 // Grok Bot is its own product (its API is api2.cursor.sh, its sign-in cursor.com), not xAI's Grok: its icon is the
-// App Store artwork of its own app (co.anysphere.sand), and no icon ever resolves to grok.com or x.ai, nor to any
-// address with "grok" in it. With no own picture it shows that artwork whole (the image server's "ib" variant, with a
-// margin the apps' circle cuts into, not the ghost), with its letters for when it fails.
+// bundled round grokbot.svg mark (from lobehub/lobe-icons, MIT) in tiles/grok_bot.png, served by ref on pages and as
+// a PNG data URL by ProductAvatar. No remote icon ever resolves to grok.com, x.ai or an App Store hash for Grok Bot.
 func TestGrokBotIsNotGrok(t *testing.T) {
 	for _, lang := range []string{"zh-Hans", "en"} {
 		got := Avatar(lang, "grok_bot", "")
-		u, err := url.Parse(got.Icon)
-		if err != nil || u.Scheme != "https" || u.Hostname() != "is1-ssl.mzstatic.com" ||
-			!strings.HasSuffix(u.Path, "/180x180ib.png") || got.Ref != TileRef(lang, "grok_bot") || got.Text != "GB" {
+		if got.Icon != "" || got.Ref != TileRef(lang, "grok_bot") || got.Ref != "tile/grok_bot" || got.Text != "GB" {
 			t.Errorf("Grok Bot without a picture: %+v", got)
 		}
+	}
+	pa := ProductAvatar("grok_bot")
+	rawB64, ok := strings.CutPrefix(pa, "data:image/png;base64,")
+	if !ok || DataType(pa) != "png" {
+		t.Fatalf("ProductAvatar(grok_bot) is not a valid PNG data URL: %.48q", pa)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil {
+		t.Fatalf("ProductAvatar(grok_bot) base64: %v", err)
+	}
+	tileBytes, ok := Tile("tile/grok_bot")
+	if !ok || !bytes.Equal(decoded, tileBytes) {
+		t.Fatalf("ProductAvatar(grok_bot) bytes do not match tile/grok_bot")
+	}
+	if ProductAvatar("echo") != "" || ProductAvatar("muse2api") != "" {
+		t.Errorf("letter-only tiles must not emit ProductAvatar: echo=%q muse2api=%q", ProductAvatar("echo"), ProductAvatar("muse2api"))
 	}
 	for p, icon := range icons {
 		h := strings.ToLower(icon)
@@ -172,8 +185,8 @@ func TestMuseRelayShowsItsLetters(t *testing.T) {
 	}
 }
 
-// No file in the repository is a picture except the generated letter tiles tiles.json lists: no brand artwork is
-// committed, as a file, an image by its bytes, or an image data URL in the source.
+// No file in the repository is a picture except the generated tiles tiles.json lists (letter tiles and Grok Bot's
+// MIT-licensed lobehub/lobe-icons grokbot.svg mark tile): no other image file or embedded image data URL is committed.
 func TestNoPictureButTheTiles(t *testing.T) {
 	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z").Output()
 	if err != nil {

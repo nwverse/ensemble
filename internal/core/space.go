@@ -237,15 +237,16 @@ func sessionView(r store.Session) protocol.Session {
 }
 
 // sessionAvatar is a conversation's picture on Persona's Agents page (agentsrc.sessions avatarUrl, which the hub
-// fetches and draws), in names.Avatar's order: the agent's own picture as its service listed it, else the official
-// icon of its product (an https address with nothing of the account in it). Without either it stays empty and Persona
-// draws the title's first letter: the letter tile, as a data URL on every row, would weigh several kilobytes a row.
+// fetches or decodes and draws), in names.Avatar's order: the agent's own picture as its service listed it, else the
+// official icon of its product (an https address or bundled mark PNG data URL, with nothing of the account in it).
+// Without either it stays empty and Persona draws the title's first letter: a plain letter tile, as a data URL on every
+// row, would weigh several kilobytes a row.
 func sessionAvatar(r store.Session) string {
 	p := names.Avatar(names.Default, r.Provider, r.AvatarURL)
 	if p.Own != "" {
 		return p.Own
 	}
-	return p.Icon
+	return names.ProductAvatar(r.Provider)
 }
 
 // prefix16 is the first n UTF-16 code units of s, as the gateway's JavaScript cuts a preview.

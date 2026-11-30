@@ -38,8 +38,8 @@ const dotWebp = "data:image/webp;base64,UklGRgACAABXRUJQVlA4WAoAAAAgAAAAAwAAAwAA
 
 // What Persona is handed follows names.Avatar: an account's own picture is the one its main conversations share
 // (agentsrc.status avatarUrl, club's addition), and each conversation's avatarUrl is its own picture, else the
-// product's official icon, else nothing (Persona draws the title's first letter). Grok Bot gets its own app's artwork, never an icon of
-// xAI's Grok, and a refused own picture is dropped.
+// product's official icon (https or bundled mark PNG data URL), else nothing (Persona draws the title's first letter).
+// Grok Bot gets its bundled round grokbot.svg mark tile, never an icon of xAI's Grok, and a refused own picture is dropped.
 func TestAvatarsHandedToPersona(t *testing.T) {
 	cases := []struct {
 		provider        string
@@ -48,9 +48,9 @@ func TestAvatarsHandedToPersona(t *testing.T) {
 	}{
 		{"grok_bot", []string{"https://images.example.com/bot_alpha.png"}, "https://images.example.com/bot_alpha.png", "https://images.example.com/bot_alpha.png"},
 		{"grok_bot", []string{svgShape}, svgShape, svgShape},
-		{"grok_bot", nil, "", names.Icon("grok_bot")},
+		{"grok_bot", nil, "", names.ProductAvatar("grok_bot")},
 		{"grok_bot", []string{"https://images.example.com/a.png", "https://images.example.com/b.png"}, "", "https://images.example.com/a.png"},
-		{"grok_bot", []string{"http://images.example.com/plain.png"}, "", names.Icon("grok_bot")},
+		{"grok_bot", []string{"http://images.example.com/plain.png"}, "", names.ProductAvatar("grok_bot")},
 		{"claude_duet", nil, "", names.Icon("claude_duet")},
 		{"cue", nil, "", "https://manus.im/apple-icon.png"},
 		{"groq", nil, "", "https://groq.com/apple-touch-icon.png"},
@@ -96,8 +96,8 @@ func TestAvatarsHandedToPersona(t *testing.T) {
 		}
 		club.Close()
 	}
-	if icon := names.Icon("grok_bot"); !strings.HasPrefix(icon, "https://is1-ssl.mzstatic.com/") {
-		t.Errorf("Grok Bot's icon is not its own app's artwork: %s", icon)
+	if icon := names.ProductAvatar("grok_bot"); !strings.HasPrefix(icon, "data:image/png;base64,") {
+		t.Errorf("Grok Bot's icon is not its bundled PNG tile: %.48q", icon)
 	}
 	if icon := names.Icon("claude_duet"); !strings.HasPrefix(icon, "https://is1-ssl.mzstatic.com/") {
 		t.Errorf("Claude Duet's icon is not its own app's artwork: %s", icon)

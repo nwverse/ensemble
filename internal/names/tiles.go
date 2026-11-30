@@ -6,11 +6,11 @@ import (
 	"strings"
 )
 
-// A service's avatar tile: its letters (Letters) in white on its own color (the brands table), a small square PNG the
-// pages serve themselves by ref (ui.image, UI version 6), so every service's avatar has a color of its own where an app
-// draws every letter avatar alike. Plain color and letters only, no brand artwork. The tiles are drawn from TileSpecs
-// by scripts/avatar-tiles.py into tiles/ (tiles.json is TileSpecs as the script reads it); TestTilesFollowTheTable
-// holds them to the table.
+// A service's avatar tile: its letters (Letters) or bundled mark (Grok Bot's official round grokbot.svg from
+// lobehub/lobe-icons, MIT License, Copyright (c) 2023 LobeHub) in white on its own color (the brands table), a small
+// square PNG the pages serve themselves by ref (ui.image, UI version 6), so every service's avatar has a look of its
+// own where an app draws every letter avatar alike. The tiles are drawn from TileSpecs by scripts/avatar-tiles.py into
+// tiles/ (tiles.json is TileSpecs as the script reads it); TestTilesFollowTheTable holds them to the table.
 
 //go:embed tiles/*.png
 var tileFiles embed.FS
@@ -18,11 +18,12 @@ var tileFiles embed.FS
 // tileRefPrefix starts a tile's ref, the extension's own name for the picture.
 const tileRefPrefix = "tile/"
 
-// TileSpec is one tile: its file in tiles/ (without .png), its letters and its color.
+// TileSpec is one tile: its file in tiles/ (without .png), its letters, its color and an optional bundled mark name.
 type TileSpec struct {
 	File    string `json:"file"`
 	Letters string `json:"letters"`
 	Color   string `json:"color"`
+	Mark    string `json:"mark,omitempty"`
 }
 
 // TileSpecs are the tiles the brands table asks for: one per service with a color, and one more for the Chinese
@@ -33,7 +34,7 @@ func TileSpecs() []TileSpec {
 		if b.color == "" {
 			continue
 		}
-		specs = append(specs, TileSpec{File: p, Letters: b.letters, Color: b.color})
+		specs = append(specs, TileSpec{File: p, Letters: b.letters, Color: b.color, Mark: b.mark})
 		if b.lettersZh != "" {
 			specs = append(specs, TileSpec{File: p + ".zh", Letters: b.lettersZh, Color: b.color})
 		}

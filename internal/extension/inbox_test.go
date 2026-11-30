@@ -1365,7 +1365,7 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.14" {
+	if pac.Version() != "0.7.15" {
 		t.Errorf("version %s", pac.Version())
 	}
 }
@@ -1390,19 +1390,28 @@ func TestPushAttentionGuards(t *testing.T) {
 	}
 }
 
-// An Inbox row can only pass an https avatar to Persona's avatar proxy: a data URL (such as a Grok Bot's generated
-// SVG shape) falls back to the product's official https icon instead of leaving the row without a picture.
+// An Inbox row can only pass an https avatar to Persona's avatar proxy: a data URL (such as a ChatGPT Dot's scaled
+// WebP or a Grok Bot's generated SVG shape) falls back to the product's remote https icon when it has one, and stays
+// empty (never leaking a data URL) for products with a bundled tile or no icon.
 func TestInboxAvatarFallsBackFromDataURLToProductIcon(t *testing.T) {
 	now := time.Now().UnixMilli()
 	base := func(provider, avatar string) chat {
 		return chat{
-			acct: protocol.Account{AccountID: "a1", Provider: provider, DisplayName: "Grok Bot · example", Status: protocol.AccountActive},
+			acct: protocol.Account{AccountID: "a1", Provider: provider, DisplayName: "Account · example", Status: protocol.AccountActive},
 			sess: protocol.Session{SessionKey: "agent:" + provider + ":a1:bot/", AccountID: "a1", Provider: provider, Title: "Helper", CanSend: true, RankTimeMs: now, AvatarURL: avatar},
 		}
 	}
-	got, _, _ := thingOf(base("grok_bot", "data:image/svg+xml;base64,PHN2Zy8+"), nil, 0, inboxConfig{On: true})
-	if got.Avatar != names.Icon("grok_bot") {
-		t.Fatalf("svg data URL avatar = %q, want %q", got.Avatar, names.Icon("grok_bot"))
+	got, _, _ := thingOf(base("dots", "data:image/webp;base64,UklGRg=="), nil, 0, inboxConfig{On: true})
+	if got.Avatar != names.Icon("dots") {
+		t.Fatalf("dots data URL avatar = %q, want %q", got.Avatar, names.Icon("dots"))
+	}
+	got, _, _ = thingOf(base("grok_bot", "data:image/svg+xml;base64,PHN2Zy8+"), nil, 0, inboxConfig{On: true})
+	if got.Avatar != "" {
+		t.Fatalf("grok_bot svg data URL avatar = %q, want empty (bundled tile is not an https URL)", got.Avatar)
+	}
+	got, _, _ = thingOf(base("grok_bot", names.ProductAvatar("grok_bot")), nil, 0, inboxConfig{On: true})
+	if got.Avatar != "" {
+		t.Fatalf("grok_bot png data URL avatar = %q, want empty (bundled tile is not an https URL)", got.Avatar)
 	}
 	custom := "https://images.example.com/bot.png"
 	got, _, _ = thingOf(base("grok_bot", custom), nil, 0, inboxConfig{On: true})

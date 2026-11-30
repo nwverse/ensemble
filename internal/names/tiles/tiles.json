@@ -32,7 +32,8 @@
   {
     "file": "grok_bot",
     "letters": "GB",
-    "color": "#52525B"
+    "color": "#191919",
+    "mark": "grokbot"
   },
   {
     "file": "groq",

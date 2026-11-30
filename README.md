@@ -25,6 +25,13 @@ directory, with an accounts page and the assistant's tools. See the roadmap belo
 
 License: not decided yet. Until a license is added, no rights beyond viewing the source are granted.
 
+Third-party attributions:
+- Grok Bot round icon (`internal/names/tiles/grok_bot.png`, rendered by `scripts/avatar-tiles.py`): derived from
+  [`grokbot.svg`](https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/grokbot.svg) in
+  [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT License, Copyright (c) 2023 LobeHub).
+- Grok Bot generated avatar shape algorithm (`internal/provider/grokbot/avatar.go`): ported from `grok-bot-sdk`
+  (MIT License, RongleCat).
+
 ## Running
 
 ```sh

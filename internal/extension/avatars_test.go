@@ -197,8 +197,8 @@ func TestPicturesServedByRef(t *testing.T) {
 			}
 		}
 	}
-	// One own picture and at least one tile (the demo account's; every product with an icon is drawn by url).
-	if own != 1 || len(refs) < 2 {
+	// One own picture and at least two tiles (the demo account's and Grok Bot's bundled round logo tile).
+	if own != 1 || len(refs) < 2 || !refs["tile/grok_bot"] {
 		t.Errorf("refs drawn: %v", refs)
 	}
 	for id, a := range accts {
@@ -322,8 +322,8 @@ func TestAgentSourceStatusAccountAvatarFallsBackToProductIcon(t *testing.T) {
 	for _, a := range st.Accounts {
 		got[a.Provider] = a.AvatarURL
 	}
-	if got["grok_bot"] != names.Icon("grok_bot") {
-		t.Errorf("grok_bot account avatar = %q, want %q", got["grok_bot"], names.Icon("grok_bot"))
+	if got["grok_bot"] != names.ProductAvatar("grok_bot") || !strings.HasPrefix(got["grok_bot"], "data:image/png;base64,") {
+		t.Errorf("grok_bot account avatar = %.48q, want bundled PNG data URL", got["grok_bot"])
 	}
 	if got["dots"] != "https://cdn.example.com/dot.png" {
 		t.Errorf("dots own picture = %q, want custom URL", got["dots"])

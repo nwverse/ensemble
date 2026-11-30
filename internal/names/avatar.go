@@ -1,6 +1,7 @@
 package names
 
 import (
+	"encoding/base64"
 	"net/url"
 	"regexp"
 	"strings"
@@ -10,24 +11,29 @@ import (
 // accounts and sessions handed to Persona):
 //
 //  1. Own: the account's or agent's own picture, when its service gives one (a Grok Bot's avatar from its roster).
-//  2. Product: the icon of the product the account is at, by the address the app loads it from: the product's own
-//     site's official icon, or its own app's (Icon). Only a product whose own icon could be established has one; the
-//     label's words never decide it (Grok Bot is not xAI's Grok, nor Claude Duet Claude, nor ChatGPT dots ChatGPT:
-//     each takes the icon of its own app or page).
-//  3. Tile: the service's letters on its color (TileRef, served by the pages), and the letters alone for an app that
-//     draws no ref.
+//  2. Product: the icon of the product the account is at, either by the https address the app loads it from (Icon) or
+//     by its bundled tile (Grok Bot's official round grokbot.svg mark from lobehub/lobe-icons, MIT, served as
+//     tiles/grok_bot.png via ui.image and as a PNG data URL via ProductAvatar). Only a product whose own icon could be
+//     established has one; the label's words never decide it (Grok Bot is not xAI's Grok, nor Claude Duet Claude, nor
+//     ChatGPT dots ChatGPT: each takes its own mark or app icon).
+//  3. Tile: the service's bundled tile (TileRef, served by the pages), and the letters alone for an app that draws no
+//     ref.
 //
-// Nothing is fetched or stored by club for 2: on the pages the app loads the icon from its address itself, without
-// credentials, and draws the letters while it loads or when it fails (web, Android and iOS alike, given the letters);
-// on the Agents page the hub fetches it as it does any conversation's avatarUrl. The address carries nothing of the
-// owner's accounts. No icon artwork is in this repository.
+// Nothing is fetched or stored by club for remote icons: on the pages the app loads Icon from its address itself,
+// without credentials, and draws the letters while it loads or when it fails (web, Android and iOS alike, given the
+// letters); on the Agents page the hub fetches it (or decodes a bundled PNG data URL) as it does any conversation's
+// avatarUrl. The address carries nothing of the owner's accounts.
 
-// icons are the products' official icons: a PNG the product itself publishes (its own site, its maker's
+// icons are the products' remote official icons: a PNG the product itself publishes (its own site, its maker's
 // branding path named by the product, its own app's App Store artwork, or the image its own page shows), for the
 // product the provider's code talks to (see each provider's package). An address's query, when it has one, is only
 // the image server's fixed size, fit, ground and format.
-// Should one go away, every app draws the letters in its place. A product with no entry has no icon established and
-// shows its letters:
+// Should one go away, every app draws the letters in its place. A product with no entry here either ships its own
+// bundled mark tile or shows its letters:
+//   - grok_bot: uses its bundled round logo tile (tiles/grok_bot.png, generated from lobehub/lobe-icons's official
+//     grokbot.svg, MIT License, Copyright (c) 2023 LobeHub) rendered in white on #191919 for crisp circular and
+//     light/dark adaptation without relying on an expiring App Store content-hash URL. Neither xAI's Grok nor Cursor's
+//     icon is ever used.
 //   - echo: the demo, no product.
 //   - muse2api: the owner's own relay, which drives muse.ai but is not the Muse app; it draws its letters, so it is
 //     not mistaken for Muse (web) next to it.
@@ -56,17 +62,26 @@ var icons = map[string]string{
 	// ChatGPT's. Should the page drop the image, the url fails and the apps draw the letters until this address is
 	// updated.
 	"dots": "https://images.ctfassets.net/8su2tbn87fck/4hQeAXYlr8nbucpAnVqwmd/249d9ac921d742f3b67f2c96c73d991e/image.png?w=180&h=180&fit=pad&bg=rgb:bac1d3&fm=png",
-	// Grok Bot: the artwork of its own app in the App Store (bundle id co.anysphere.sand, seller X Corp.), as the
-	// iTunes lookup for that bundle id gives it (artworkUrl, at 180x180), in the image server's "ib" variant: the whole
-	// icon as a rounded square on a transparent margin, so the apps' circle shows all of it (the "bb" artwork fills the
-	// square, and the circle cut its ghost down to a white blob). Its sites share other products' icons (x.ai's for all
-	// of xAI, cursor.com's for Cursor), and xAI's Grok app (ai.x.GrokApp) is another product: neither is ever used. The address carries a content hash, so an app update may drop it: the url then fails and the apps
-	// draw the letters until this address is updated.
-	"grok_bot": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/e1/0f/61/e10f6152-c3a7-e782-d71d-5ca28ef4ecf5/app-0-0-1x_U007epad-0-0-0-1-0-0-0-85-220.png/180x180ib.png",
 }
 
-// Icon is the official icon of provider's product, "" when none is established.
+// Icon is the remote https official icon of provider's product, "" when none is set (including products that ship a
+// bundled mark tile instead, such as Grok Bot).
 func Icon(provider string) string { return icons[provider] }
+
+// ProductAvatar is the avatar URL of provider's product for endpoints that accept both https URLs and PNG data URLs
+// (agentsrc.sessions, agentsrc.status): its remote Icon when it has one, else its bundled mark tile encoded as a PNG
+// data URL (Grok Bot), else "" for letter-only tiles.
+func ProductAvatar(provider string) string {
+	if u := Icon(provider); u != "" {
+		return u
+	}
+	if b, ok := brands[provider]; ok && b.mark != "" {
+		if data, ok := Tile(tileRefPrefix + provider); ok {
+			return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+		}
+	}
+	return ""
+}
 
 // Picture is an avatar's candidates as Avatar found them, best first: the own picture (an https URL, or a data URL a
 // roster gave), the product's icon (https), the tile's ref and the letters (always set). A consumer takes the first it

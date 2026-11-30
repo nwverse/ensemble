@@ -14,8 +14,8 @@ import (
 )
 
 // The tiles in tiles/ are the brands table's: tiles.json is TileSpecs (UPDATE_TILES=1 writes it), every spec has its
-// PNG and no PNG is left over, each a 128 px square of its color whose middle has white letters. The colors differ
-// from each other and carry white letters in both themes.
+// PNG and no PNG is left over, each a 128 px square of its color whose middle has white foreground (letters, or the
+// bundled official mark for Grok Bot). The colors differ from each other and carry white foregrounds in both themes.
 func TestTilesFollowTheTable(t *testing.T) {
 	specs := TileSpecs()
 	want, _ := json.MarshalIndent(specs, "", "  ")
@@ -49,7 +49,10 @@ func TestTilesFollowTheTable(t *testing.T) {
 			t.Errorf("%s: corner %v, the table's %s", s.File, c, s.Color)
 		}
 		if !hasWhite(img) {
-			t.Errorf("%s: no white letters", s.File)
+			t.Errorf("%s: no white foreground", s.File)
+		}
+		if s.Mark == "grokbot" {
+			checkGrokBotMark(t, img, hexColor(s.Color))
 		}
 	}
 	entries, _ := fs.ReadDir(tileFiles, "tiles")
@@ -114,6 +117,32 @@ func TestTileRefs(t *testing.T) {
 func rgb(img image.Image, x, y int) [3]uint8 {
 	r, g, b, _ := img.At(x, y).RGBA()
 	return [3]uint8{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)}
+}
+
+// checkGrokBotMark verifies tiles/grok_bot.png carries the centered circular grokbot.svg mark (from lobehub/lobe-icons)
+// with a uniform dark margin on all four sides (unclipped in circular and rounded-square avatars), a solid white body,
+// and both slanted eye cutouts in the upper-right quadrant.
+func checkGrokBotMark(t *testing.T, img image.Image, bg [3]uint8) {
+	t.Helper()
+	white := [3]uint8{255, 255, 255}
+	// Outer margin on all four corners and cardinal edges (circle radius is ~55.1 px around 64,64, leaving ~8.9 px margin).
+	for _, pt := range [][2]int{{2, 2}, {125, 2}, {2, 125}, {125, 125}, {64, 4}, {64, 123}, {4, 64}, {123, 64}} {
+		if got := rgb(img, pt[0], pt[1]); got != bg {
+			t.Errorf("grok_bot margin (%d,%d) = %v, want %v", pt[0], pt[1], got, bg)
+		}
+	}
+	// Solid white body inside the circular silhouette (away from the two eye cutouts).
+	for _, pt := range [][2]int{{64, 64}, {44, 80}, {64, 100}, {30, 64}, {98, 76}} {
+		if got := rgb(img, pt[0], pt[1]); got != white {
+			t.Errorf("grok_bot body (%d,%d) = %v, want %v", pt[0], pt[1], got, white)
+		}
+	}
+	// Both slanted oval eye cutouts in the upper-right quadrant (centers ~69.5,46.1 and ~94.9,34.2 in 128x128).
+	for _, pt := range [][2]int{{70, 46}, {95, 34}} {
+		if got := rgb(img, pt[0], pt[1]); got != bg {
+			t.Errorf("grok_bot eye cutout (%d,%d) = %v, want %v", pt[0], pt[1], got, bg)
+		}
+	}
 }
 
 func hasWhite(img image.Image) bool {

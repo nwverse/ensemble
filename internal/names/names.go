@@ -44,8 +44,9 @@ type brand struct {
 	// letters are the service's letter avatar (Letters), at most 2 characters and different for every service: what a
 	// user guesses from the label next to it, no digits. lettersZh replaces them on Chinese pages for a label that is
 	// translated. color is the avatar's tile (Tile), "#rrggbb", different for every service and dark enough for white
-	// letters in light and dark themes alike.
-	letters, lettersZh, color string
+	// foregrounds in light and dark themes alike. mark names an optional bundled icon mark rendered in white on color
+	// in place of letters (e.g. "grokbot" from lobehub/lobe-icons, MIT).
+	letters, lettersZh, color, mark string
 }
 
 // brands are the providers' labels, the one table every page and host-facing name uses. Trademarks stay as they are
@@ -53,7 +54,7 @@ type brand struct {
 // translated. A label carries no brackets: "Muse（网页版） · Ada" leaves a wider gap before the dot than any other
 // title, so the bracketed labels 0.6.1 and 0.6.2 showed are legacy spellings, read back as club's and shown anew.
 var brands = map[string]brand{
-	"grok_bot":     {zh: "Grok Bot", en: "Grok Bot", letters: "GB", color: "#52525B"},
+	"grok_bot":     {zh: "Grok Bot", en: "Grok Bot", letters: "GB", color: "#191919", mark: "grokbot"},
 	"muse":         {zh: "Muse 网页版", en: "Muse (web)", legacy: []string{"Muse", "Muse（网页版）"}, site: []string{"Muse", "Chat", "聊天"}, letters: "Mu", color: "#7C3AED"},
 	"claude_duet":  {zh: "Claude Duet", en: "Claude Duet", site: []string{"Claude", "Duet", "Claude.ai", "Anthropic"}, letters: "Cl", color: "#C2410C"},
 	"gemini_tasks": {zh: "Gemini", en: "Gemini", legacy: []string{"Gemini Tasks", "Gemini 任务"}, site: []string{"Gemini", "Google", "Google Gemini", "Tasks", "任务"}, letters: "Ge", color: "#1D4ED8"},
