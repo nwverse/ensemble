@@ -425,13 +425,19 @@ func DiscoverGeminiAccounts(ctx context.Context, drv Driver, machineID, backend 
 			timeout = max(rem, time.Second)
 		}
 	}
-	res, err := drv.Run(ctx, RunRequest{
-		MachineID: machineID,
-		Backend:   backend,
-		Slot:      geminiProbeSlot,
-		Script:    geminiDiscoverScript(),
-		TimeoutMS: int(timeout / time.Millisecond),
-	})
+	runProbe := func(slot string) (RunResult, error) {
+		return drv.Run(ctx, RunRequest{
+			MachineID: machineID,
+			Backend:   backend,
+			Slot:      slot,
+			Script:    geminiDiscoverScript(),
+			TimeoutMS: int(timeout / time.Millisecond),
+		})
+	}
+	res, err := runProbe(geminiProbeSlot)
+	if err != nil && isBrowserNoResultError(err.Error()) && ctx.Err() == nil {
+		res, err = runProbe(slotWithGen(geminiProbeSlot, 1))
+	}
 	if err != nil {
 		return nil, classifyDriverError(ctx, err)
 	}

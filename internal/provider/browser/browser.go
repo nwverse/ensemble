@@ -214,12 +214,17 @@ type Adapter struct {
 	// drift discovered once does not need probing again on the next call.
 	authUserMu sync.Mutex
 	authUsers  map[string]int
+	// slotGenMu guards slotGens: per-(machine, backend, baseSlot) recovery generation counter. When ego-browser exits
+	// without producing a result on a wedged/stale persisted task space ("ego-browser 没有给出结果"), rotating to
+	// "<baseSlot>-r<gen>" abandons the broken task space while keeping origin-wide localStorage and profile cookies.
+	slotGenMu sync.Mutex
+	slotGens  map[string]int
 }
 
 // New creates a browser-backed provider.Adapter for site using driver.
 func New(site Site, driver Driver) *Adapter {
 	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(DefaultTabRecycle),
-		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}}
+		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slotGens: map[string]int{}}
 }
 
 // slotFor is the ego-lite task space slot for cred. Legacy single-account credentials stay on a.site.Slot; a
@@ -341,7 +346,8 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	if err != nil {
 		return err
 	}
-	slot, leaseKey := a.slotLeaseKey(cred)
+	baseSlot, leaseKey := a.slotLeaseKey(cred)
+	slot := a.activeSlot(cred, baseSlot)
 	lease, err := a.tabs.begin(ctx, leaseKey, read)
 	if err != nil {
 		return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
@@ -362,13 +368,25 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	if !read && a.site.SendTimeout > timeout {
 		timeout = a.site.SendTimeout
 	}
-	res, err := a.driver.Run(ctx, RunRequest{
-		MachineID: cred.MachineID,
-		Backend:   cred.Backend,
-		Slot:      slot,
-		Script:    script,
-		TimeoutMS: int(timeout / time.Millisecond),
-	})
+	runWithSlot := func(s string) (RunResult, error) {
+		return a.driver.Run(ctx, RunRequest{
+			MachineID: cred.MachineID,
+			Backend:   cred.Backend,
+			Slot:      s,
+			Script:    script,
+			TimeoutMS: int(timeout / time.Millisecond),
+		})
+	}
+	res, err := runWithSlot(slot)
+	if err != nil && isBrowserNoResultError(err.Error()) {
+		nextSlot := a.rotateSlot(cred, baseSlot, slot)
+		// For read operations, immediately retry once on the fresh task space so a wedged ego-browser space
+		// self-heals transparently without losing cookies or origin-wide localStorage. For sends/writes we rotate
+		// the slot for subsequent calls without risking an automatic double-send.
+		if read && ctx.Err() == nil && nextSlot != slot {
+			res, err = runWithSlot(nextSlot)
+		}
+	}
 	if err != nil {
 		return classifyDriverError(ctx, err)
 	}
@@ -648,6 +666,39 @@ func (a *Adapter) slotLeaseKey(cred Credential) (slot, leaseKey string) {
 	return slot, leaseKey
 }
 
+func slotWithGen(baseSlot string, gen int) string {
+	if gen <= 0 {
+		return baseSlot
+	}
+	return fmt.Sprintf("%s-r%d", baseSlot, gen)
+}
+
+func (a *Adapter) activeSlot(cred Credential, baseSlot string) string {
+	key := cred.MachineID + "\x00" + cred.Backend + "\x00" + baseSlot
+	a.slotGenMu.Lock()
+	gen := a.slotGens[key]
+	a.slotGenMu.Unlock()
+	return slotWithGen(baseSlot, gen)
+}
+
+// rotateSlot advances the recovery generation for (cred, baseSlot) if failedSlot is still the current active slot,
+// returning the new clean slot name (capped to -r1..-r99 so length stays well within Persona's 32-char slot limit).
+func (a *Adapter) rotateSlot(cred Credential, baseSlot, failedSlot string) string {
+	key := cred.MachineID + "\x00" + cred.Backend + "\x00" + baseSlot
+	a.slotGenMu.Lock()
+	defer a.slotGenMu.Unlock()
+	if a.slotGens == nil {
+		a.slotGens = map[string]int{}
+	}
+	cur := a.slotGens[key]
+	if slotWithGen(baseSlot, cur) != failedSlot {
+		return slotWithGen(baseSlot, cur)
+	}
+	next := (cur % 99) + 1
+	a.slotGens[key] = next
+	return slotWithGen(baseSlot, next)
+}
+
 // ReadQuota reads real usage/quota readings from the signed-in web app when the site exposes one (Claude Duet,
 // ChatGPT Dots, Muse, Gemini); returns nil without error when unavailable.
 func (a *Adapter) ReadQuota(ctx context.Context, credential string) ([]provider.QuotaReading, error) {
@@ -678,7 +729,8 @@ func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
 	if err != nil {
 		return err
 	}
-	slot, leaseKey := a.slotLeaseKey(cred)
+	baseSlot, leaseKey := a.slotLeaseKey(cred)
+	slot := a.activeSlot(cred, baseSlot)
 	lease, err := a.tabs.begin(ctx, leaseKey, false)
 	if err != nil {
 		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
@@ -701,13 +753,22 @@ if (typeof page.bringToFront === "function") {
 }
 return { opened: true };
 `, uJSON)
-	res, err := a.driver.Run(ctx, RunRequest{
-		MachineID: cred.MachineID,
-		Backend:   cred.Backend,
-		Slot:      slot,
-		Script:    script,
-		TimeoutMS: int((15 * time.Second) / time.Millisecond),
-	})
+	runOpen := func(s string) (RunResult, error) {
+		return a.driver.Run(ctx, RunRequest{
+			MachineID: cred.MachineID,
+			Backend:   cred.Backend,
+			Slot:      s,
+			Script:    script,
+			TimeoutMS: int((15 * time.Second) / time.Millisecond),
+		})
+	}
+	res, err := runOpen(slot)
+	if err != nil && isBrowserNoResultError(err.Error()) {
+		nextSlot := a.rotateSlot(cred, baseSlot, slot)
+		if ctx.Err() == nil && nextSlot != slot {
+			res, err = runOpen(nextSlot)
+		}
+	}
 	if err != nil {
 		return classifyDriverError(ctx, err)
 	}
@@ -721,8 +782,9 @@ return { opened: true };
 	return nil
 }
 
-// classifyDriverError separates browser script/channel timeouts and busy errors (CodeBrowserBusy) from unreachable or
-// offline computer failures (CodeNetworkError) so the UI does not falsely report an online computer as disconnected.
+// classifyDriverError separates browser script/channel timeouts and busy waits (CodeBrowserBusy) and ego-browser
+// script/task-space runtime failures on a reachable computer (CodeUpstreamError) from unreachable or offline computer
+// transport failures (CodeNetworkError) so the UI does not falsely report an online computer as disconnected.
 func classifyDriverError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -733,28 +795,76 @@ func classifyDriverError(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
 	}
-	if isBrowserTimeoutOrBusy(err.Error()) {
+	msg := err.Error()
+	if isBrowserOfflineOrNetworkError(msg) {
+		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+	}
+	if isBrowserTimeoutOrBusy(msg) {
 		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+	}
+	if isBrowserExecError(msg) {
+		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
 }
 
-func isBrowserTimeoutOrBusy(msg string) bool {
+func isBrowserOfflineOrNetworkError(msg string) bool {
 	s := strings.ToLower(strings.TrimSpace(msg))
 	if s == "" {
 		return false
 	}
 	for _, off := range []string{
 		"offline", "not connected", "disconnected", "no such machine", "machine not found",
-		"connection refused", "dial tcp", "i/o timeout", "no route to host", "host is down",
-		"unreachable", "connection reset", "broken pipe",
+		"browser_unavailable", "connection refused", "dial tcp", "i/o timeout",
+		"no route to host", "host is down", "unreachable", "connection reset", "broken pipe",
 	} {
 		if strings.Contains(s, off) {
-			return false
+			return true
 		}
 	}
-	for _, busy := range []string{"deadline exceeded", "timed out", "timeout", "browser is busy", "tab is busy", "channel busy", "slot busy", "too many"} {
+	return false
+}
+
+func isBrowserTimeoutOrBusy(msg string) bool {
+	s := strings.ToLower(strings.TrimSpace(msg))
+	if s == "" || isBrowserOfflineOrNetworkError(s) {
+		return false
+	}
+	for _, busy := range []string{"deadline exceeded", "timed out", "timeout", "超时", "browser is busy", "tab is busy", "channel busy", "slot busy", "too many"} {
 		if strings.Contains(s, busy) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBrowserNoResultError reports errors where ego-browser exited on a reachable computer without executing our script
+// to its result marker (e.g. a wedged, closed, or stale persisted taskSpace), which can be recovered by rotating to a
+// fresh slot.
+func isBrowserNoResultError(msg string) bool {
+	s := strings.ToLower(strings.TrimSpace(msg))
+	if s == "" || isBrowserOfflineOrNetworkError(s) {
+		return false
+	}
+	for _, m := range []string{"没有给出结果", "gave no result", "no result", "taskspace", "task space", "space not found", "taken over"} {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBrowserExecError reports browser-runner/script errors returned by a reachable node (never a disconnected machine).
+func isBrowserExecError(msg string) bool {
+	s := strings.ToLower(strings.TrimSpace(msg))
+	if s == "" || isBrowserOfflineOrNetworkError(s) {
+		return false
+	}
+	if isBrowserNoResultError(s) {
+		return true
+	}
+	for _, m := range []string{"ego-browser", "browser_failed", "browser_site_", "playwright", "syntaxerror", "referenceerror", "typeerror"} {
+		if strings.Contains(s, m) {
 			return true
 		}
 	}

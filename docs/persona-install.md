@@ -58,10 +58,15 @@ codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on 
   now**, **Refresh models**, sending messages, starting tasks, opening verification pages) preempt queued background
   syncs without waiting on background stagger, avoid redundant double-syncs on idle accounts, and enforce a 15-second
   UI budget so taps always return an explicit View and Toast.
-- **Accurate browser busy/timeout vs. computer-offline reporting (`BROWSER_BUSY`).** Browser script timeouts and busy
-  tab/channel waits now classify as `BROWSER_BUSY` instead of `NETWORK_ERROR`, and when `browser.machines` confirms the
-  bound computer is online, the UI explains that the computer is online while its browser was busy or timed out rather
-  than falsely reporting that the computer is unreachable.
+- **Accurate browser error classification & self-healing task-space recovery (`BROWSER_BUSY` / slot rotation).**
+  Browser script timeouts and busy tab/channel waits now classify as `BROWSER_BUSY`, while `ego-browser` execution
+  failures on a reachable computer (such as `"ego-browser 没有给出结果"`) classify as `UPSTREAM_ERROR` rather than
+  `NETWORK_ERROR`, and when `browser.machines` confirms the bound computer is online the UI never falsely reports that
+  the computer is unreachable. When a persisted `ego-browser` task space becomes wedged or orphaned and returns no
+  result, Ensemble automatically rotates the slot (`<slot>-r<n>`, within Persona's 32-character slot rule) and retries
+  safe read/open operations once on the fresh task space while preserving cookies and origin-wide `localStorage` (and
+  rotates without auto-retrying on writes to preserve no-double-send safety). All generated browser scripts are
+  syntax-checked against Persona's strict `AsyncFunction` wrapper via `node` in unit tests.
 - **Unified clean account list titles with full emails in subtitles.** Gemini accounts now display concise titles
   (`Gemini · <Name>`, numbered `(1)` / `(2)` when names collide, without appending `(<email>)` into the title) and show
   the full Google email cleanly in list subtitles and the detail page's **Email** row—including existing accounts

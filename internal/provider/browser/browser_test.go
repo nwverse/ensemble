@@ -419,9 +419,14 @@ func TestDriverErrorClassificationAndCleanGeminiAlias(t *testing.T) {
 	}{
 		{"deadline exceeded", context.DeadlineExceeded, "", provider.CodeBrowserBusy},
 		{"rpc timed out", errors.New("rpc call timed out after 15s"), "", provider.CodeBrowserBusy},
+		{"zh node timeout", errors.New("超时（45s）"), "", provider.CodeBrowserBusy},
 		{"browser busy", errors.New("browser is busy"), "", provider.CodeBrowserBusy},
 		{"script timeout in res.Error", nil, "page.goto: Timeout 15000ms exceeded", provider.CodeBrowserBusy},
+		{"ego-browser no result", errors.New("ego-browser 没有给出结果"), "", provider.CodeUpstreamError},
+		{"ego-browser runtime error", errors.New("ego-browser：TypeError: boom"), "", provider.CodeUpstreamError},
+		{"browser_failed rpc", errors.New("browser_failed: script crashed"), "", provider.CodeUpstreamError},
 		{"machine offline", errors.New("machine is offline"), "", provider.CodeNetworkError},
+		{"browser_unavailable offline", errors.New("browser_unavailable: machine is offline"), "", provider.CodeNetworkError},
 		{"connection refused", errors.New("dial tcp 127.0.0.1:1: connection refused"), "", provider.CodeNetworkError},
 		{"dial tcp io timeout", errors.New("dial tcp 10.0.0.2:443: i/o timeout"), "", provider.CodeNetworkError},
 		{"network unreachable", errors.New("network is unreachable (timed out)"), "", provider.CodeNetworkError},
@@ -475,5 +480,83 @@ func TestDriverErrorClassificationAndCleanGeminiAlias(t *testing.T) {
 		if got := geminiAccountAlias(tc.name, tc.email); got != tc.want {
 			t.Errorf("geminiAccountAlias(%q, %q) = %q, want %q", tc.name, tc.email, got, tc.want)
 		}
+	}
+}
+
+func TestSlotAutoRotatesOnWedgedEgoBrowserNoResult(t *testing.T) {
+	ctx := context.Background()
+	auth1 := 1
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "rowan@example.com", AuthUser: &auth1})
+
+	// 1. Read (Verify) hitting "ego-browser 没有给出结果" on base slot rotates to -r1 and recovers in the same call.
+	var seenSlots []string
+	a := New(SiteGeminiTasks, &fakeDriver{name: "persona-hub", answer: func(req RunRequest) (RunResult, error) {
+		seenSlots = append(seenSlots, req.Slot)
+		if !strings.HasSuffix(req.Slot, "-r1") {
+			return RunResult{}, errors.New("ego-browser 没有给出结果")
+		}
+		return hubOutput(t, map[string]any{"email": "rowan@example.com", "name": "Rowan", "tasks": 0, "authUser": 1}), nil
+	}})
+	acct, err := a.Verify(ctx, cred)
+	if err != nil || acct.ExternalAccountID != "gemini:rowan@example.com" || acct.Alias != "Rowan" {
+		t.Fatalf("Verify after slot rotation = %+v, %v (slots=%v)", acct, err, seenSlots)
+	}
+	if len(seenSlots) != 2 || !strings.HasSuffix(seenSlots[1], "-r1") || seenSlots[0]+"-r1" != seenSlots[1] {
+		t.Fatalf("expected base -> -r1 slot rotation, got %v", seenSlots)
+	}
+	// Subsequent calls stay on the recovered -r1 slot directly without hitting the wedged base slot again.
+	if _, err := a.Verify(ctx, cred); err != nil {
+		t.Fatalf("second Verify on recovered slot: %v", err)
+	}
+	if len(seenSlots) != 3 || seenSlots[2] != seenSlots[1] {
+		t.Fatalf("expected third call to reuse %q, got %v", seenSlots[1], seenSlots)
+	}
+
+	// 2. Write (Send) hitting "ego-browser 没有给出结果" does NOT auto-retry (never double-sends), classifies as
+	// CodeUpstreamError (never falsely CodeNetworkError), and rotates the slot so the next call lands on a clean slot.
+	var sendSlots []string
+	aSend := New(SiteMuse, &fakeDriver{name: "persona-hub", answer: func(req RunRequest) (RunResult, error) {
+		sendSlots = append(sendSlots, req.Slot)
+		if req.Slot == "pac-muse" {
+			return RunResult{}, errors.New("ego-browser 没有给出结果")
+		}
+		return hubOutput(t, map[string]any{"opened": true}), nil
+	}})
+	museCred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	res, err := aSend.Send(ctx, museCred, provider.SessionRef{ExternalID: "main"}, provider.Outgoing{Text: "hi"}, provider.SendContext{})
+	gotCode := provider.CodeOf(err)
+	if err == nil && res.Status == provider.Unconfirmed {
+		gotCode = res.Error
+	}
+	if gotCode != provider.CodeUpstreamError {
+		t.Fatalf("Send no-result error code = %q, want %q (res=%+v, err=%v)", gotCode, provider.CodeUpstreamError, res, err)
+	}
+	if len(sendSlots) != 1 || sendSlots[0] != "pac-muse" {
+		t.Fatalf("Send must not auto-retry on write, got slots=%v", sendSlots)
+	}
+	// Next call (OpenForUser) lands directly on rotated pac-muse-r1 and succeeds.
+	if err := aSend.OpenForUser(ctx, museCred); err != nil {
+		t.Fatalf("OpenForUser after Send slot rotation: %v", err)
+	}
+	if len(sendSlots) != 2 || sendSlots[1] != "pac-muse-r1" {
+		t.Fatalf("expected OpenForUser on pac-muse-r1, got %v", sendSlots)
+	}
+
+	// 3. DiscoverGeminiAccounts recovers if pac-gemini-probe returns "ego-browser 没有给出结果".
+	var probeSlots []string
+	found, err := DiscoverGeminiAccounts(ctx, &fakeDriver{name: "persona-hub", answer: func(req RunRequest) (RunResult, error) {
+		probeSlots = append(probeSlots, req.Slot)
+		if req.Slot == geminiProbeSlot {
+			return RunResult{}, errors.New("ego-browser 没有给出结果")
+		}
+		return hubOutput(t, map[string]any{"accounts": []map[string]any{
+			{"email": "rowan@example.com", "name": "Rowan", "auth_user": 0},
+		}}), nil
+	}}, "mac-1", "ego")
+	if err != nil || len(found) != 1 || found[0].Email != "rowan@example.com" {
+		t.Fatalf("DiscoverGeminiAccounts rotation = %+v, %v (slots=%v)", found, err, probeSlots)
+	}
+	if len(probeSlots) != 2 || probeSlots[0] != geminiProbeSlot || probeSlots[1] != geminiProbeSlot+"-r1" {
+		t.Fatalf("expected probe rotation, got %v", probeSlots)
 	}
 }
