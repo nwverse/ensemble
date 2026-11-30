@@ -511,6 +511,12 @@ func callWithRefresh[T any](ctx context.Context, s *Space, accountID string, ada
 	return res, err
 }
 
+// CanStart reports whether accounts of providerName can open a new session with its first message (club.sessions.start).
+func (s *Space) CanStart(providerName string) bool {
+	adapter, err := s.adapter(providerName)
+	return err == nil && provider.CanStart(adapter)
+}
+
 // StartSession opens a new session with its first message on a provider implementing provider.SessionCreator.
 func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams) (protocol.Session, error) {
 	text := strings.TrimSpace(p.Text)
@@ -538,7 +544,7 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		return protocol.Session{}, err
 	}
 	sc, ok := adapter.(provider.SessionCreator)
-	if !ok {
+	if !ok || !provider.CanStart(adapter) {
 		return protocol.Session{}, protocol.Unsupported("club.sessions.start: provider does not support starting sessions").
 			Because(protocol.ReasonProviderUnavailable)
 	}

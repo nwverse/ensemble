@@ -297,9 +297,15 @@ func TestAssistantTools(t *testing.T) {
 	if out, err := callTool(toolRead, map[string]any{"session_key": main}); err != nil || !strings.Contains(out, "echo: hello") {
 		t.Fatalf("read after send: %q %v", out, err)
 	}
-	// start and interrupt: not in this core yet
-	if _, err := describe(toolStart, map[string]any{"account_id": id, "text": "x"}); err == nil || !strings.Contains(err.Error(), "还不能") {
-		t.Fatalf("start: %v", err)
+	// start: the demo agent opens sessions (club.sessions.start), and says so in the list; interrupt: not in this core yet
+	if out, err := callTool(toolList, map[string]any{}); err != nil || !strings.Contains(out, `"can_start":true`) {
+		t.Fatalf("list at confirm: %q %v", out, err)
+	}
+	if d, err := describe(toolStart, map[string]any{"account_id": id, "text": "x"}); err != nil || !strings.Contains(d.Action.Name, "新开会话") || d.Summary != "x" {
+		t.Fatalf("start: %+v %v", d, err)
+	}
+	if out, err := do(toolStart, map[string]any{"account_id": id, "text": "new task", "title": "派活"}); err != nil || !strings.Contains(out, "已新开会话") || !strings.Contains(out, `"title":"派活"`) {
+		t.Fatalf("start done: %q %v", out, err)
 	}
 	if _, err := describe(toolInterrupt, map[string]any{"session_key": main}); err == nil || !strings.Contains(err.Error(), "不能打断") {
 		t.Fatalf("interrupt: %v", err)

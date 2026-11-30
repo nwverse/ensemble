@@ -1,0 +1,351 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/provider"
+)
+
+// Starting a Gemini task (club.sessions.start, club_agent_start): a new conversation in the composer's 任务 / Tasks
+// mode (data-value="40"), the mode that runs on Gemini's remote computer (Debian 12, 2 vCPU, 8 GB, with a terminal),
+// with the first message sent in it. The task is then a session of its own (kind task) that later sends continue
+// and reads read, as the account's other tasks.
+//
+// A start never touches the main chat (geminiMainKey) or the remote-computer WebShell's conversation
+// (geminiComputerKey). When the page does not switch to 任务 mode (no switch, or the switch not taking), the start is
+// refused before anything is typed: it never falls back to a plain chat, where Gemini answers it has no terminal.
+//
+// The tasks Ensemble started are kept in the page's localStorage (geminiStartedKey, newest first) so a sync names
+// them tasks even while Gemini's sidebar still lists one as a plain chat, or does not list it yet.
+
+const (
+	// geminiStartedKey is where the page keeps the tasks Ensemble started: [{id, at, title}], newest first.
+	geminiStartedKey = "ensemble.gemini.tasks"
+	// geminiStartedMax is how many started tasks the page keeps.
+	geminiStartedMax = 30
+	// geminiStartedGrace is how long a started task the sidebar does not list yet is still listed as a task.
+	geminiStartedGrace = 30 * time.Minute
+	// geminiTaskTitle is an untitled task's title.
+	geminiTaskTitle = "Gemini 任务"
+	// geminiTitleRunes is the most runes of the first message a started task is titled with before Gemini names it.
+	geminiTitleRunes = 40
+)
+
+// geminiStarted is one task Ensemble started, as the page keeps it.
+type geminiStarted struct {
+	ID    string `json:"id"`
+	At    int64  `json:"at"`
+	Title string `json:"title"`
+}
+
+// geminiStartTitle is a started task's title before Gemini names it: the one asked for, or the first message's first
+// line, cut short.
+func geminiStartTitle(title, text string) string {
+	if t := strings.TrimSpace(title); t != "" {
+		return t
+	}
+	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0])
+	if utf8.RuneCountInString(line) > geminiTitleRunes {
+		line = string([]rune(line)[:geminiTitleRunes]) + "…"
+	}
+	if line == "" {
+		return geminiTaskTitle
+	}
+	return line
+}
+
+// createSession opens a new Gemini task with text as its first message.
+func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, title, text string) (provider.RemoteSession, provider.SendResult, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return provider.RemoteSession{}, provider.SendResult{}, errors.New("empty message")
+	}
+	title = geminiStartTitle(title, text)
+	var r struct {
+		Error        string `json:"error"`
+		Sent         bool   `json:"sent"`
+		Clicked      bool   `json:"clicked"`
+		Answered     bool   `json:"answered"`
+		ID           string `json:"id"`
+		Conversation string `json:"conversation"`
+	}
+	started := time.Now().UnixMilli()
+	if err := a.runSend(ctx, credential, geminiStartTaskScript(title, text, started), &r); err != nil {
+		var pe *provider.Error
+		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed || didNotRun(err) {
+			// Signed out, or the script never reached the browser (no driver, the tab never free): nothing went.
+			return provider.RemoteSession{}, provider.SendResult{}, err
+		}
+		// The run ended without its answer: the message may have gone.
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
+	}
+	switch r.Error {
+	case "":
+	case "auth", "human check", "http 429":
+		return provider.RemoteSession{}, provider.SendResult{}, geminiError(r.Error)
+	case "task mode":
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeTaskMode}
+	case "busy", "not sent":
+		// Nothing went out: it can be started again.
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
+	default:
+		if !r.Sent {
+			return provider.RemoteSession{}, provider.SendResult{}, geminiError(r.Error)
+		}
+	}
+	conv := strings.TrimPrefix(strings.TrimSpace(r.Conversation), "c_")
+	if !r.Sent || conv == "" {
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
+	}
+	sess := provider.RemoteSession{
+		ExternalID: conv,
+		Title:      title,
+		Kind:       protocol.KindTask,
+		// The time of the owner's first message, the task's own first activity.
+		LastActivityMs: started,
+		CanSend:        true,
+		Ref:            map[string]string{"url": geminiOrigin + "/app/" + conv, "status": geminiRunning},
+	}
+	res := provider.SendResult{Status: provider.Sent}
+	if turn := strings.TrimSpace(r.ID); turn != "" {
+		res.ExternalID = turn + ":u" // as listMessages names the user's turn
+		res.Messages = []provider.RemoteMessage{{
+			ExternalID:   res.ExternalID,
+			Role:         protocol.RoleUser,
+			Blocks:       []protocol.Block{{Type: "text", Text: text}},
+			CreateTimeMs: started,
+			Position:     started,
+		}}
+	}
+	return sess, res, nil
+}
+
+// geminiTaskModeJS defines taskMode(): whether the composer's 任务 switch (TASK_MODE) is the selected one ("on"),
+// shown but not selected ("off") or not on the page ("missing"). Selected is its button pressed, or its segment
+// marked selected (testdata/gemini/new-chat.html).
+const geminiTaskModeJS = `
+const taskMode = () => page.evaluate((sel) => {
+  const b = document.querySelector(sel);
+  if (!b) return "missing";
+  if (typeof b.getAttribute === "function" && b.getAttribute("aria-pressed") === "true") return "on";
+  const seg = typeof b.closest === "function" ? b.closest("gem-segmented-button") : null;
+  if (seg && seg.classList && seg.classList.contains("gem-segmented-button-selected")) return "on";
+  return "off";
+}, TASK_MODE).catch(() => "missing");
+`
+
+// geminiStartTaskScript opens a new conversation, switches it to 任务 mode and sends text as its first message.
+//
+//  1. A Gemini page in the tab still writing an answer is left only once it is written (or the start is refused):
+//     the page leaving would lose that turn.
+//  2. A new conversation (/app), signed in.
+//  3. 任务 mode: the switch selected, clicked if it is not, and checked to have taken. Missing or not taking, the
+//     start is refused ("task mode") before anything is typed.
+//  4. The text typed into a cleared composer and sent (Enter when the click is not taken), as geminiSendScript does;
+//     任务 mode checked again just before.
+//  5. The new conversation's id, from the address (or Gemini's record of the newest tasks), kept among the started
+//     tasks before the answer is waited for; then the turn named from Gemini's record.
+func geminiStartTaskScript(title, text string, at int64) string {
+	args, _ := json.Marshal(map[string]any{"text": text, "title": title, "at": at, "max": geminiStartedMax,
+		"answerWaitMs": geminiAnswerWaitMs, "budgetMs": int((geminiSendTimeout - 10*time.Second) / time.Millisecond)})
+	return fmt.Sprintf(`
+const ARGS0 = %s;
+const STARTED_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, TASK_MODE = %q;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const T0 = Date.now();
+const left = () => Math.max(0, ARGS0.budgetMs - (Date.now() - T0));
+const norm = t => String(t || "").replace(/\s+/g, " ").trim();
+const onGemini = async () => /^https:\/\/gemini\.google\.com\//.test(String(await Promise.resolve().then(() => page.url()).catch(() => "")));
+const busy = () => page.evaluate((stop) => !!document.querySelector(stop), STOP).catch(() => false);
+const waitIdle = async (ms) => {
+  const end = Date.now() + Math.min(ms, left());
+  while (await busy()) {
+    if (Date.now() >= end) return false;
+    await sleep(1000);
+  }
+  return true;
+};
+%s
+// Steps 1 to 3 type nothing: whatever fails there (a page that does not load, no composer) did not send.
+const prep = await (async () => {
+try {
+// 1. Not under an answer being written in this tab.
+if ((await onGemini()) && !(await waitIdle(30000))) return { error: "busy" };
+// 2. A new conversation.
+await page.goto("https://gemini.google.com/app");
+await page.waitForLoadState("domcontentloaded").catch(() => {});
+const signedIn = await page.evaluate(() => {
+%s
+  return __humanCheck() ? "human check" :
+    location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
+});
+if (signedIn === "human check") return { error: "human check" };
+if (!signedIn) return { error: "auth" };
+const look = () => page.evaluate(([sel, query, queryText]) => {
+  const qs = [...document.querySelectorAll(query)];
+  const lastQ = qs[qs.length - 1];
+  const lines = lastQ ? [...lastQ.querySelectorAll(queryText)] : [];
+  return {
+    turns: qs.length,
+    last: lines.length ? lines.map(l => l.innerText).join("\n") : ((lastQ || {}).innerText || ""),
+    draft: ((document.querySelector(sel) || {}).innerText) || "",
+    path: String(location.pathname),
+  };
+}, [SEL, QUERY, QUERY_TEXT]);
+await page.waitForSelector("loc=css:" + SEL, { state: "visible", timeout: 15000 });
+// 3. 任务 mode, or nothing.
+let mode = await taskMode();
+for (let i = 0; i < 10 && mode === "missing" && left() > 0; i++) {
+  await sleep(500);
+  mode = await taskMode();
+}
+if (mode === "missing") return { error: "task mode", mode };
+if (mode !== "on") {
+  const switched = await page.click("loc=css:" + TASK_MODE, { timeout: 3000 }).then(() => true).catch(() => false);
+  if (!switched) return { error: "task mode", mode };
+  for (let i = 0; i < 10 && left() > 0; i++) {
+    mode = await taskMode();
+    if (mode === "on") break;
+    await sleep(500);
+  }
+  if (mode !== "on") return { error: "task mode", mode };
+}
+return { look };
+} catch (e) {
+  return { error: "not sent", cause: String((e && e.message) || e) };
+}
+})();
+if (prep.error) return prep;
+const look = prep.look;
+// 4. Type and send.
+const settle = async () => {
+  let prev = null;
+  for (let i = 0, same = 0; i < 12 && same < 2 && left() > 0; i++) {
+    const d = (await look()).draft;
+    same = d === prev ? same + 1 : 0;
+    prev = d;
+    await sleep(400);
+  }
+};
+const setDraft = async (t) => {
+  await page.click("loc=css:" + SEL).catch(() => {});
+  await page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return;
+    el.focus();
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const s = getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+    document.execCommand("delete");
+  }, SEL);
+  if (t) await page.keyboard.insertText(t);
+  await sleep(400);
+  return norm((await look()).draft) === norm(t);
+};
+await settle();
+let ready = await setDraft(ARGS0.text);
+if (!ready) {
+  await settle();
+  ready = await setDraft(ARGS0.text);
+}
+if (!ready) {
+  await setDraft("");
+  return { error: "not sent" };
+}
+if ((await taskMode()) !== "on") {
+  await setDraft("");
+  return { error: "task mode", mode: "lost" };
+}
+const want = norm(ARGS0.text);
+const went = (now) => now.turns > 0 && norm(now.last) === want;
+const clicked = await page.click("loc=css:" + SEND, { timeout: 3000 }).then(() => true).catch(() => false);
+if (!clicked) await page.press("loc=css:" + SEL, "Enter");
+let now = await look(), pressed = !clicked;
+for (let i = 0; i < 20 && left() > 0 && !went(now); i++) {
+  await sleep(1000);
+  now = await look();
+  if (went(now)) break;
+  if (!pressed && i >= 3 && norm(now.draft).includes(want) && !(await busy())) {
+    pressed = true;
+    await page.press("loc=css:" + SEL, "Enter").catch(() => {});
+  }
+}
+if (!went(now)) {
+  if (norm(now.draft).includes(want)) {
+    await setDraft("");
+    return { clicked, error: "not sent" };
+  }
+  return { sent: false, clicked };
+}
+// 5. The new task's id, kept among the started tasks before the answer is waited for.
+const keep = (id) => page.evaluate(([k, e, max]) => {
+  try {
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(k) || "[]"); } catch (x) {}
+    if (!Array.isArray(list)) list = [];
+    list = [e, ...list.filter(t => t && t.id !== e.id)].slice(0, max);
+    localStorage.setItem(k, JSON.stringify(list));
+  } catch (x) {}
+}, [STARTED_KEY, { id, at: ARGS0.at, title: ARGS0.title }, ARGS0.max]).catch(() => {});
+const pathID = async () => ((await look()).path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+let kept = "";
+for (let i = 0; i < 10 && !kept && left() > 0; i++) {
+  kept = await pathID();
+  if (!kept) await sleep(500);
+}
+if (kept) await keep(kept);
+const answered = await waitIdle(Math.min(ARGS0.answerWaitMs, left() - 8000));
+const found = await page.evaluate(async ([want, since]) => {
+%s
+  const n = t => String(t || "").replace(/\s+/g, " ").trim();
+  // The turn with this text, made since the start (since: 0 for any); "" when there is none.
+  const turnOf = async (conv, since) => {
+    const v = await __rpc("hNvQHb", ["c_" + conv, 3, null, 1, [0], [4], null, 1]);
+    const t = ((v && v[0]) || []).find(t => Array.isArray(t) && Array.isArray(t[0]) && n(t[2] && t[2][0] && t[2][0][0]).includes(want) &&
+      (!since || __ms(t[4]) >= since));
+    return t ? String(t[0][1] || "") : "";
+  };
+  try {
+    const conv = (String(location.pathname).match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+    if (conv) return { conv, turn: await turnOf(conv, 0) };
+    // The address does not show the new task yet: the most recent task with this turn made since the start (an
+    // older task with the same text, still running, is not it).
+    const recent = (await __allTasks(5)).sort((a, b) => b.at - a.at);
+    for (const c of recent) {
+      const turn = await turnOf(c.id, since);
+      if (turn) return { conv: c.id, turn };
+    }
+  } catch (e) {}
+  return { conv: "", turn: "" };
+}, [want, ARGS0.at - 120000]).catch(() => ({ conv: "", turn: "" }));
+const conv = found.conv || kept;
+if (conv && conv !== kept) await keep(conv);
+return { sent: true, clicked, answered, id: found.turn || "", conversation: conv };
+`, args, geminiStartedKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiTaskModeSel,
+		geminiTaskModeJS, geminiHumanCheckJS, geminiPrelude)
+}
+
+// geminiStartedTasks is the started tasks the page answered, by id (the first, newest, of an id kept twice).
+func geminiStartedTasks(list []geminiStarted) map[string]geminiStarted {
+	out := make(map[string]geminiStarted, len(list))
+	for _, t := range list {
+		id := strings.TrimPrefix(strings.TrimSpace(t.ID), "c_")
+		if id == "" || id == "main" {
+			continue
+		}
+		if _, ok := out[id]; !ok {
+			t.ID = id
+			out[id] = t
+		}
+	}
+	return out
+}

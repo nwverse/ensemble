@@ -1,10 +1,12 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -225,16 +227,26 @@ type geminiTask struct {
 	Status string `json:"status"`
 }
 
-// listSessions is the main chat, the account's other conversations (side chats of main) and its tasks.
+// listSessions is the main chat, the account's other conversations (side chats of main) and its tasks. The tasks
+// Ensemble started (gemini_task.go) and the remote computer's conversation are tasks even while the sidebar lists
+// one as a plain chat, and a task Ensemble just started that the sidebar does not list yet is still listed.
 func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential string) ([]provider.RemoteSession, error) {
 	var r struct {
-		Error string       `json:"error"`
-		Main  string       `json:"main"`
-		Chats []geminiTask `json:"chats"`
-		Tasks []geminiTask `json:"tasks"`
+		Error    string          `json:"error"`
+		Main     string          `json:"main"`
+		Computer string          `json:"computer"`
+		Started  []geminiStarted `json:"started"`
+		Chats    []geminiTask    `json:"chats"`
+		Tasks    []geminiTask    `json:"tasks"`
 	}
-	script := geminiScript(geminiOrigin+"/app", map[string]any{"chats": geminiMaxChats}, `
-    return { main: __mainID(), chats: await __tasks([1], ARGS.chats), tasks: await __allTasks(30) };
+	script := geminiScript(geminiOrigin+"/app", map[string]any{"chats": geminiMaxChats, "startedKey": geminiStartedKey,
+		"computerKey": geminiComputerKey}, `
+    const kept = k => { try { return String(localStorage.getItem(k) || ""); } catch (e) { return ""; } };
+    let started = [];
+    try { started = JSON.parse(kept(ARGS.startedKey) || "[]"); } catch (e) {}
+    if (!Array.isArray(started)) started = [];
+    started = started.filter(t => t && typeof t.id === "string").map(t => ({ id: t.id, at: Number(t.at) || 0, title: String(t.title || "") }));
+    return { main: __mainID(), computer: kept(ARGS.computerKey), started, chats: await __tasks([1], ARGS.chats), tasks: await __allTasks(30) };
 `)
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return nil, err
@@ -254,10 +266,23 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 		CanSend:    true,
 		Ref:        map[string]string{"url": mainURL},
 	}}
+	started := geminiStartedTasks(r.Started)
+	if id := strings.TrimPrefix(strings.TrimSpace(r.Computer), "c_"); id != "" && id != mainID {
+		if _, ok := started[id]; !ok {
+			started[id] = geminiStarted{ID: id}
+		}
+	}
 	seen := map[string]bool{"main": true}
+	// Plain chats that are tasks Ensemble started: listed with the tasks, after Gemini's own.
+	var asTasks []geminiTask
 	for _, t := range r.Chats {
 		id := strings.TrimSpace(t.ID)
 		if id == "" || seen[id] {
+			continue
+		}
+		if _, ok := started[id]; ok && id != mainID {
+			// Left unseen, so Gemini's own listing of it as a task comes first.
+			asTasks = append(asTasks, t)
 			continue
 		}
 		seen[id] = true
@@ -280,26 +305,47 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 			Ref:              map[string]string{"url": geminiOrigin + "/app/" + id},
 		})
 	}
-	for _, t := range r.Tasks {
+	// Gemini's own tasks (an id the sidebar listed as a plain chat stays the side chat it was listed as, unless
+	// Ensemble started it), then the started tasks it listed as plain chats.
+	for _, t := range append(slices.Clone(r.Tasks), asTasks...) {
 		id := strings.TrimSpace(t.ID)
-		if id == "" || seen[id] {
+		if id == "" || id == mainID || seen[id] {
 			continue
 		}
 		seen[id] = true
 		title := strings.TrimSpace(t.Title)
 		if title == "" {
-			title = "Gemini 任务"
+			title = cmp.Or(strings.TrimSpace(started[id].Title), geminiTaskTitle)
 		}
-		out = append(out, provider.RemoteSession{
-			ExternalID:     id,
-			Title:          title,
-			Kind:           protocol.KindTask,
-			LastActivityMs: t.At,
-			CanSend:        true,
-			Ref:            map[string]string{"url": geminiOrigin + "/app/" + id, "status": t.Status},
-		})
+		out = append(out, geminiTaskSession(id, title, t.At, t.Status))
+	}
+	// A task Ensemble just started that Gemini does not list yet (its sidebar lags behind the new conversation).
+	now := time.Now().UnixMilli()
+	for _, t := range r.Started {
+		st, ok := started[strings.TrimPrefix(strings.TrimSpace(t.ID), "c_")]
+		if !ok || seen[st.ID] || st.ID == mainID || st.At <= 0 || now-st.At > geminiStartedGrace.Milliseconds() {
+			continue
+		}
+		seen[st.ID] = true
+		out = append(out, geminiTaskSession(st.ID, cmp.Or(strings.TrimSpace(st.Title), geminiTaskTitle), st.At, ""))
 	}
 	return out, nil
+}
+
+// geminiTaskSession is one of the account's tasks; status is "" when the sidebar does not say it.
+func geminiTaskSession(id, title string, at int64, status string) provider.RemoteSession {
+	ref := map[string]string{"url": geminiOrigin + "/app/" + id}
+	if status != "" {
+		ref["status"] = status
+	}
+	return provider.RemoteSession{
+		ExternalID:     id,
+		Title:          title,
+		Kind:           protocol.KindTask,
+		LastActivityMs: at,
+		CanSend:        true,
+		Ref:            ref,
+	}
 }
 
 type geminiMessage struct {

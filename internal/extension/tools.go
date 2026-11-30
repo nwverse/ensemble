@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/store"
 )
@@ -81,7 +82,7 @@ var readTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 var writeTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 	{Name: toolSend, Description: "以用户的身份给一个个人 Agent 会话发一条消息（追问也用它），排在 Agent 当前这一轮之后。每次都要用户在手机上确认。结果不确定时不要重发，先用 club_agent_read 看是否已送达。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"text":{"type":"string"}},"required":["session_key","text"]}`)},
-	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key。不是每个 Agent 都支持。",
+	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key，之后用 club_agent_send 续聊、club_agent_read 读回复。只有 club_agent_list 里 can_start 为 true 的账号支持。Gemini（gemini_tasks）新开的是任务模式（Task mode）的任务，带远程计算机终端（Debian 12），要它跑命令、写代码就用这个，不要发到它的普通主聊天里。",
 		InputSchema: schema(`{"type":"object","properties":{"account_id":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"}},"required":["account_id","text"]}`)},
 	{Name: toolInterrupt, Description: "停掉 Agent 当前这一轮，会话保留；带 then 时紧接着发新指令。不支持打断的 Agent 会如实说明。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"then":{"type":"string"}},"required":["session_key"]}`)},
@@ -368,6 +369,8 @@ type listedAccount struct {
 	Name             string `json:"name"`
 	Status           string `json:"status"`
 	AssistantControl string `json:"assistant_control"`
+	// CanStart says club_agent_start can open a new session under this account (Gemini Tasks: a task in its task mode).
+	CanStart bool `json:"can_start"`
 	// Problem is the account's last error in words, for the assistant to pass on to the user.
 	Problem      string              `json:"problem,omitempty"`
 	Quota        *listedQuota        `json:"quota,omitempty"`
@@ -395,7 +398,7 @@ func (t *tools) list(ctx context.Context, a listArgs) (wire.ConnectorCallResult,
 		}
 		acctLevel := levels[acct.AccountID]
 		la := listedAccount{AccountID: acct.AccountID, Provider: acct.Provider, Name: accountName(acct),
-			Status: acct.Status, AssistantControl: string(acctLevel),
+			Status: acct.Status, AssistantControl: string(acctLevel), CanStart: canStart && space.CanStart(acct.Provider),
 			FollowLeases: []listedFollowLease{}, Sessions: []listedSession{}}
 		leaseBySession := map[string]listedFollowLease{}
 		if leasesRes, err := space.ListFollowLeases(ctx, protocol.ListFollowLeasesParams{AccountID: acct.AccountID, ActiveOnly: true}); err == nil {
@@ -431,7 +434,7 @@ func (t *tools) list(ctx context.Context, a listArgs) (wire.ConnectorCallResult,
 				continue
 			}
 			ls := listedSession{SessionKey: s.SessionKey, Title: s.Title, Kind: s.Kind, CanSend: s.CanSend,
-				Unread: s.UnreadCount, CanStart: canStart, CanInterrupt: canInterrupt}
+				Unread: s.UnreadCount, CanStart: la.CanStart, CanInterrupt: canInterrupt}
 			if s.RankTimeMs > 0 {
 				ls.LastAt = time.UnixMilli(s.RankTimeMs).UTC().Format(time.RFC3339)
 			}
@@ -536,6 +539,26 @@ func waitFor(ctx context.Context, club *core.Club, key string, d time.Duration) 
 // supported says whether this core answers method, rather than stubbing it with unsupported.
 func supported(method string) bool { return !slices.Contains(protocol.ClubStubMethods, method) }
 
+// cannotStart is club_agent_start's refusal for an account whose agent cannot open a new session.
+func cannotStart(providerID string) error {
+	return protocol.Unsupported(providerName("zh", providerID) + " 不支持新开会话，请用 club_agent_send 发到它已有的会话里。").
+		Because(protocol.ReasonProviderUnavailable)
+}
+
+// startWords is a failed start's reason in words for the assistant, for the reasons only a start has.
+func startWords(code string) (string, bool) {
+	switch code {
+	case provider.CodeTaskMode:
+		return "Gemini 没能切换到「任务」模式，所以这次没有新开任务，也没有改用普通聊天代替（普通聊天里 Gemini 没有远程计算机终端）。" +
+			"请用户确认这个 Google 账号能用 Gemini 的任务模式：在 gemini.google.com 输入框下方能看到并选中「任务」，" +
+			"或者在 gemini.google.com/gemini-spark 里打开「使用任务模式委托工作」，然后再试一次。（请把这段话转告用户。）", true
+	case provider.CodeStartUnconfirmed:
+		return "第一条消息可能已经发出去了，但没能确认新开的会话是哪一个。不要重新派活（会派两次）：" +
+			"稍等一会儿用 club_agent_list 看看有没有多出一个新任务，再用 club_agent_read 读它。", true
+	}
+	return "", false
+}
+
 func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
 	unattended := isUnattended(p.Track, p.TrackKind)
 	switch p.Name {
@@ -578,6 +601,9 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		if !space.CanStart(acct.Provider) {
+			return wire.ConnectorDescribeResult{}, cannotStart(acct.Provider)
+		}
 		if strings.TrimSpace(a.Text) == "" {
 			return wire.ConnectorDescribeResult{}, protocol.Invalid("text is required")
 		}
@@ -608,6 +634,9 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			return wire.ConnectorDescribeResult{}, burstRateLimitError(waitMs)
 		}
 		actionName := "以你的身份在 " + accountName(acct) + " 新开会话"
+		if acct.Provider == providerGemini {
+			actionName = "以你的身份在 " + accountName(acct) + " 新开 Gemini 任务（任务模式，带远程计算机终端）"
+		}
 		if acct.Quota != nil && acct.Quota.State == protocol.QuotaLow {
 			if acct.Quota.Percent != nil {
 				actionName += fmt.Sprintf("（额度偏低，仅剩 %d%%）", *acct.Quota.Percent)
@@ -844,6 +873,9 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		if err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
+		if !supported(protocol.MethodClubSessionsStart) || !space.CanStart(acct.Provider) {
+			return wire.ConnectorCallResult{}, cannotStart(acct.Provider)
+		}
 		if err := exhausted(acct.Quota, t.club.Now().UnixMilli()); err != nil {
 			space.RecordAudit(core.AuditEntry{
 				AccountID:  acct.AccountID,
@@ -884,6 +916,9 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		var res json.RawMessage
 		if err := call(ctx, t.club, protocol.MethodClubSessionsStart, map[string]any{"account_id": a.AccountID,
 			"text": a.Text, "title": a.Title, "client_id": clientID(p.RequestID)}, &res); err != nil {
+			if words, ok := startWords(protocol.ReasonOf(err)); ok {
+				return wire.ConnectorCallResult{}, protocol.Failure(protocol.ReasonOf(err), words)
+			}
 			return wire.ConnectorCallResult{}, t.explained(ctx, a.AccountID, err)
 		}
 		return wire.ConnectorCallResult{Text: "已新开会话：" + string(res)}, nil

@@ -114,6 +114,12 @@ type siteImpl interface {
 	send(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, msg provider.Outgoing) (provider.SendResult, error)
 }
 
+// siteSessionCreator is an optional capability of a siteImpl that opens a new session with its first message
+// (club.sessions.start): Gemini's, in its task mode.
+type siteSessionCreator interface {
+	createSession(ctx context.Context, a *Adapter, credential, title, text string) (provider.RemoteSession, provider.SendResult, error)
+}
+
 // siteQuotaReader is an optional capability of a siteImpl that reads real usage/quota windows inside the signed-in tab.
 type siteQuotaReader interface {
 	readQuota(ctx context.Context, a *Adapter, credential string) ([]provider.QuotaReading, error)
@@ -197,7 +203,27 @@ func New(site Site, driver Driver) *Adapter {
 // SetTabRecycle changes when the space's tab is closed and reopened (DefaultTabRecycle unless set).
 func (a *Adapter) SetTabRecycle(p TabRecycle) { a.tabs.policy = p }
 
-var _ provider.Adapter = (*Adapter)(nil)
+var (
+	_ provider.Adapter        = (*Adapter)(nil)
+	_ provider.SessionCreator = (*Adapter)(nil)
+	_ provider.StartSupporter = (*Adapter)(nil)
+)
+
+// SupportsStart reports whether this site can open a new session with its first message (Gemini Tasks can, in its
+// task mode).
+func (a *Adapter) SupportsStart() bool {
+	_, ok := a.site.impl.(siteSessionCreator)
+	return ok
+}
+
+// CreateSession opens a new session on the site with its first message; a site that cannot answers UNAVAILABLE.
+func (a *Adapter) CreateSession(ctx context.Context, credential, title, text string) (provider.RemoteSession, provider.SendResult, error) {
+	sc, ok := a.site.impl.(siteSessionCreator)
+	if !ok {
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	return sc.createSession(ctx, a, credential, title, text)
+}
 
 func (a *Adapter) Name() string       { return a.site.Provider }
 func (a *Adapter) Connection() string { return protocol.ConnectionBrowser }
@@ -215,9 +241,22 @@ func (a *Adapter) runSend(ctx context.Context, rawCred, script string, out any) 
 	return a.exec(ctx, rawCred, script, out, false)
 }
 
+// notRun is an exec failure before the script reached the browser (no driver, the tab never free): nothing in the
+// script ran. It wraps the provider's error, so provider.CodeOf still answers its code.
+type notRun struct{ err error }
+
+func (e notRun) Error() string { return e.err.Error() }
+func (e notRun) Unwrap() error { return e.err }
+
+// didNotRun says whether err is an exec failure before the script reached the browser.
+func didNotRun(err error) bool {
+	var nr notRun
+	return errors.As(err, &nr)
+}
+
 func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, read bool) error {
 	if a.driver == nil {
-		return &provider.Error{Code: provider.CodeUpstreamError}
+		return notRun{&provider.Error{Code: provider.CodeUpstreamError}}
 	}
 	cred, err := ParseCredential(rawCred)
 	if err != nil {
@@ -225,7 +264,7 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	}
 	lease, err := a.tabs.begin(ctx, cred.MachineID+"\x00"+cred.Backend, read)
 	if err != nil {
-		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+		return notRun{&provider.Error{Code: provider.CodeNetworkError, Retryable: true}}
 	}
 	if lease.reload {
 		script = reloadScript(script)

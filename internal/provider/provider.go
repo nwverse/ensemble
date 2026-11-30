@@ -296,6 +296,25 @@ type SessionCreator interface {
 	CreateSession(ctx context.Context, credential string, title, text string) (RemoteSession, SendResult, error)
 }
 
+// StartSupporter lets an adapter that statically implements SessionCreator (such as browser.Adapter, for every site
+// it drives) report whether it can actually start a session; an adapter without it that implements SessionCreator
+// can.
+type StartSupporter interface {
+	SupportsStart() bool
+}
+
+// CanStart reports whether a can open a new session with its first message (SessionCreator, and SupportsStart when
+// it tells).
+func CanStart(a Adapter) bool {
+	if _, ok := a.(SessionCreator); !ok {
+		return false
+	}
+	if ss, ok := a.(StartSupporter); ok {
+		return ss.SupportsStart()
+	}
+	return true
+}
+
 // HistoryWanter is a provider that keeps no transcript: the core passes the stored turns with each send and keeps
 // what it answers.
 type HistoryWanter interface {
@@ -355,6 +374,13 @@ const (
 	// "Verify you are human") in front of a browser-driven agent. Unlike a rate limit it does not pass by waiting: a
 	// person has to solve it in that browser.
 	CodeHumanCheck = "HUMAN_CHECK_REQUIRED"
+	// CodeTaskMode: a new session was to be opened in the agent's task mode (Gemini's 任务 / Tasks, which runs on its
+	// remote computer) and the page would not switch to it. Nothing was typed or sent, and it never falls back to a
+	// plain chat in its place.
+	CodeTaskMode = "TASK_MODE_UNAVAILABLE"
+	// CodeStartUnconfirmed: a new session's first message may have gone, but the new session could not be named.
+	// Starting again could start it twice: the next sync shows it if it went.
+	CodeStartUnconfirmed = "START_UNCONFIRMED"
 )
 
 // MachineBound is a provider that runs on one of the owner's computers (a browser-driven one): the computer a

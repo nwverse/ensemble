@@ -25,6 +25,24 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.14 adds
+
+The assistant can hand Gemini work that needs its remote computer:
+- **`club_agent_start` starts a Gemini task in Task mode.** `club_agents_list` now says `can_start` per account (and on
+  each of its sessions): `true` for Gemini Tasks (and the demo agent), `false` for agents that cannot open a session,
+  where `club_agent_start` is refused in words before anything is asked. A Gemini start opens a new conversation, selects
+  the composer's 任务 / Tasks switch (`chat-spark-toggle` `data-value="40"`, checked to be pressed), sends the first
+  message there and answers the new task's `session_key` (`kind: "task"`); `club_agent_send` continues it and
+  `club_agent_read` reads Gemini's answers, which run on its remote computer (Debian 12, 2 vCPU, 8 GB, with a terminal).
+- **Never a plain chat in its place.** When the 任务 switch is missing or does not take, the start is refused before
+  anything is typed (`TASK_MODE_UNAVAILABLE`), with words telling the user to check Gemini's task mode
+  (`https://gemini.google.com/gemini-spark`). A first message that may have gone without its task being named is
+  reported as such (`START_UNCONFIRMED`), so the assistant does not start it twice.
+- **Tasks stay tasks.** The tasks Ensemble started are kept in the page's `localStorage["ensemble.gemini.tasks"]`, so a
+  sync lists them (and the WebShell's `ensemble.gemini.computer` conversation) as tasks even while Gemini's sidebar shows
+  one as a plain chat, and lists a just-started task for 30 minutes before the sidebar does. The main chat
+  (`ensemble.gemini.main`, 对话 mode) and the WebShell's conversation are never touched by a start.
+
 ## What 0.7.12 adds
 
 Gemini accounts have a remote computer status card and confirmed WebShell on the Remote terminal page:
@@ -339,7 +357,8 @@ The connector `club` (**让 Persona 助手使用 Ensemble** in Settings › Conn
 - Repository authorization and binding (`club_agent_repo_authorize`, `club_agent_repo_bind`) are listed in the manifest's
   `confirm_always`, so they are always confirmed on your phone whatever the control level or gate rules say.
 - Starting a new session and interrupting a turn depend on the provider; where they are not available the tool says
-  so before anything is asked.
+  so before anything is asked. `club_agents_list` says `can_start` per account; Gemini Tasks starts a task in its
+  Task mode (with its remote computer), never a plain chat.
 - The repository writes need *可代发* like a message. `club_agent_repo_bind` only mounts repositories the Claude GitHub
   App was granted; `club_agent_repo_authorize` also adds the missing ones on GitHub (only those). Either answers
   `needs_github` with the direct link and the repositories to tick when GitHub needs the user.

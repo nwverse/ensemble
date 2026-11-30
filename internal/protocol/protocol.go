@@ -76,10 +76,11 @@ const (
 var ClubMethods = []string{MethodClubInfo, MethodClubAccountsAdd, MethodClubAccountsUpdate, MethodClubAccountsRemove,
 	MethodClubAccountsReplaceCred, MethodClubAccountsSync, MethodClubLive, MethodClubSettingsGet, MethodClubSettingsSet,
 	MethodClubImport, MethodClubLoginsGrokBotStart, MethodClubLoginsGrokBotPoll, MethodClubLoginsGrokBotCancel,
-	MethodClubOutboxDismiss, MethodClubAssistantSessionsSet, MethodClubLeasesList, MethodClubLeasesGrant, MethodClubLeasesRevoke}
+	MethodClubOutboxDismiss, MethodClubAssistantSessionsSet, MethodClubLeasesList, MethodClubLeasesGrant, MethodClubLeasesRevoke,
+	MethodClubSessionsStart}
 
 // ClubStubMethods are the club.* methods the design names that this version answers with unsupported.
-var ClubStubMethods = []string{MethodClubSessionsStart, MethodClubSessionsInterrupt, MethodClubExport,
+var ClubStubMethods = []string{MethodClubSessionsInterrupt, MethodClubExport,
 	MethodClubLoginsBrowserStart, MethodClubLoginsBrowserFrame, MethodClubLoginsBrowserInput,
 	MethodClubLoginsBrowserFinish, MethodClubLoginsBrowserCancel}
 

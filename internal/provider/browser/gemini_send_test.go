@@ -31,6 +31,12 @@ type geminiPage struct {
 	Answer string `json:"answer"`
 	// NoTaskMode simulates an account where the task-mode toggle (data-value="40") is missing or refuses selection.
 	NoTaskMode bool `json:"noTaskMode"`
+	// TaskModeOn is the 任务 switch already selected on a new conversation's page (Gemini keeping the last mode).
+	TaskModeOn bool `json:"taskModeOn"`
+	// TaskModeStuck is the 任务 switch taking the click but staying unselected.
+	TaskModeStuck bool `json:"taskModeStuck"`
+	// GotoFails is every navigation failing (a page that does not load).
+	GotoFails bool `json:"gotoFails"`
 }
 
 type geminiRun struct {
@@ -67,7 +73,8 @@ func runGeminiScript(t *testing.T, script string, p geminiPage) geminiRun {
 	src := `
 const P = ` + string(env) + `, S = ` + string(sels) + `;
 const calls = [];
-let href = P.href, draft = "", busyLooks = P.busyLooks, turns = (P.turns || []).slice();
+let href = P.href, draft = "", busyLooks = P.busyLooks, turns = (P.turns || []).slice(), mode = P.taskModeOn ? 40 : 0;
+const taskButton = { getAttribute: a => a === "aria-pressed" ? String(mode === 40) : null };
 let now = Date.parse("2026-11-27T00:00:00Z");
 Date.now = () => (now += 1000);
 const __setTimeout = setTimeout;
@@ -85,6 +92,7 @@ globalThis.document = {
   querySelector: s => {
     if (s === S.composer) return composer;
     if (s === S.stop) { if (busyLooks > 0) { busyLooks--; return {}; } return null; }
+    if (s === S.taskMode) return P.noTaskMode ? null : taskButton;
     return null;
   },
   querySelectorAll: s => s === S.query ? turns.map(t => ({ innerText: "你说 " + t + "\n\n" + t, querySelectorAll: q => q === S.queryText ? [{ innerText: t }] : [] })) : [],
@@ -108,7 +116,7 @@ const send = (how) => {
   if (/\/app\/?$/.test(new URL(href).pathname) && P.newId) href = "https://gemini.google.com/app/" + P.newId;
 };
 const page = {
-  goto: async u => { calls.push("goto " + u + (busyLooks > 0 ? " (busy)" : "")); if (u !== href) { turns = /\/app\/?$/.test(u) ? [] : turns; } href = u; },
+  goto: async u => { calls.push("goto " + u + (busyLooks > 0 ? " (busy)" : "")); if (P.gotoFails) throw new Error("net::ERR_TIMED_OUT"); if (u !== href) { turns = /\/app\/?$/.test(u) ? [] : turns; } if (/\/app\/?$/.test(u)) mode = P.taskModeOn ? 40 : 0; href = u; },
   waitForLoadState: async () => {},
   waitForSelector: async () => {},
   waitForFunction: async () => {},
@@ -118,8 +126,8 @@ const page = {
   click: async (sel) => {
     calls.push("click " + sel);
     if (sel === "loc=css:" + S.send) { if (P.clickTakes) send("click"); return; }
-    if (sel === "loc=css:" + S.chatMode) return;
-    if (sel === "loc=css:" + S.taskMode) { if (P.noTaskMode) throw new Error("no task mode button"); return; }
+    if (sel === "loc=css:" + S.chatMode) { mode = 0; return; }
+    if (sel === "loc=css:" + S.taskMode) { if (P.noTaskMode) throw new Error("no task mode button"); if (!P.taskModeStuck) mode = 40; return; }
     if (sel === "loc=css:" + S.composer) return;
     throw new Error("no such element");
   },

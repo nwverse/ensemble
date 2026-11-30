@@ -116,7 +116,7 @@ func (a *accounts) added(ctx context.Context, r *ext.UIRequest, acct protocol.Ac
 // can write in, or one it starts.
 func (a *accounts) canChat(ctx context.Context, space *core.Space, acct protocol.Account) bool {
 	if adapter, ok := a.club.Registry().Get(acct.Provider); ok {
-		if _, ok := adapter.(provider.SessionCreator); ok {
+		if provider.CanStart(adapter) {
 			return true
 		}
 	}

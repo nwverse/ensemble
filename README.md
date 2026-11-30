@@ -210,8 +210,9 @@ every send confirmed on the phone, are unchanged). Each account's page has its o
 | Hosts | `api.manus.ai` | `api2.cursor.sh` (the sign-in page the user opens is on `cursor.com`) | `api.groq.com` | the configured address only |
 
 `muse`, `dots` and `claude_duet` (browser-based) are not in this version: listed as unavailable, refused when paired
-(`unsupported`, `PROVIDER_UNAVAILABLE`), skipped by an import. `club.sessions.start` and `club.sessions.interrupt`
-answer `unsupported` for every provider.
+(`unsupported`, `PROVIDER_UNAVAILABLE`), skipped by an import. `club.sessions.start` opens a session on a provider that can (Gemini Tasks: a task in its Task
+mode; the demo echo agent) and answers `unsupported` (`PROVIDER_UNAVAILABLE`) for the others; `club.sessions.interrupt`
+answers `unsupported` for every provider.
 
 ## Protocol
 
@@ -241,7 +242,8 @@ camelCase, parameters in snake_case), so the extension shell passes them through
 | `club.logins.grok_bot.poll` | `login_id`, `display_name?` | `{status: pending}` or `{status: done, account}` |
 | `club.logins.grok_bot.cancel` | `login_id` | `{}` |
 | `club.import` | `path`, `only_providers?`, `dry_run?` | `{accounts, skipped, dryRun?}` ([docs/import-bundle.md](docs/import-bundle.md)) |
-| `club.sessions.start`, `club.sessions.interrupt` | | `unsupported` (`PROVIDER_UNAVAILABLE`): no provider in this build can |
+| `club.sessions.start` | `account_id`, `text`, `title?`, `client_id?` | the new session (Gemini Tasks: `kind: "task"`, in Task mode, refused with `TASK_MODE_UNAVAILABLE` when Task mode does not switch on; `START_UNCONFIRMED` when the first message may have gone unnamed); `unsupported` (`PROVIDER_UNAVAILABLE`) on a provider that cannot |
+| `club.sessions.interrupt` | | `unsupported` (`PROVIDER_UNAVAILABLE`): no provider in this build can |
 | `club.export`, `club.logins.browser.*` | | `unsupported`: not in this version |
 
 Error codes: `not_found`, `invalid`, `conflict`, `unsupported`; other errors carry only a message. Over HTTP they come
