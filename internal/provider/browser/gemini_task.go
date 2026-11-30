@@ -163,7 +163,27 @@ const taskMode = () => page.evaluate((sel) => {
 }, TASK_MODE).catch(() => "missing");
 `
 
-// geminiStartTaskScript opens a new conversation on the default account, switches it to 任务 mode and sends text.
+// geminiStartTaskScript opens a new conversation on the default (legacy unscoped) account, switches it to 任务 mode
+// and sends text as its first message. The address-only identity fix applies to every target below: the new
+// conversation is bound solely from this page's current address, polled before the answer wait and re-checked after
+// it; an address that never resolves leaves the start unconfirmed instead of attaching it to a recent same-text task.
+//
+// The full step sequence (shared by geminiStartTaskScriptFor and geminiStartTaskScriptWithModelFor):
+//  1. A Gemini page in the tab still writing an answer is left only once it is written (or the start is refused):
+//     the page leaving would lose that turn.
+//  2. A new conversation in the target account: legacy targets goto /app; explicit targets are routed to
+//     /u/<n>/app with strict email/authUser verification and index-drift healing (__ensureGeminiAccount).
+//  3. 任务 mode: the switch selected, clicked if it is not, and checked to have taken. Missing or not taking, the
+//     start is refused ("task mode") before anything is typed.
+//     3.5. The requested model is selected after Task mode and re-verified after typing; a failure refuses before send.
+//  4. The text typed into a cleared composer and sent (Enter when the click is not taken), as geminiSendScript does;
+//     任务 mode and the model are checked again just before.
+//  5. The new conversation's ID is read from the current address (the regex matches both /app/<id> and the
+//     multi-account /u/<n>/app/<id> shapes), kept in the target's scoped started-key (with LEGACY_STARTED_KEY
+//     migration) as soon as it appears, and polled again after waitIdle for the delayed-address branch. The user
+//     turn is then read from that exact conversation's hNvQHb record. With no address id the script returns an
+//     empty conversation/turn (Go maps that to CodeStartUnconfirmed); the residual recent-task/same-text fallback
+//     is intentionally absent so an older identical task can never be taken for the new one.
 func geminiStartTaskScript(title, text string, at int64) string {
 	return geminiStartTaskScriptWithModelFor(geminiLegacyTarget(), title, text, "", at)
 }
@@ -411,8 +431,14 @@ const keep = (id) => page.evaluate(([k, lk, e, max]) => {
     __writeScoped(k, JSON.stringify(list));
   } catch (x) {}
 }, [STARTED_KEY, LEGACY_STARTED_KEY, { id, at: ARGS0.at, title: ARGS0.title }, ARGS0.max]).catch(() => {});
+// The address id regex is deliberately not anchored at /app: it captures the conversation id after /app in both
+// the legacy single-account shape (/app/<id>) and the multi-account shape (/u/<n>/app/<id>), where the /u/<n>
+// prefix sits before /app. The id charset matches Gemini's conversation ids. The #78 prevConvIDs exclusion (the tab's
+// pre-navigation URL plus ids already in this account's started key and the main id) is carried over so an address
+// naming a previous/started conversation is not bound as the new task.
+const taskIDFromPath = (path) => ((String(path || "").match(/\/(?:u\/\d+\/)?app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "");
 const pathID = async () => {
-  const id = ((await look()).path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+  const id = taskIDFromPath((await look()).path);
   return (id && !prevConvIDs.has(id)) ? id : "";
 };
 let kept = "";
@@ -422,45 +448,31 @@ for (let i = 0; i < 20 && !kept && left() > 0; i++) {
 }
 if (kept) await keep(kept);
 const answered = await waitIdle(Math.min(ARGS0.answerWaitMs, Math.max(0, left() - 8000)));
-const found = await page.evaluate(async ([want, since, prevList]) => {
+// The address can lag the send; re-check after the answer wait (PR #71 late-address path).
+if (!kept) {
+  for (let i = 0; i < 10 && !kept && left() > 0; i++) {
+    kept = await pathID();
+    if (!kept) await sleep(500);
+  }
+  if (kept) await keep(kept);
+}
+// Address-only identity: with no address-confirmed id the run reports empty identity (Go maps to
+// CodeStartUnconfirmed). There is deliberately no same-text recent-task fallback (#70/#75).
+if (!kept) return { sent: true, clicked, answered, id: "", conversation: "" };
+const turn = await page.evaluate(async ([conv, want]) => {
 %s
   const n = t => String(t || "").replace(/\s+/g, " ").trim();
-  // The turn with this text, made since the start (since: 0 for any); "" when there is none.
-  const turnOf = async (conv, since) => {
-    const v = await __rpc("hNvQHb", ["c_" + conv, 3, null, 1, [0], [4], null, 1]);
-    const t = ((v && v[0]) || []).find(t => Array.isArray(t) && Array.isArray(t[0]) && n(t[2] && t[2][0] && t[2][0][0]).includes(want) &&
-      (!since || __ms(t[4]) >= since));
-    return t ? String(t[0][1] || "") : "";
-  };
   try {
-    const skip = new Set((prevList || []).map(s => String(s || "").replace(/^c_/, "").trim()).filter(Boolean));
-    const mainId = String(__mainID() || "").replace(/^c_/, "").trim();
-    if (mainId) skip.add(mainId);
-    const conv = (String(location.pathname).match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
-    if (conv && !skip.has(conv)) return { conv, turn: await turnOf(conv, 0) };
-    // The address does not show the new task yet: the most recent task (or newly created chat before sidebar
-    // reclassifies it as a task) with this turn made since the start (an older task with the same text, still
-    // running, or the main/previous conversation, is not it).
-    const seen = new Set();
-    const recent = [];
-    const taskList = await __allTasks(5).catch(() => []);
-    const chatList = await __tasks([1], 5).catch(() => []);
-    for (const c of [...taskList, ...chatList]) {
-      if (!c || !c.id || seen.has(c.id) || skip.has(c.id)) continue;
-      seen.add(c.id);
-      recent.push(c);
-    }
-    recent.sort((a, b) => b.at - a.at);
-    for (const c of recent) {
-      const turn = await turnOf(c.id, since);
-      if (turn) return { conv: c.id, turn };
-    }
+    const v = await __rpc("hNvQHb", ["c_" + conv, 3, null, 1, [0], [4], null, 1]);
+    const t = ((v && v[0]) || []).find(t => Array.isArray(t) && Array.isArray(t[0]) && n(t[2] && t[2][0] && t[2][0][0]).includes(want));
+    return t ? String(t[0][1] || "") : "";
   } catch (e) {}
-  return { conv: "", turn: "" };
-}, [want, ARGS0.at - 120000, [...prevConvIDs]]).catch(() => ({ conv: "", turn: "" }));
-const conv = found.conv || kept;
-if (conv && conv !== kept) await keep(conv);
-const out = { sent: true, clicked, answered, id: found.turn || "", conversation: conv };
+  return "";
+}, [kept, want]).catch(() => "");
+// The conversation is address-confirmed (and prevConvIDs-filtered), so the turn read is scoped to exactly it.
+// With kept=="" the early return above already reported empty identity; the Go layer maps that to
+// CodeStartUnconfirmed. Keep #73's model/authUser output fields on the confirmed path.
+const out = { sent: true, clicked, answered, id: turn, conversation: kept };
 if (selectedModel) out.model = selectedModel;
 if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
 return out;

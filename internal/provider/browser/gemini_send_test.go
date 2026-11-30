@@ -23,10 +23,14 @@ type geminiPage struct {
 	AnswerLooks int  `json:"answerLooks"`
 	ClickTakes  bool `json:"clickTakes"`
 	EnterTakes  bool `json:"enterTakes"`
-	// NewID is the address a new conversation gets once sent.
-	NewID string `json:"newId"`
+	// NewID is the new address once sent. NewIDAfterLooks delays it until that many turn reads.
+	NewID           string `json:"newId"`
+	NewIDAfterLooks int    `json:"newIdAfterLooks"`
 	// Record is the turn id Gemini's record names for the sent text ("" when it has none).
 	Record string `json:"record"`
+	// RecentID and RecordAt describe an existing task and its matching turn while the new address is missing.
+	RecentID string `json:"recentId"`
+	RecordAt int64  `json:"recordAt"`
 	// Answer is the markdown text Gemini's record (hNvQHb) carries for the turn's answer candidate.
 	Answer string `json:"answer"`
 	// NoTaskMode simulates an account where the task-mode toggle (data-value="40") is missing or refuses selection.
@@ -74,6 +78,8 @@ func runGeminiScript(t *testing.T, script string, p geminiPage) geminiRun {
 const P = ` + string(env) + `, S = ` + string(sels) + `;
 const calls = [];
 let href = P.href, draft = "", busyLooks = P.busyLooks, turns = (P.turns || []).slice(), mode = P.taskModeOn ? 40 : 0;
+let taskURLDelay = 0;
+const revealTaskURL = () => { href = "https://gemini.google.com/app/" + P.newId; };
 const taskButton = { getAttribute: a => a === "aria-pressed" ? String(mode === 40) : null };
 let now = Date.parse("2026-11-27T00:00:00Z");
 Date.now = () => (now += 1000);
@@ -95,16 +101,21 @@ globalThis.document = {
     if (s === S.taskMode) return P.noTaskMode ? null : taskButton;
     return null;
   },
-  querySelectorAll: s => s === S.query ? turns.map(t => ({ innerText: "你说 " + t + "\n\n" + t, querySelectorAll: q => q === S.queryText ? [{ innerText: t }] : [] })) : [],
+  querySelectorAll: s => {
+    if (s !== S.query) return [];
+    if (taskURLDelay > 0 && --taskURLDelay === 0) revealTaskURL();
+    return turns.map(t => ({ innerText: "你说 " + t + "\n\n" + t, querySelectorAll: q => q === S.queryText ? [{ innerText: t }] : [] }));
+  },
 };
 globalThis.fetch = async (url, opts) => {
   const body = String((opts && opts.body) || "");
   let payload = null;
+  const stamp = P.recordAt ? [Math.floor(P.recordAt / 1000), (P.recordAt % 1000) * 1000000] : [1, 0];
   if (body.includes("hNvQHb") && P.record) {
     const cands = P.answer ? [[["rc_1", [P.answer]]]] : [];
-    payload = [[[["c_x", P.record], null, [[turns[turns.length - 1]]], cands, [1, 0]]]];
+    payload = [[[["c_x", P.record], null, [[turns[turns.length - 1]]], cands, stamp]]];
   }
-  if (body.includes("MaZiqc")) payload = [null, null, []];
+  if (body.includes("MaZiqc")) payload = [null, null, P.recentId ? [["c_" + P.recentId, "Earlier task", null, null, null, stamp]] : []];
   const text = ")]}'\n" + JSON.stringify([["wrb.fr", body.includes("hNvQHb") ? "hNvQHb" : "MaZiqc", JSON.stringify(payload)]]);
   return { status: 200, ok: true, url: String(url), text: async () => text, json: async () => JSON.parse(text) };
 };
@@ -113,7 +124,10 @@ const send = (how) => {
   turns.push(draft);
   draft = "";
   busyLooks = P.answerLooks;
-  if (/\/app\/?$/.test(new URL(href).pathname) && P.newId) href = "https://gemini.google.com/app/" + P.newId;
+  if (/\/app\/?$/.test(new URL(href).pathname) && P.newId) {
+    if (P.newIdAfterLooks > 0) taskURLDelay = P.newIdAfterLooks;
+    else revealTaskURL();
+  }
 };
 const page = {
   goto: async u => { calls.push("goto " + u + (busyLooks > 0 ? " (busy)" : "")); if (P.gotoFails) throw new Error("net::ERR_TIMED_OUT"); if (u !== href) { turns = /\/app\/?$/.test(u) ? [] : turns; if (/\/app\/?$/.test(u)) busyLooks = 0; } if (/\/app\/?$/.test(u)) mode = P.taskModeOn ? 40 : 0; href = u; },

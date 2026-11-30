@@ -34,9 +34,13 @@ type multiGeminiEnv struct {
 	ClickTakes bool                       `json:"clickTakes"`
 	NewID      string                     `json:"newId"`
 	Record     string                     `json:"record"`
-	Answer     string                     `json:"answer"`
-	HumanCheck bool                       `json:"humanCheck"`
-	BusyLooks  int                        `json:"busyLooks"`
+	// RecentID and RecordAt describe an existing task and its matching turn while the new address is missing,
+	// mirroring geminiPage's fields so address-identity regressions can be exercised on the /u/<n> shape too.
+	RecentID   string `json:"recentId"`
+	RecordAt   int64  `json:"recordAt"`
+	Answer     string `json:"answer"`
+	HumanCheck bool   `json:"humanCheck"`
+	BusyLooks  int    `json:"busyLooks"`
 }
 
 type multiGeminiRun struct {
@@ -172,6 +176,9 @@ const makePageState = (initialHref) => {
       fetchUrls.push(String(url));
       const body = String((opts && opts.body) || "");
       let rpcId = "MaZiqc", payload = [null, null, []];
+      // Mirror geminiPage's RecordAt/RecentID fixtures: a pre-existing task with a same-text turn while the new
+      // address is still missing, so address-identity regressions are exercisable on the /u/<n> shape too.
+      const stamp = ENV.recordAt ? [Math.floor(ENV.recordAt / 1000), (ENV.recordAt % 1000) * 1000000] : [1, 0];
       if (body.includes("W8adn")) {
         rpcId = "W8adn";
         payload = [[true]];
@@ -179,7 +186,9 @@ const makePageState = (initialHref) => {
         rpcId = "hNvQHb";
         const cands = ENV.answer ? [[["rc_1", [ENV.answer]]]] : [];
         const txt = st.turns[st.turns.length - 1] || "hello";
-        payload = ENV.record ? [[[["c_x", ENV.record], null, [[txt]], cands, [1, 0]]]] : [];
+        payload = ENV.record ? [[[["c_x", ENV.record], null, [[txt]], cands, stamp]]] : [];
+      } else if (body.includes("MaZiqc")) {
+        payload = [null, null, ENV.recentId ? [["c_" + ENV.recentId, "Earlier task", null, null, null, stamp]] : []];
       }
       const text = ")]}'\n" + JSON.stringify([["wrb.fr", rpcId, JSON.stringify(payload)]]);
       return { status: 200, ok: true, url: String(url), text: async () => text };

@@ -289,11 +289,68 @@ func TestGeminiStartTaskScriptFailingBeforeTypingDidNotSend(t *testing.T) {
 // The address not showing the new task, an older task's turn with the same text is not taken for it: the start is
 // unconfirmed rather than attached to the wrong task.
 func TestGeminiStartTaskScriptDoesNotTakeAnOlderTask(t *testing.T) {
-	r := runGeminiScript(t, geminiStartTaskScript("t", "跑 df -h", 1795681464152), geminiPage{
-		Href: "https://gemini.google.com/app", ClickTakes: true, Record: "r_old",
+	const at = 1795681464152
+	const previous = "task_previous_1234"
+	const stored = `[{"id":"task_previous_1234","at":1795681449152,"title":"Earlier task"}]`
+	r := runGeminiScript(t, geminiStartTaskScript("New task", "Check the build", at), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true,
+		RecentID: previous, Record: "r_old", RecordAt: at - 15000,
+		Storage: map[string]string{geminiStartedKey: stored},
 	})
-	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Storage[geminiStartedKey] != "" {
+	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Storage[geminiStartedKey] != stored || r.called("sent ") != 1 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestGeminiStartTaskScriptWaitsForLateTaskAddress(t *testing.T) {
+	const task = "task_delayed_1234"
+	r := runGeminiScript(t, geminiStartTaskScript("Delayed address", "Check the build", 1795681464152), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true, AnswerLooks: 2,
+		NewID: task, NewIDAfterLooks: 13, Record: "r_new",
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != task || r.Value["id"] != "r_new" || r.called("sent ") != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.Contains(r.Storage[geminiStartedKey], `"id":"`+task+`"`) {
+		t.Fatalf("new task was not kept: %q", r.Storage[geminiStartedKey])
+	}
+}
+
+// The address-only identity fix holds on the multi-account /u/<n>/app shape too: when the new task id never
+// appears in the address, the start is unconfirmed and the account-scoped started key is left untouched (no
+// guessed id is kept), even though the page's record could name a turn for the same text. The positive /u/ path
+// (id captured after the /u/<n> prefix, scoped key written, model/authUser returned) is covered by
+// TestGeminiStartTaskWithModelMultiAccountAndDrift.
+func TestGeminiStartTaskScriptDoesNotAttachToRecentTaskOnUPath(t *testing.T) {
+	a := New(SiteGeminiTasks, nil)
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "work@company.com", AuthUser: intPtr(1)})
+	target := a.geminiTarget(cred)
+	stored := `[{"id":"task_previous_1234","at":1795681449152,"title":"Earlier task"}]`
+	r := runMultiGeminiScript(t, geminiStartTaskScriptFor(target, "New task", "Check the build", 1795681464152), multiGeminiEnv{
+		Accounts:   map[int]multiGeminiAccount{1: {Email: "work@company.com", Name: "Work"}},
+		BounceTo:   0,
+		Href:       "https://gemini.google.com/u/1/app",
+		ClickTakes: true,
+		Turns:      []string{"Check the build"},
+		RecentID:   "task_previous_1234",
+		Record:     "r_old",
+		RecordAt:   1795681464152 - 15000,
+		Storage:    map[string]string{target.startedKey: stored},
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Value["id"] != "" || r.Value["model"] != nil {
+		t.Fatalf("address-less /u/ start must be unconfirmed with no identity: %+v", r.Value)
+	}
+	if r.Storage[target.startedKey] != stored {
+		t.Fatalf("scoped started key must not be rewritten with a guessed id: %q", r.Storage[target.startedKey])
+	}
+	sends := 0
+	for _, c := range r.Calls {
+		if strings.HasPrefix(c, "sent ") {
+			sends++
+		}
+	}
+	if sends != 1 {
+		t.Fatalf("the message must be sent exactly once: %v", r.Calls)
 	}
 }
 
