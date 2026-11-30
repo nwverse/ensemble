@@ -16,7 +16,13 @@ type geminiModelTestOpt struct {
 	ID          string `json:"id,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	PillLabel   string `json:"pillLabel,omitempty"`
+	RawText     string `json:"rawText,omitempty"`
+	DOMStyle    string `json:"domStyle,omitempty"`
+	Role        string `json:"role,omitempty"`
+	TestID      string `json:"testId,omitempty"`
 	Disabled    bool   `json:"disabled,omitempty"`
+	NoSelect    bool   `json:"noSelect,omitempty"`
 }
 
 type geminiModelSlot struct {
@@ -147,36 +153,65 @@ const bindDOM = (st) => {
     querySelector: s => (s.includes("picker-primary-text") || s.includes("logo-pill-label-container")) ? primarySpan : null,
     click: () => { calls.push((st.isTemp ? "temp:" : "") + "dom-click-model-btn"); st.menuExpanded = !st.menuExpanded; },
   };
-  const optionEls = (!st.menuExpanded || ENV.emptyModelMenu) ? [] : (ENV.models || []).map((m, idx) => ({
-    tagName: "BUTTON",
-    disabled: !!m.disabled,
-    classList: { contains: c => (c === "disabled" && !!m.disabled) || (c === "is-selected" && m.name.toLowerCase() === st.currentModel.toLowerCase()) },
-    get innerText() { return m.description ? (m.name + "\n" + m.description) : m.name; },
-    get textContent() { return m.description ? (m.name + "\n" + m.description) : m.name; },
-    getAttribute: a => {
-      if (a === "role") return "menuitemradio";
-      if (a === "data-test-id") return m.id ? ("bard-mode-option-" + m.id) : "bard-mode-option";
-      if (a === "aria-disabled") return String(!!m.disabled);
-      if (a === "aria-checked") return String(m.name.toLowerCase() === st.currentModel.toLowerCase());
-      if (a === "data-pac-model-target") return st.targetIdx === idx ? "1" : null;
-      return null;
-    },
-    setAttribute: (a, v) => { if (a === "data-pac-model-target" && v === "1") st.targetIdx = idx; },
-    removeAttribute: (a) => { if (a === "data-pac-model-target" && st.targetIdx === idx) st.targetIdx = -1; },
-    querySelector: s => {
-      if (s.includes("mode-title")) return { innerText: m.name, textContent: m.name };
-      if (s.includes("mode-desc") && m.description) return { innerText: m.description, textContent: m.description };
-      return null;
-    },
-    click: () => {
-      calls.push((st.isTemp ? "temp:" : "") + "dom-click-option:" + m.name);
-      if (!m.disabled && !ENV.modelSwitchStuck) {
-        st.currentModel = m.name;
-        if (ENV.dropTaskOnModel) st.mode = 0;
-      }
-      st.menuExpanded = false;
-    },
-  }));
+  const optionEls = (!st.menuExpanded || ENV.emptyModelMenu) ? [] : (ENV.models || []).map((m, idx) => {
+    const pill = m.pillLabel || m.name;
+    const isSel = !m.noSelect && pill.toLowerCase() === st.currentModel.toLowerCase();
+    const style = m.domStyle || "";
+    const textVal = m.rawText
+      ? m.rawText
+      : (style === "desc_first" && m.description
+        ? (m.description + "\n" + m.name)
+        : (m.description ? (m.name + "\n" + m.description) : m.name));
+    const parentEl = style === "thinking_group"
+      ? { tagName: "DIV", getAttribute: a => a === "role" ? "radiogroup" : (a === "aria-label" ? "Thinking level" : null) }
+      : null;
+    return {
+      tagName: "BUTTON",
+      disabled: !!m.disabled,
+      parentElement: parentEl,
+      classList: { contains: c => (c === "disabled" && !!m.disabled) || (c === "is-selected" && isSel) },
+      get innerText() { return textVal; },
+      get textContent() { return textVal; },
+      getAttribute: a => {
+        if (a === "role") return m.role || "menuitemradio";
+        if (a === "data-test-id") {
+          if (m.testId) return m.testId;
+          if (style === "flat" || style === "desc_first" || style === "three_lines" || style === "thinking_group") return "";
+          return m.id ? ("bard-mode-option-" + m.id) : "bard-mode-option";
+        }
+        if (a === "aria-disabled") return String(!!m.disabled);
+        if (a === "aria-checked") return String(isSel);
+        if (a === "data-pac-model-target") return st.targetIdx === idx ? "1" : null;
+        return null;
+      },
+      setAttribute: (a, v) => { if (a === "data-pac-model-target" && v === "1") st.targetIdx = idx; },
+      removeAttribute: (a) => { if (a === "data-pac-model-target" && st.targetIdx === idx) st.targetIdx = -1; },
+      querySelector: s => {
+        if (style === "flat") {
+          // Simulates Angular Material mat-mdc-menu-item where .mat-mdc-menu-item-text > span:first-child wraps the whole row.
+          if (s.includes("mat-mdc-menu-item-text")) return { innerText: textVal, textContent: textVal };
+          return null;
+        }
+        if (style === "desc_first") {
+          if (s.includes("gds-label-l") || s.includes("first-child")) return { innerText: m.description || "", textContent: m.description || "" };
+          if (s.includes("gds-body-s") || s.includes("nth-child(2)")) return { innerText: m.name, textContent: m.name };
+          return null;
+        }
+        if (style === "three_lines" || style === "thinking_group") return null;
+        if (s.includes("mode-title")) return { innerText: m.name, textContent: m.name };
+        if (s.includes("mode-desc") && m.description) return { innerText: m.description, textContent: m.description };
+        return null;
+      },
+      click: () => {
+        calls.push((st.isTemp ? "temp:" : "") + "dom-click-option:" + pill);
+        if (!m.disabled && !m.noSelect && !ENV.modelSwitchStuck) {
+          st.currentModel = pill;
+          if (ENV.dropTaskOnModel) st.mode = 0;
+        }
+        st.menuExpanded = false;
+      },
+    };
+  });
   const menuContainer = st.menuExpanded ? {
     querySelectorAll: s => optionEls,
   } : null;
@@ -262,9 +297,10 @@ const makePage = (st) => ({
     if (sel === 'loc=css:[data-pac-model-target="1"]') {
       if (st.targetIdx < 0 || !ENV.models[st.targetIdx]) throw new Error("no marked option");
       const m = ENV.models[st.targetIdx];
-      calls.push((st.isTemp ? "temp:" : "") + "select-model:" + m.name);
-      if (!m.disabled && !ENV.modelSwitchStuck) {
-        st.currentModel = m.name;
+      const pill = m.pillLabel || m.name;
+      calls.push((st.isTemp ? "temp:" : "") + "select-model:" + pill);
+      if (!m.disabled && !m.noSelect && !ENV.modelSwitchStuck) {
+        st.currentModel = pill;
         if (ENV.dropTaskOnModel) st.mode = 0;
       }
       st.menuExpanded = false;
@@ -703,5 +739,360 @@ func TestGeminiModelPickerIgnoresUnrelatedOverlayAndSkipsCloseWhenMissing(t *tes
 		if strings.Contains(c, "press Escape") {
 			t.Fatalf("should not press Escape on missing picker button: %v", missingRes.Calls)
 		}
+	}
+}
+
+func geminiPeriodicMenuEN() []geminiModelTestOpt {
+	return []geminiModelTestOpt{
+		{Name: "Auto Adapts to your needs", RawText: "Auto Adapts to your needs", PillLabel: "Auto", DOMStyle: "flat"},
+		{Name: "Everyday help 4 Hydrogen", RawText: "Everyday help 4 Hydrogen", PillLabel: "Hydrogen", DOMStyle: "flat"},
+		{Name: "Deeper analysis 4 Neon", RawText: "Deeper analysis 4 Neon", PillLabel: "Neon", DOMStyle: "flat"},
+		{Name: "Code & complex work 4 Carbon", RawText: "Code & complex work 4 Carbon", PillLabel: "Carbon", DOMStyle: "flat"},
+		{Name: "Thinking level", RawText: "Thinking level", DOMStyle: "flat", Role: "menuitem", NoSelect: true},
+		{Name: "Low Fast and efficient", RawText: "Low Fast and efficient", DOMStyle: "flat", NoSelect: true},
+		{Name: "Medium Balanced depth", RawText: "Medium Balanced depth", DOMStyle: "flat", NoSelect: true},
+		{Name: "High Extra thorough", RawText: "High Extra thorough", DOMStyle: "flat", NoSelect: true},
+	}
+}
+
+func geminiPeriodicMenuZH() []geminiModelTestOpt {
+	return []geminiModelTestOpt{
+		{Name: "自动 根据你的需求调整", RawText: "自动 根据你的需求调整", PillLabel: "自动", DOMStyle: "flat"},
+		{Name: "日常帮助 4 Hydrogen", RawText: "日常帮助 4 Hydrogen", PillLabel: "Hydrogen", DOMStyle: "flat"},
+		{Name: "深入分析 4 Neon", RawText: "深入分析 4 Neon", PillLabel: "Neon", DOMStyle: "flat"},
+		{Name: "代码和复杂工作 4 Carbon", RawText: "代码和复杂工作 4 Carbon", PillLabel: "Carbon", DOMStyle: "flat"},
+		{Name: "思考等级", RawText: "思考等级", DOMStyle: "flat", Role: "menuitem", NoSelect: true},
+		{Name: "低 快速、高效", RawText: "低 快速、高效", DOMStyle: "flat", NoSelect: true},
+		{Name: "中 均衡深度", RawText: "中 均衡深度", DOMStyle: "flat", NoSelect: true},
+		{Name: "高 格外详尽", RawText: "高 格外详尽", DOMStyle: "flat", NoSelect: true},
+	}
+}
+
+func TestGeminiPeriodicTableMenuExtractionENAndZH(t *testing.T) {
+	a := New(SiteGeminiTasks, nil)
+	cred := EncodeCredential(Credential{MachineID: "mac-1", AccountEmail: "work@example.com", AuthUser: intPtr(1)})
+	target := a.geminiTarget(cred)
+
+	type extractedOpt struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Current     bool   `json:"current"`
+	}
+	readModels := func(t *testing.T, cur string, opts []geminiModelTestOpt) []extractedOpt {
+		t.Helper()
+		res := runGeminiModelHarness(t, geminiListModelsScriptFor(target), geminiModelEnv{
+			Slots:        map[int]geminiModelSlot{1: {Email: "work@example.com", SignedIn: true}},
+			InitialHref:  "https://gemini.google.com/u/1/app",
+			CurrentModel: cur,
+			Models:       opts,
+		})
+		if res.Value["error"] != nil {
+			t.Fatalf("unexpected error: %+v", res.Value)
+		}
+		if res.MenuExpanded {
+			t.Fatalf("model menu must be closed after listing")
+		}
+		raw, _ := json.Marshal(res.Value["models"])
+		var got []extractedOpt
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal models: %v (%s)", err, raw)
+		}
+		return got
+	}
+
+	// 1. English flat redesigned menu: extracts clean short names & descriptions and excludes Thinking level + tiers.
+	enGot := readModels(t, "Carbon", geminiPeriodicMenuEN())
+	enWant := []extractedOpt{
+		{Name: "Auto", Description: "Adapts to your needs", Current: false},
+		{Name: "Hydrogen", Description: "Everyday help", Current: false},
+		{Name: "Neon", Description: "Deeper analysis", Current: false},
+		{Name: "Carbon", Description: "Code & complex work", Current: true},
+	}
+	if len(enGot) != len(enWant) {
+		t.Fatalf("EN models count = %d, want %d: %+v", len(enGot), len(enWant), enGot)
+	}
+	for i := range enWant {
+		if enGot[i] != enWant[i] {
+			t.Errorf("EN model[%d] = %+v, want %+v", i, enGot[i], enWant[i])
+		}
+	}
+
+	// 2. Chinese flat redesigned menu: extracts clean short names & descriptions and excludes 思考等级 + 低/中/高.
+	zhGot := readModels(t, "Neon", geminiPeriodicMenuZH())
+	zhWant := []extractedOpt{
+		{Name: "自动", Description: "根据你的需求调整", Current: false},
+		{Name: "Hydrogen", Description: "日常帮助", Current: false},
+		{Name: "Neon", Description: "深入分析", Current: true},
+		{Name: "Carbon", Description: "代码和复杂工作", Current: false},
+	}
+	if len(zhGot) != len(zhWant) {
+		t.Fatalf("ZH models count = %d, want %d: %+v", len(zhGot), len(zhWant), zhGot)
+	}
+	for i := range zhWant {
+		if zhGot[i] != zhWant[i] {
+			t.Errorf("ZH model[%d] = %+v, want %+v", i, zhGot[i], zhWant[i])
+		}
+	}
+
+	// 3. Structured desc-first DOM (.gds-label-l=desc, .gds-body-s="4 Carbon"), 3-line split ("desc\n4\nNeon"),
+	// thinking-level radiogroup ancestor filtering, and preserving legacy "Thinking" model.
+	mixedGot := readModels(t, "Carbon", []geminiModelTestOpt{
+		{Name: "4 Hydrogen", Description: "Everyday help", PillLabel: "Hydrogen", DOMStyle: "desc_first"},
+		{Name: "Neon", RawText: "Deeper analysis\n4\nNeon", PillLabel: "Neon", DOMStyle: "three_lines"},
+		{Name: "4 Carbon", Description: "代码和复杂工作", PillLabel: "Carbon", DOMStyle: "desc_first"},
+		{Name: "Thinking", Description: "Solves complex problems", PillLabel: "Thinking"},
+		{Name: "Minimal", RawText: "Minimal", DOMStyle: "thinking_group", NoSelect: true},
+		{Name: "Extra", RawText: "Extra", TestID: "thinking-level-extra", DOMStyle: "flat", NoSelect: true},
+	})
+	mixedWant := []extractedOpt{
+		{Name: "Hydrogen", Description: "Everyday help", Current: false},
+		{Name: "Neon", Description: "Deeper analysis", Current: false},
+		{Name: "Carbon", Description: "代码和复杂工作", Current: true},
+		{Name: "Thinking", Description: "Solves complex problems", Current: false},
+	}
+	if len(mixedGot) != len(mixedWant) {
+		t.Fatalf("mixed models count = %d, want %d: %+v", len(mixedGot), len(mixedWant), mixedGot)
+	}
+	for i := range mixedWant {
+		if mixedGot[i] != mixedWant[i] {
+			t.Errorf("mixed model[%d] = %+v, want %+v", i, mixedGot[i], mixedWant[i])
+		}
+	}
+}
+
+func TestGeminiPeriodicTableStartAndSendSwitchAndVerify(t *testing.T) {
+	a := New(SiteGeminiTasks, nil)
+	cred := EncodeCredential(Credential{MachineID: "mac-1", AccountEmail: "work@example.com", AuthUser: intPtr(1)})
+	target := a.geminiTarget(cred)
+
+	cases := []struct {
+		name       string
+		locale     string
+		initial    string
+		wantInput  string
+		wantResult string
+		skipClick  bool
+	}{
+		// Full saved labels (exact production repro: English & Chinese)
+		{"en_full_carbon", "en", "Hydrogen", "Code & complex work 4 Carbon", "Carbon", false},
+		{"zh_full_carbon", "zh", "Hydrogen", "代码和复杂工作 4 Carbon", "Carbon", false},
+		{"en_full_neon", "en", "Hydrogen", "Deeper analysis 4 Neon", "Neon", false},
+		{"zh_full_neon", "zh", "Hydrogen", "深入分析 4 Neon", "Neon", false},
+		{"en_full_hydrogen", "en", "Carbon", "Everyday help 4 Hydrogen", "Hydrogen", false},
+		{"zh_full_hydrogen", "zh", "Carbon", "日常帮助 4 Hydrogen", "Hydrogen", false},
+		{"en_full_auto", "en", "Carbon", "Auto Adapts to your needs", "Auto", false},
+		{"zh_full_auto", "zh", "Carbon", "自动 根据你的需求调整", "自动", false},
+		// Short names & versioned forms
+		{"en_short_carbon", "en", "Hydrogen", "Carbon", "Carbon", false},
+		{"zh_short_carbon", "zh", "Hydrogen", "Carbon", "Carbon", false},
+		{"en_short_neon", "en", "Hydrogen", "Neon", "Neon", false},
+		{"zh_short_hydrogen", "zh", "Carbon", "Hydrogen", "Hydrogen", false},
+		{"en_short_auto", "en", "Hydrogen", "Auto", "Auto", false},
+		{"zh_short_auto_en_input", "zh", "Hydrogen", "Auto", "自动", false},
+		{"zh_short_auto_zh_input", "zh", "Hydrogen", "自动", "自动", false},
+		{"en_versioned_carbon", "en", "Hydrogen", "4 Carbon", "Carbon", false},
+		{"zh_gemini_versioned_carbon", "zh", "Hydrogen", "Gemini 4 Carbon", "Carbon", false},
+		// Cross-language saved default_model (English default_model on Chinese page & vice versa)
+		{"en_saved_on_zh_page", "zh", "Hydrogen", "Code & complex work 4 Carbon", "Carbon", false},
+		{"zh_saved_on_en_page", "en", "Hydrogen", "代码和复杂工作 4 Carbon", "Carbon", false},
+		// Fast path when pill already shows target short name while caller passes full saved name
+		{"already_on_carbon_en_full", "en", "Carbon", "Code & complex work 4 Carbon", "Carbon", true},
+		{"already_on_carbon_zh_full", "zh", "Carbon", "代码和复杂工作 4 Carbon", "Carbon", true},
+	}
+
+	for _, tc := range cases {
+		t.Run("start/"+tc.name, func(t *testing.T) {
+			menu := geminiPeriodicMenuEN()
+			if tc.locale == "zh" {
+				menu = geminiPeriodicMenuZH()
+			}
+			res := runGeminiModelHarness(t, geminiStartTaskScriptWithModelFor(target, "Task", "run check", tc.wantInput, 1796000000000), geminiModelEnv{
+				Slots:        map[int]geminiModelSlot{1: {Email: "work@example.com", SignedIn: true}},
+				InitialHref:  "https://gemini.google.com/u/1/app",
+				CurrentModel: tc.initial,
+				Models:       menu,
+				NewID:        "task_periodic_1",
+				Record:       "r_p1",
+			})
+			if res.Value["sent"] != true || res.Value["model"] != tc.wantResult || res.CurrentModel != tc.wantResult {
+				t.Fatalf("start(%q) failed: val=%+v current=%q calls=%v", tc.wantInput, res.Value, res.CurrentModel, res.Calls)
+			}
+			if res.MenuExpanded || len(res.Turns) != 1 || res.Turns[0] != "run check" {
+				t.Fatalf("unexpected page state after start(%q): %+v", tc.wantInput, res)
+			}
+			if tc.skipClick {
+				for _, c := range res.Calls {
+					if strings.Contains(c, "bard-mode-menu-button") {
+						t.Fatalf("expected fast path without reopening menu, got calls=%v", res.Calls)
+					}
+				}
+			}
+		})
+	}
+
+	// Also verify agentsrc.send path with both full saved name (EN & ZH) and short name.
+	sendCases := []struct {
+		name       string
+		locale     string
+		wantInput  string
+		wantResult string
+	}{
+		{"en_full_carbon", "en", "Code & complex work 4 Carbon", "Carbon"},
+		{"zh_full_carbon", "zh", "代码和复杂工作 4 Carbon", "Carbon"},
+		{"en_short_neon", "en", "Neon", "Neon"},
+		{"zh_short_auto", "zh", "Auto", "自动"},
+	}
+	for _, tc := range sendCases {
+		t.Run("send/"+tc.name, func(t *testing.T) {
+			menu := geminiPeriodicMenuEN()
+			if tc.locale == "zh" {
+				menu = geminiPeriodicMenuZH()
+			}
+			res := runGeminiModelHarness(t, geminiSendScriptWithModelFor(target, "conv123", "follow up", tc.wantInput), geminiModelEnv{
+				Slots:        map[int]geminiModelSlot{1: {Email: "work@example.com", SignedIn: true}},
+				InitialHref:  "https://gemini.google.com/u/1/app/conv123",
+				Turns:        []string{"earlier"},
+				CurrentModel: "Hydrogen",
+				Models:       menu,
+				Record:       "r_s1",
+			})
+			if res.Value["sent"] != true || res.Value["model"] != tc.wantResult || res.CurrentModel != tc.wantResult {
+				t.Fatalf("send(%q) failed: val=%+v current=%q calls=%v", tc.wantInput, res.Value, res.CurrentModel, res.Calls)
+			}
+		})
+	}
+}
+
+func TestGeminiPeriodicTableStrictRefusals(t *testing.T) {
+	a := New(SiteGeminiTasks, nil)
+	cred := EncodeCredential(Credential{MachineID: "mac-1", AccountEmail: "work@example.com", AuthUser: intPtr(1)})
+	target := a.geminiTarget(cred)
+
+	cases := []struct {
+		name   string
+		locale string
+		want   string
+		stuck  bool
+	}{
+		{"missing_plutonium", "en", "Plutonium", false},
+		{"missing_versioned_oxygen", "en", "4 Oxygen", false},
+		{"missing_full_oxygen", "en", "Code & complex work 4 Oxygen", false},
+		{"wrong_version_5_carbon", "en", "5 Carbon", false},
+		{"wrong_suffix_carbon_pro", "en", "Carbon Pro", false},
+		{"wrong_suffix_auto_pro", "en", "Auto Pro", false},
+		{"desc_only_without_model", "en", "Code & complex work", false},
+		{"thinking_level_header_en", "en", "Thinking level", false},
+		{"thinking_level_low_en", "en", "Low", false},
+		{"thinking_level_low_full_en", "en", "Low Fast and efficient", false},
+		{"thinking_level_medium_en", "en", "Medium Balanced depth", false},
+		{"thinking_level_high_en", "en", "High Extra thorough", false},
+		{"thinking_level_header_zh", "zh", "思考等级", false},
+		{"thinking_level_low_zh", "zh", "低 快速、高效", false},
+		{"thinking_level_medium_zh", "zh", "中 均衡深度", false},
+		{"thinking_level_high_zh", "zh", "高 格外详尽", false},
+		{"switch_stuck_en_full_carbon", "en", "Code & complex work 4 Carbon", true},
+		{"switch_stuck_zh_full_carbon", "zh", "代码和复杂工作 4 Carbon", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			menu := geminiPeriodicMenuEN()
+			if tc.locale == "zh" {
+				menu = geminiPeriodicMenuZH()
+			}
+			res := runGeminiModelHarness(t, geminiStartTaskScriptWithModelFor(target, "Task", "should not send", tc.want, 1), geminiModelEnv{
+				Slots:            map[int]geminiModelSlot{1: {Email: "work@example.com", SignedIn: true}},
+				InitialHref:      "https://gemini.google.com/u/1/app",
+				CurrentModel:     "Hydrogen",
+				Models:           menu,
+				ModelSwitchStuck: tc.stuck,
+				NewID:            "should_never_exist",
+			})
+			if res.Value["error"] != "model unavailable" {
+				t.Fatalf("want model unavailable for %q, got %+v", tc.want, res.Value)
+			}
+			if len(res.Turns) != 0 || res.Draft != "" || res.MenuExpanded {
+				t.Fatalf("refusal for %q must not send or leave dirty state: %+v", tc.want, res)
+			}
+			for _, c := range res.Calls {
+				if strings.HasPrefix(c, "sent:") {
+					t.Fatalf("sent message on refused model %q: %v", tc.want, res.Calls)
+				}
+			}
+		})
+	}
+}
+
+func TestGeminiModelMatchesUnitMatrix(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node")
+	}
+	type pair struct {
+		Candidate string `json:"c"`
+		Want      string `json:"w"`
+		Match     bool   `json:"ok"`
+	}
+	cases := []pair{
+		{"Carbon", "Carbon", true},
+		{"Carbon", "carbon", true},
+		{"Carbon", "4 Carbon", true},
+		{"Carbon", "Gemini 4 Carbon", true},
+		{"Carbon", "Code & complex work 4 Carbon", true},
+		{"Carbon", "代码和复杂工作 4 Carbon", true},
+		{"Carbon", "代码和复杂工作4 Carbon", true},
+		{"Neon", "Deeper analysis 4 Neon", true},
+		{"Neon", "深入分析 4 Neon", true},
+		{"Hydrogen", "Everyday help 4 Hydrogen", true},
+		{"Hydrogen", "日常帮助 4 Hydrogen", true},
+		{"Auto", "Auto", true},
+		{"Auto", "Auto Adapts to your needs", true},
+		{"自动", "自动", true},
+		{"自动", "自动 根据你的需求调整", true},
+		{"自动", "Auto", true},
+		{"Auto", "自动", true},
+		{"2.5 Pro", "Gemini 2.5 Pro", true},
+		// Strict non-matches
+		{"Carbon", "Hydrogen", false},
+		{"Carbon", "Neon", false},
+		{"Carbon", "Auto", false},
+		{"Carbon", "Everyday help 4 Hydrogen", false},
+		{"Carbon", "Code & complex work 4 Neon", false},
+		{"Carbon", "Carbon Pro", false},
+		{"Carbon", "Carbon 2", false},
+		{"Carbon", "Plutonium", false},
+		{"4 Carbon", "5 Carbon", false},
+		{"2.5 Pro", "3 Pro", false},
+		{"2.5 Pro", "Pro", false},
+		{"2.5 Pro", "2.5 Flash", false},
+		{"Auto", "Auto Pro", false},
+		{"Auto", "Automatic", false},
+		{"Thinking", "Thinking level", false},
+		{"Fast", "Low Fast and efficient", false},
+		{"Hydrogen", "Low Fast and efficient", false},
+		{"Carbon", "Code & complex work", false},
+	}
+	casesJSON, _ := json.Marshal(cases)
+	script := geminiModelCurrentHelpersJS + geminiModelMatchHelpersJS + `
+const cases = ` + string(casesJSON) + `;
+const fails = [];
+for (const tc of cases) {
+  const got = __modelMatches(tc.c, tc.w);
+  if (got !== tc.ok) fails.push({ ...tc, got });
+}
+console.log(JSON.stringify(fails));
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node failed: %v\n%s", err, out)
+	}
+	var fails []map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &fails); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, out)
+	}
+	if len(fails) > 0 {
+		t.Fatalf("__modelMatches mismatches: %+v", fails)
 	}
 }

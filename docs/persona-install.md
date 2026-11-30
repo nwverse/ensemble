@@ -25,6 +25,26 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.18 adds
+
+- **Fix Gemini model picker mismatch and filter Thinking level items.** Gemini's redesigned model menu combines model
+  descriptions and versioned labels in a single menu item (such as `Code & complex work 4 Carbon` /
+  `代码和复杂工作 4 Carbon`, `Deeper analysis 4 Neon`, `Everyday help 4 Hydrogen`, `Auto Adapts to your needs` /
+  `自动 根据你的需求调整`) and appends a **Thinking level** / **思考等级** section (`Low` / `Medium` / `High`,
+  `低` / `中` / `高`) inside the same popover, while the composer pill button displays the short model name
+  (`Carbon`, `Neon`, `Hydrogen`, `Auto` / `自动`). Previously, `available_models` swept in the concatenated menu labels
+  and Thinking level tiers, and post-click verification compared the pill's short name against the full label, falsely
+  failing with `MODEL_UNAVAILABLE`.
+  - Model extraction now resolves selectors in priority order (avoiding Angular Material's outer menu-item text wrapper),
+    extracts clean short model names and descriptions for `available_models`, and filters out **Thinking level** /
+    **思考等级** headers and tier controls without affecting legacy model names such as `Thinking`.
+  - Model matching and post-click verification accept both clean short names (`Carbon`, `Neon`, `Hydrogen`, `Auto` /
+    `自动`) and previously saved full menu labels (English and Chinese, including cross-language saved defaults) while
+    continuing to fail closed with `MODEL_UNAVAILABLE` for missing, mismatched, disabled, or Thinking-level targets.
+  - Splits in-page DOM helpers into focused button/match/menu bundles to keep generated browser scripts compact.
+
+No new permissions or configuration fields are added.
+
 ## What 0.7.17 adds
 
 - **Live Screen guidance and one-tap verification page launch for browser blocks.** When a browser-backed account

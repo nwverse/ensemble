@@ -39,13 +39,15 @@ func (a *Adapter) ListModels(ctx context.Context, credential string) (provider.M
 	return ml.listModels(ctx, a, credential)
 }
 
-// geminiModelDOMHelpersJS defines in-page helpers for reading Gemini's model picker button, active model name,
-// opened menu options, and strict case-insensitive model matching.
-const geminiModelDOMHelpersJS = `
+// geminiModelButtonFinderJS locates the composer's model picker pill button.
+const geminiModelButtonFinderJS = `
 const __findModelButton = () =>
   document.querySelector('button[data-test-id="bard-mode-menu-button"]') ||
   document.querySelector('bard-mode-switcher button[aria-haspopup], bard-mode-switcher button.input-area-switch, bard-mode-switcher button');
+`
 
+// geminiModelCurrentHelpersJS reads the currently selected model name from the composer's pill button.
+const geminiModelCurrentHelpersJS = geminiModelButtonFinderJS + `
 const __cleanModelText = (raw) => String(raw || "")
   .replace(/\b(keyboard_arrow_down|keyboard_arrow_up|expand_more|expand_less|arrow_drop_down|check_circle|auto_awesome|workspace_premium)\b/gi, " ")
   .replace(/[\x00-\x1f\x7f]+/g, " ")
@@ -69,29 +71,6 @@ const __visibleText = (el) => {
   return String(el.innerText || el.textContent || "");
 };
 
-const __isVisibleEl = (el) => {
-  if (!el) return false;
-  if (el.hidden) return false;
-  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
-  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function" && el.nodeType === 1) {
-    try {
-      const cs = window.getComputedStyle(el);
-      if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
-    } catch (e) {}
-  }
-  return true;
-};
-
-const __normModel = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
-const __stripGeminiPrefix = (s) => __normModel(s).replace(/^gemini\s+/, "");
-const __modelMatches = (candidate, want) => {
-  const a = __normModel(candidate), b = __normModel(want);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const sa = __stripGeminiPrefix(a), sb = __stripGeminiPrefix(b);
-  return !!sa && sa === sb;
-};
-
 const __currentModel = () => {
   const btn = __findModelButton();
   if (!btn) return "";
@@ -113,6 +92,133 @@ const __currentModel = () => {
   const m = aria.match(/[“"「]([^”"」]+)[”"」]/);
   if (m && m[1]) return __cleanModelText(m[1]).slice(0, 128);
   return __cleanModelText(__visibleText(btn)).slice(0, 128);
+};
+`
+
+// geminiModelMatchHelpersJS normalizes and strictly compares Gemini model labels across short pill names ("Carbon",
+// "Auto", "自动") and full menu labels ("Code & complex work 4 Carbon", "代码和复杂工作 4 Carbon",
+// "Auto Adapts to your needs", "自动 根据你的需求调整").
+const geminiModelMatchHelpersJS = `
+const __normModel = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+const __stripGeminiPrefix = (s) => __normModel(s).replace(/^gemini\s+/, "");
+
+// __extractVersionedModel parses Gemini's periodic-table model labels (v4+), e.g.
+// "Code & complex work 4 Carbon", "代码和复杂工作 4 Carbon", "4 Carbon", "Gemini 4 Carbon" -> short name "Carbon".
+// Keeps 2.x/3.x models such as "2.5 Pro" / "3 Pro" intact so distinct versions never collide.
+const __extractVersionedModel = (raw) => {
+  const s = __cleanModelText(raw);
+  if (!s) return null;
+  let m = s.match(/^(?:gemini\s+)?([4-9](?:\.\d+)?)\s+([a-z][a-z]+)$/i);
+  if (m) return { name: m[2], description: "", version: m[1], versioned: m[1] + " " + m[2] };
+  m = s.match(/^(.+?)\s+(?:gemini\s+)?([4-9](?:\.\d+)?)\s+([a-z][a-z]+)$/i);
+  if (m) return { name: m[3], description: m[1].trim(), version: m[2], versioned: m[2] + " " + m[3] };
+  m = s.match(/^(.*[\u4e00-\u9fff])(?:gemini\s+)?([4-9](?:\.\d+)?)\s+([a-z][a-z]+)$/i);
+  if (m) return { name: m[3], description: m[1].trim(), version: m[2], versioned: m[2] + " " + m[3] };
+  return null;
+};
+
+// __extractAutoModel parses Auto / 自动 labels with or without their descriptive subtitle
+// (e.g. "Auto Adapts to your needs", "自动 根据你的需求调整") without matching unrelated names like "Auto Pro".
+const __extractAutoModel = (raw) => {
+  const s = __cleanModelText(raw);
+  if (!s) return null;
+  if (/^auto$/i.test(s)) return { name: s, description: "" };
+  if (s === "自动") return { name: "自动", description: "" };
+  let m = s.match(/^(auto)(?:\s*[·:：-]\s*|\s+)((?:adapts?|adjusts?|automatically|chooses?|picks?|selects?|tailors?|matches?)\b.+|\S+(?:\s+\S+){2,})$/i);
+  if (m) return { name: m[1], description: m[2].trim() };
+  m = s.match(/^(自动)(?:\s*[·:：-]\s*|\s+)([\u4e00-\u9fff]{3,}.*)$/);
+  if (m) return { name: m[1], description: m[2].trim() };
+  return null;
+};
+
+const __canonicalModel = (raw) => {
+  const cleaned = __cleanModelText(raw);
+  if (!cleaned) return "";
+  const auto = __extractAutoModel(cleaned);
+  if (auto) return "auto";
+  const ver = __extractVersionedModel(cleaned);
+  if (ver) return __normModel(ver.name);
+  return __stripGeminiPrefix(cleaned);
+};
+
+const __modelMatches = (candidate, want) => {
+  const a = __normModel(candidate), b = __normModel(want);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const sa = __stripGeminiPrefix(a), sb = __stripGeminiPrefix(b);
+  if (!!sa && sa === sb) return true;
+  const va = __extractVersionedModel(candidate);
+  const vb = __extractVersionedModel(want);
+  if (va && vb && va.version !== vb.version) return false;
+  const ca = __canonicalModel(candidate), cb = __canonicalModel(want);
+  return !!ca && ca === cb;
+};
+`
+
+// geminiModelDOMHelpersJS defines full in-page helpers for reading Gemini's model picker button, active model name,
+// opened menu options (filtering non-model Thinking level controls), and strict model matching.
+const geminiModelDOMHelpersJS = geminiModelCurrentHelpersJS + geminiModelMatchHelpersJS + `
+const __isVisibleEl = (el) => {
+  if (!el) return false;
+  if (el.hidden) return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function" && el.nodeType === 1) {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+    } catch (e) {}
+  }
+  return true;
+};
+
+// Non-model "Thinking level" / "思考等级" section headers and Low/Medium/High tier buttons inside Gemini's
+// redesigned model popover. Carefully excludes legacy model names such as "Thinking" / "思考".
+const __thinkingLevelAttrRe = /thinking[-_\s]?level|reasoning[-_\s]?level|reasoning[-_\s]?effort|思考等级|思考程度|思考深度|推理等级|思考レベル/i;
+const __thinkingLevelHeaderRe = /^(?:thinking\s*level|思考等级|思考程度|思考深度|推理等级|思考レベル)(?:\s|$|[:：·-])/i;
+const __thinkingLevelTierRe = /^(?:(?:low|medium|high)(?:\s|$|[:：·-])|(?:低|中|中等|高)(?:\s|$|[:：·-]|快速|高效|均衡|平衡|深度|超全面|格外|更加|更深|详尽))/i;
+
+const __isThinkingLevelElement = (el) => {
+  let cur = el;
+  for (let depth = 0; cur && depth < 6; depth++) {
+    const dtid = typeof cur.getAttribute === "function" ? String(cur.getAttribute("data-test-id") || "") : "";
+    const aria = typeof cur.getAttribute === "function" ? String(cur.getAttribute("aria-label") || "") : "";
+    const idAttr = typeof cur.getAttribute === "function" ? String(cur.getAttribute("id") || "") : "";
+    const clsAttr = typeof cur.getAttribute === "function"
+      ? String(cur.getAttribute("class") || "")
+      : (typeof cur.className === "string" ? cur.className : "");
+    if (__thinkingLevelAttrRe.test(dtid) || __thinkingLevelAttrRe.test(aria) || __thinkingLevelAttrRe.test(idAttr) || __thinkingLevelAttrRe.test(clsAttr)) {
+      return true;
+    }
+    const labelledBy = typeof cur.getAttribute === "function" ? String(cur.getAttribute("aria-labelledby") || "").trim() : "";
+    if (labelledBy && typeof document !== "undefined" && typeof document.getElementById === "function") {
+      for (const refId of labelledBy.split(/\s+/)) {
+        const refEl = refId ? document.getElementById(refId) : null;
+        if (refEl && __thinkingLevelHeaderRe.test(__cleanModelText(__visibleText(refEl)))) return true;
+      }
+    }
+    const role = typeof cur.getAttribute === "function" ? String(cur.getAttribute("role") || "").toLowerCase() : "";
+    if (role === "menu" || role === "listbox" || cur.tagName === "BARD-MODE-MENU" || cur === document.body) break;
+    cur = cur.parentElement || null;
+  }
+  return false;
+};
+
+const __isThinkingLevelOption = (el, rawText, id) => {
+  if (__isThinkingLevelElement(el)) return true;
+  const idNorm = __normModel(id);
+  if (idNorm && (__thinkingLevelAttrRe.test(idNorm) || /^(?:low|medium|high)$/.test(idNorm))) return true;
+  const cleaned = __cleanModelText(rawText);
+  if (!cleaned) return false;
+  return __thinkingLevelHeaderRe.test(cleaned) || __thinkingLevelTierRe.test(cleaned);
+};
+
+const __queryFirst = (el, selectors) => {
+  if (!el || typeof el.querySelector !== "function") return null;
+  for (const sel of selectors) {
+    const hit = el.querySelector(sel);
+    if (hit) return hit;
+  }
+  return null;
 };
 
 const __modelOptionElements = () => {
@@ -179,25 +285,75 @@ const __modelOptionElements = () => {
 
 const __extractModelOption = (el, curName) => {
   const getAttr = (k) => (typeof el.getAttribute === "function" ? String(el.getAttribute(k) || "") : "");
-  const titleEl = typeof el.querySelector === "function"
-    ? el.querySelector('.mode-title, .picker-primary-text, [data-test-id="mode-title"], .gds-title-m, .gds-label-l, .title-and-description > :first-child, .mat-mdc-menu-item-text > span:first-child')
-    : null;
-  const descEl = typeof el.querySelector === "function"
-    ? el.querySelector('.mode-desc, [data-test-id="mode-desc"], .gds-body-s, .title-and-description > :nth-child(2)')
-    : null;
-  let name = titleEl ? __cleanModelText(__visibleText(titleEl)) : "";
-  let description = descEl ? __cleanModelText(__visibleText(descEl)) : "";
-  if (!name) {
-    const rawLines = __visibleText(el).split("\n").map(__cleanModelText).filter(Boolean);
-    if (rawLines.length > 0) name = rawLines[0];
-    if (!description && rawLines.length > 1) description = rawLines.slice(1).join(" · ");
-  }
-  name = name.slice(0, 128).trim();
-  if (!name) return null;
   const rawDtid = getAttr("data-test-id");
   let id = getAttr("data-mode-id") || getAttr("data-value") || "";
   if (!id && /^bard-mode-option-/i.test(rawDtid)) id = rawDtid.replace(/^bard-mode-option-/i, "");
   if (!id && /^mode-option-/i.test(rawDtid)) id = rawDtid.replace(/^mode-option-/i, "");
+
+  const fullVisible = __visibleText(el);
+  const rawLines = fullVisible.split("\n").map(__cleanModelText).filter(Boolean);
+  const rawLabel = __cleanModelText(fullVisible);
+  if (__isThinkingLevelOption(el, rawLabel, id)) return null;
+
+  const titleEl = __queryFirst(el, [
+    '.mode-title',
+    '.picker-primary-text',
+    '[data-test-id="mode-title"]',
+    '.gds-title-m',
+    '.gds-label-l',
+    '.title-and-description > :first-child',
+  ]);
+  const descEl = __queryFirst(el, [
+    '.mode-desc',
+    '[data-test-id="mode-desc"]',
+    '.gds-body-s',
+    '.title-and-description > :nth-child(2)',
+  ]);
+  let name = titleEl ? __cleanModelText(__visibleText(titleEl)) : "";
+  let description = (descEl && descEl !== titleEl) ? __cleanModelText(__visibleText(descEl)) : "";
+  if (!name) {
+    if (rawLines.length > 0) name = rawLines[0];
+    if (!description && rawLines.length > 1) description = rawLines.slice(1).join(" · ");
+  }
+
+  let version = "";
+  const verPrimary = __extractVersionedModel(name);
+  if (verPrimary) {
+    version = verPrimary.version;
+    description = description || verPrimary.description;
+    name = verPrimary.name;
+  } else {
+    const autoPrimary = __extractAutoModel(name);
+    if (autoPrimary) {
+      description = description || autoPrimary.description;
+      name = autoPrimary.name;
+    } else {
+      const verSecondary = __extractVersionedModel(description);
+      if (verSecondary) {
+        version = verSecondary.version;
+        description = name || verSecondary.description;
+        name = verSecondary.name;
+      } else if (rawLabel) {
+        const verFull = __extractVersionedModel(rawLabel);
+        if (verFull) {
+          version = verFull.version;
+          description = verFull.description || description;
+          name = verFull.name;
+        } else {
+          const autoFull = __extractAutoModel(rawLabel);
+          if (autoFull) {
+            description = autoFull.description || description;
+            name = autoFull.name;
+          }
+        }
+      }
+    }
+  }
+
+  name = name.slice(0, 128).trim();
+  description = description.slice(0, 200).trim();
+  if (!name) return null;
+  if (__isThinkingLevelOption(el, name, id)) return null;
   const cls = el.classList;
   const disabled = !!el.disabled || getAttr("aria-disabled") === "true" ||
     !!(cls && (cls.contains("mat-mdc-menu-item-disabled") || cls.contains("disabled")));
@@ -208,7 +364,15 @@ const __extractModelOption = (el, curName) => {
     getAttr("aria-current") === "true" || hasCheckIcon ||
     !!(cls && (cls.contains("is-selected") || cls.contains("selected") || cls.contains("active"))) ||
     (!!curName && __modelMatches(name, curName));
-  return { id: String(id || "").trim().slice(0, 128), name, description: description.slice(0, 200), current, disabled };
+  return {
+    id: String(id || "").trim().slice(0, 128),
+    name,
+    description,
+    rawLabel: rawLabel.slice(0, 200),
+    version,
+    current,
+    disabled,
+  };
 };
 
 const __readModelMenuOptions = () => {
@@ -222,7 +386,7 @@ const __readModelMenuOptions = () => {
     const key = __normModel(opt.name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    out.push({ ...opt, idx: i });
+    out.push({ id: opt.id, name: opt.name, description: opt.description, current: opt.current, disabled: opt.disabled, idx: i });
   }
   return out;
 };
@@ -346,9 +510,19 @@ const __selectGeminiModel = async (p, targetModel, leftFn) => {
     }
     const avail = parsed.map(x => x.opt.name);
     const normWant = __normModel(wantModel);
-    let matches = parsed.filter(x => __normModel(x.opt.name) === normWant || (x.opt.id && __normModel(x.opt.id) === normWant));
+    const wantVer = __extractVersionedModel(wantModel);
+    const verCompatible = (x) => !wantVer || !x.opt.version || wantVer.version === x.opt.version;
+    let matches = parsed.filter(x =>
+      __normModel(x.opt.name) === normWant ||
+      (x.opt.id && __normModel(x.opt.id) === normWant) ||
+      (x.opt.rawLabel && __normModel(x.opt.rawLabel) === normWant)
+    );
     if (!matches.length) {
-      matches = parsed.filter(x => __modelMatches(x.opt.name, wantModel) || (x.opt.id && __modelMatches(x.opt.id, wantModel)));
+      matches = parsed.filter(x => verCompatible(x) && (
+        __modelMatches(x.opt.name, wantModel) ||
+        (x.opt.id && __modelMatches(x.opt.id, wantModel)) ||
+        (x.opt.rawLabel && __modelMatches(x.opt.rawLabel, wantModel))
+      ));
     }
     if (!matches.length) return { error: "model unavailable", detail: "not found", current: curName, available: avail };
     if (matches.length > 1) return { error: "model unavailable", detail: "ambiguous", current: curName, available: avail };
@@ -387,7 +561,13 @@ const __selectGeminiModel = async (p, targetModel, leftFn) => {
   }
   return { ok: true, model: verified.current || marked.name || want };
 };
-`, geminiModelButtonSel, geminiModelDOMHelpersJS, geminiModelDOMHelpersJS, geminiModelDOMHelpersJS, geminiModelDOMHelpersJS, geminiModelDOMHelpersJS, geminiModelDOMHelpersJS)
+`, geminiModelButtonSel,
+		geminiModelCurrentHelpersJS,
+		geminiModelCurrentHelpersJS+geminiModelMatchHelpersJS,
+		geminiModelButtonFinderJS,
+		geminiModelDOMHelpersJS,
+		geminiModelButtonFinderJS,
+		geminiModelDOMHelpersJS)
 }
 
 // geminiListModelsScriptFor inspects the signed-in Gemini account's model picker and returns its current model and

@@ -242,7 +242,7 @@ camelCase, parameters in snake_case), so the extension shell passes them through
 | `club.accounts.replace_credential` | `account_id`, `credential` | the account (the same remote account only) |
 | `club.accounts.remove` | `account_id`, `delete_data?` | `{}` |
 | `club.accounts.sync` | `account_id` | the account after one sync round |
-| `club.accounts.models` | `account_id` | the account after refreshing its available models and current model (Gemini Tasks) |
+| `club.accounts.models` | `account_id` | the account after refreshing its available models and current model (Gemini Tasks; normalizes redesigned menu labels to short model names while filtering out Thinking level controls, and stays compatible with previously saved full labels) |
 | `club.live` | `session_key` | `{supported, running, composing}` (asked at most every 3 s per session) |
 | `club.settings.get` / `set` | — / `browser_identity` | `{browserIdentity}` (kept only, in this version) |
 | `club.outbox.dismiss` | `session_key`, `client_id` | `{}`: removes a failed send, releasing its client id |
