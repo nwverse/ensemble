@@ -46,9 +46,26 @@ codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on 
   `Verify` and a full synchronous initial sync (`ListSessions` + `ListMessages` + `ListModels`) sequentially for every
   account, easily exceeding Persona Hub's 20-second `ui.action` timeout (`502 plugin_failed` → localized as
   `扩展返回的界面无法显示`) while the uncancelled goroutine continued inserting accounts into SQLite. Multi-account
-  batch pairing now verifies selected accounts with bounded concurrency (`async_sync: true`) and runs their initial
-  syncs in the background, deduplicates selections, guards concurrent account inserts, and enforces `wire.StateMost`
-  (16 KiB) and `wire.StringMost` (2000-rune) bounds on page state and notice rows.
+  batch pairing now verifies selected accounts strictly serially (with a 15s UI deadline budget and a single
+  lightweight `MaZiqc` check per account), runs initial syncs asynchronously (`async_sync: true`) in the background,
+  deduplicates selections, guards concurrent account inserts, and enforces `wire.StateMost` (16 KiB) and
+  `wire.StringMost` (2000-rune) bounds on page state and notice rows.
+- **Per-machine browser serialization, cross-account staggering, and interactive-first priority.** Browser-backed
+  accounts sharing the same computer's browser (especially multiple Gemini accounts on one Mac) now pass through a
+  per-machine priority scheduler (`browserGates`): background polling syncs, quota reads, and model refreshes run
+  strictly one account at a time with a 10-second cross-account stagger gap to prevent concurrent tab bursts against
+  `ego lite` and Google `/sorry` anti-bot challenges. User-initiated interactive actions (**Check again**, **Sync
+  now**, **Refresh models**, sending messages, starting tasks, opening verification pages) preempt queued background
+  syncs without waiting on background stagger, avoid redundant double-syncs on idle accounts, and enforce a 15-second
+  UI budget so taps always return an explicit View and Toast.
+- **Accurate browser busy/timeout vs. computer-offline reporting (`BROWSER_BUSY`).** Browser script timeouts and busy
+  tab/channel waits now classify as `BROWSER_BUSY` instead of `NETWORK_ERROR`, and when `browser.machines` confirms the
+  bound computer is online, the UI explains that the computer is online while its browser was busy or timed out rather
+  than falsely reporting that the computer is unreachable.
+- **Unified clean account list titles with full emails in subtitles.** Gemini accounts now display concise titles
+  (`Gemini · <Name>`, numbered `(1)` / `(2)` when names collide, without appending `(<email>)` into the title) and show
+  the full Google email cleanly in list subtitles and the detail page's **Email** row—including existing accounts
+  stored with `Name (email)` from `0.7.15`/`0.7.16`.
 
 No new permissions or configuration fields are added.
 

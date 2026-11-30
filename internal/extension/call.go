@@ -97,6 +97,9 @@ func reasonWords(l lang, why string) string {
 			"The service did not accept it: the key may be cut off or revoked; copy it again from the service and retry.")
 	case provider.CodeRateLimited:
 		return l.t("对方暂时限制了访问次数，请过几分钟再试。", "The service is limiting requests for now; try again in a few minutes.")
+	case provider.CodeBrowserBusy:
+		return l.t("电脑上的浏览器正忙或响应超时：请稍等几秒再试。",
+			"The browser on that computer is busy or timed out; wait a few seconds and try again.")
 	case provider.CodeNetworkError, "SYNC_FAILED":
 		return l.t("连不上对方：请确认网络正常（用电脑浏览器的，确认那台电脑开着并在线），稍后再试。",
 			"Could not reach the service: check the network (for a browser account, that the computer is on and online) and try again.")

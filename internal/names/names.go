@@ -262,15 +262,42 @@ func Title(lang, provider, stored, source string) string {
 	return Compose(lang, provider, Short(provider, alias))
 }
 
-// Short is how a composed title shows an alias: an e-mail ("ada@example.com", the alias Grok Bot, Gemini and ChatGPT
-// Dots fall back to) by the part before @ ("ada"), unless that part is only the brand's own words and would vanish;
-// any other alias as it is. Only titles use it: the stored name keeps the whole e-mail (Email), so a row stored
-// before reads short too, and two e-mails sharing that part are told apart by Distinct's numbering.
+// Short is how a composed title shows an alias: an auto-stored "Name (email@domain)" alias is kept as the clean
+// "Name" (with Email preserving the full address for subtitles and detail pages), and a bare e-mail
+// ("ada@example.com", the alias Grok Bot, Gemini and ChatGPT Dots fall back to) is shown by the part before @ ("ada"),
+// unless that part is only the brand's own words and would vanish; any other alias as it is. Only titles use it: the
+// stored name keeps the whole e-mail (Email), so rows stored before read cleanly too, and two accounts sharing the
+// same title are told apart by Distinct's numbering.
 func Short(provider, alias string) string {
+	if name, _, ok := stripEmailParen(alias); ok && Alias(provider, name) != "" {
+		return name
+	}
 	if local, ok := emailLocal(alias); ok && Alias(provider, local) != "" {
 		return local
 	}
 	return alias
+}
+
+// stripEmailParen parses an auto-stored "Name (user@example.com)" alias written by earlier multi-account Gemini
+// versions into its clean display name and normalized email.
+func stripEmailParen(s string) (name, email string, ok bool) {
+	s = strings.TrimSpace(s)
+	if !strings.HasSuffix(s, ")") {
+		return "", "", false
+	}
+	open := strings.LastIndex(s, " (")
+	if open <= 0 {
+		return "", "", false
+	}
+	name = strings.TrimSpace(s[:open])
+	email = strings.TrimSpace(s[open+2 : len(s)-1])
+	if name == "" {
+		return "", "", false
+	}
+	if _, valid := emailLocal(email); !valid {
+		return "", "", false
+	}
+	return name, strings.ToLower(email), true
 }
 
 // emailLocal is the part before @ of s when s is one e-mail address.
@@ -284,11 +311,17 @@ func emailLocal(s string) (string, bool) {
 	return local, true
 }
 
-// Email is the whole e-mail a composed title shortened (Short), for the account's page; "" for an owner's name or
-// an alias that is not an e-mail.
+// Email is the whole e-mail a composed title shortened or stripped (Short), for subtitles and the account's page; ""
+// for an owner's name or an alias that carries no e-mail.
 func Email(provider, stored, source string) string {
 	alias, owner := Split(provider, stored, source)
-	if owner || Short(provider, alias) == alias {
+	if owner {
+		return ""
+	}
+	if _, email, ok := stripEmailParen(alias); ok {
+		return email
+	}
+	if Short(provider, alias) == alias {
 		return ""
 	}
 	return alias

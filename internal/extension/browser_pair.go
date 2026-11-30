@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
+	"time"
 	"unicode/utf16"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -27,9 +27,14 @@ const (
 	// alongside a long localized note.
 	maxDiscoveredGoogle = 16
 	maxDiscoveredBytes  = 4096
-	// maxBatchAddConcurrency bounds concurrent Verify+AddAccount calls during Gemini multi-account pairing so
-	// selecting multiple accounts finishes well inside Persona's 20s ui.action timeout without overloading the node.
-	maxBatchAddConcurrency = 4
+)
+
+// uiBatchPairBudget bounds serial multi-account Gemini pairing safely below Persona Hub's 20s ui.action timeout so
+// adding several Google accounts sequentially never hits HTTP 502 "扩展返回的界面无法显示" or spawns concurrent
+// tabs against ego lite.
+var (
+	uiBatchPairBudget    = 15 * time.Second
+	uiBatchPairMinRemain = 3 * time.Second
 )
 
 // discoveredGoogle is one signed-in Google account kept in pageState between discovery and selection.
@@ -285,9 +290,10 @@ func (a *accounts) geminiPairView(ctx context.Context, r *ext.UIRequest, l lang,
 		} else {
 			unpaired = append(unpaired, wire.Choice{Value: email, Title: d.label()})
 		}
-		rowTitle := d.label()
+		rowTitle := strings.TrimSpace(d.Name)
 		rowSub := email
-		if strings.EqualFold(rowTitle, email) {
+		if rowTitle == "" || strings.EqualFold(rowTitle, email) {
+			rowTitle = email
 			rowSub = l.t("Google 账号", "Google account")
 		}
 		rows = append(rows, wire.Component{
@@ -351,8 +357,8 @@ func (a *accounts) geminiPairView(ctx context.Context, r *ext.UIRequest, l lang,
 		{Type: "field", Name: fieldGeminiAccounts, Label: l.t("选择要添加的 Google 账号", "Choose Google accounts to add"),
 			Kind: pickerKind, Choices: unpaired, Value: pickerVal, Detail: pickerDetail},
 		{Type: "field", Name: fieldName, Label: l.t("名字（可不填）", "Name (optional)"), Kind: wire.FieldKindText,
-			Detail: l.t("只选一个账号时生效；一次选多个账号会自动带上各自的姓名和邮箱，方便区分，以后也能改。",
-				"Used when adding one account; adding several at once keeps each account's own name and email so you can tell them apart.")},
+			Detail: l.t("只选一个账号时生效；一次选多个账号会自动使用各自的姓名，并在副标题显示完整邮箱，方便区分，以后也能改。",
+				"Used when adding one account; adding several at once keeps each account's own name with its full email in the subtitle.")},
 		{Type: "button", Title: l.t("添加所选账号", "Add selected"), Action: &wire.Action{ID: actBrowserPair, Submit: true}},
 		{Type: "button", Title: l.t("重新查找", "Find again"), Action: &wire.Action{ID: actBrowserDiscover, Submit: true}},
 	}
@@ -411,7 +417,14 @@ func (a *accounts) discoverGeminiAction(ctx context.Context, r *ext.UIRequest, l
 		st.Discovered = ""
 	}
 	st.Machine = rawChoice
-	found, err := browser.DiscoverGeminiAccounts(ctx, a.browser, cred.MachineID, cred.Backend)
+	discCtx, cancel := withUIBrowserTimeout(ctx)
+	var found []browser.DiscoveredAccount
+	err := a.club.WithBrowserGate(discCtx, cred.MachineID, cred.Backend, true, func() error {
+		var derr error
+		found, derr = browser.DiscoverGeminiAccounts(discCtx, a.browser, cred.MachineID, cred.Backend)
+		return derr
+	})
+	cancel()
 	if err != nil {
 		code := provider.CodeOf(err)
 		if code == provider.CodeAuthFailed || protocol.ReasonOf(err) == protocol.ReasonNotSignedIn {
@@ -547,12 +560,19 @@ func (a *accounts) pairGeminiSelection(ctx context.Context, r *ext.UIRequest, l 
 		acct  protocol.Account
 		err   error
 	}
-	results := make([]addOutcome, len(unique))
-	// Multi-account batch add uses AsyncSync + bounded concurrency so adding 2–5+ Google accounts verifies and inserts
-	// every account within a few seconds (well inside Persona Hub's 20s ui.action timeout) instead of blocking on
-	// sequential initial syncs (which caused HTTP 502 "扩展返回的界面无法显示" even after accounts were saved).
+	// Multi-account batch add runs strictly serially (never spawning concurrent tabs against the same browser, which
+	// trips Google /sorry anti-bot checks and overloads ego lite) with AsyncSync=true so initial syncs drain
+	// asynchronously and staggered in the background. A total deadline budget keeps the action safely inside Persona
+	// Hub's 20s ui.action timeout; any remaining accounts stay selectable for one more tap.
 	asyncSync := len(unique) > 1
-	addOne := func(i int, email string) {
+	batchDeadline := time.Now().Add(uiBatchPairBudget)
+	results := make([]addOutcome, 0, len(unique))
+	deferred := 0
+	for i, email := range unique {
+		if i > 0 && uiBatchPairBudget > 0 && time.Until(batchDeadline) < uiBatchPairMinRemain {
+			deferred = len(unique) - i
+			break
+		}
 		cred := browser.Credential{
 			MachineID:    baseCred.MachineID,
 			Backend:      baseCred.Backend,
@@ -573,24 +593,21 @@ func (a *accounts) pairGeminiSelection(ctx context.Context, r *ext.UIRequest, l 
 			DisplayName: name,
 			AsyncSync:   asyncSync,
 		}
-		err := call(ctx, a.club, protocol.MethodClubAccountsAdd, p, &acct)
-		results[i] = addOutcome{email: email, acct: acct, err: err}
-	}
-	if len(unique) == 1 {
-		addOne(0, unique[0])
-	} else {
-		sem := make(chan struct{}, min(len(unique), maxBatchAddConcurrency))
-		var wg sync.WaitGroup
-		for i, email := range unique {
-			wg.Add(1)
-			go func(idx int, em string) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				addOne(idx, em)
-			}(i, email)
+		callCtx := ctx
+		var cancel context.CancelFunc
+		if uiBatchPairBudget > 0 {
+			remain := time.Until(batchDeadline)
+			if remain <= 0 {
+				deferred = len(unique) - i
+				break
+			}
+			callCtx, cancel = context.WithTimeout(ctx, remain)
 		}
-		wg.Wait()
+		err := call(callCtx, a.club, protocol.MethodClubAccountsAdd, p, &acct)
+		if cancel != nil {
+			cancel()
+		}
+		results = append(results, addOutcome{email: email, acct: acct, err: err})
 	}
 
 	var added []protocol.Account
@@ -622,18 +639,27 @@ func (a *accounts) pairGeminiSelection(ctx context.Context, r *ext.UIRequest, l 
 	}
 	st.Machine = rawChoice
 	if len(added) == 0 {
+		if len(errGroups) == 0 && deferred > 0 {
+			return refuse(l.t("电脑上的浏览器刚才正忙或响应超时，这次还没来得及添加所选账号；请稍等几秒再点「添加所选账号」",
+				"The browser on that computer was busy or timed out before adding the selected accounts; wait a few seconds and tap Add selected again"))
+		}
 		return refuse(formatGroupedErrors(l, errGroups))
 	}
-	if len(added) == 1 && len(errGroups) == 0 {
+	if len(added) == 1 && len(errGroups) == 0 && deferred == 0 {
 		return a.added(ctx, r, added[0]), nil
 	}
 	var namesList []string
 	for _, acct := range added {
 		namesList = append(namesList, accountTitleWithEmail(l, acct))
 	}
-	note := l.t(fmt.Sprintf("已添加 %d 个账号：%s。对话正在后台同步，稍后可在「Agents」页看到", len(added), strings.Join(namesList, "、")),
-		fmt.Sprintf("Added %s: %s. Chats are syncing in the background and will appear on Agents shortly", plural(len(added), "account"), strings.Join(namesList, ", ")))
+	note := l.t(fmt.Sprintf("已添加 %d 个账号：%s。对话正在后台错峰同步，稍后可在「Agents」页看到", len(added), strings.Join(namesList, "、")),
+		fmt.Sprintf("Added %s: %s. Chats are syncing staggered in the background and will appear on Agents shortly", plural(len(added), "account"), strings.Join(namesList, ", ")))
 	st.NoteTone = wire.TonePositive
+	if deferred > 0 {
+		note += l.t(fmt.Sprintf("；还有 %d 个所选账号未及处理，再点一次「添加所选账号」即可继续添加", deferred),
+			fmt.Sprintf("; %s left to add—tap Add selected once more to continue", plural(deferred, "selected account")))
+		st.NoteTone = wire.ToneCaution
+	}
 	if len(errGroups) > 0 {
 		note += l.t("；以下未能添加：", "; could not add: ") + formatGroupedErrors(l, errGroups)
 		st.NoteTone = wire.ToneCaution
@@ -673,7 +699,10 @@ func (a *accounts) pairBrowserAccount(ctx context.Context, providerName, rawChoi
 		Credential:  browser.EncodeCredential(cred),
 		DisplayName: strings.TrimSpace(displayName),
 	}
-	if err := call(ctx, a.club, protocol.MethodClubAccountsAdd, p, &acct); err != nil {
+	pairCtx, cancel := withUIBrowserTimeout(ctx)
+	err := call(pairCtx, a.club, protocol.MethodClubAccountsAdd, p, &acct)
+	cancel()
+	if err != nil {
 		return protocol.Account{}, err
 	}
 	return acct, nil

@@ -406,3 +406,74 @@ func TestAdapterOpenForUser(t *testing.T) {
 		t.Fatalf("OpenForUser failed after Send released lease: %v", err)
 	}
 }
+
+func TestDriverErrorClassificationAndCleanGeminiAlias(t *testing.T) {
+	ctx := context.Background()
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+
+	for _, tc := range []struct {
+		name     string
+		runErr   error
+		resErr   string
+		wantCode string
+	}{
+		{"deadline exceeded", context.DeadlineExceeded, "", provider.CodeBrowserBusy},
+		{"rpc timed out", errors.New("rpc call timed out after 15s"), "", provider.CodeBrowserBusy},
+		{"browser busy", errors.New("browser is busy"), "", provider.CodeBrowserBusy},
+		{"script timeout in res.Error", nil, "page.goto: Timeout 15000ms exceeded", provider.CodeBrowserBusy},
+		{"machine offline", errors.New("machine is offline"), "", provider.CodeNetworkError},
+		{"connection refused", errors.New("dial tcp 127.0.0.1:1: connection refused"), "", provider.CodeNetworkError},
+		{"dial tcp io timeout", errors.New("dial tcp 10.0.0.2:443: i/o timeout"), "", provider.CodeNetworkError},
+		{"network unreachable", errors.New("network is unreachable (timed out)"), "", provider.CodeNetworkError},
+		{"generic script error", nil, "ReferenceError: foo is not defined", provider.CodeUpstreamError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(SiteGeminiTasks, &fakeDriver{name: "persona-hub", answer: func(RunRequest) (RunResult, error) {
+				if tc.runErr != nil {
+					return RunResult{}, tc.runErr
+				}
+				return RunResult{Backend: "ego", Error: tc.resErr}, nil
+			}})
+			_, err := a.Verify(ctx, cred)
+			if got := provider.CodeOf(err); got != tc.wantCode {
+				t.Fatalf("Verify(%s) code = %q, want %q (err=%v)", tc.name, got, tc.wantCode, err)
+			}
+		})
+	}
+
+	// Waiting on a held tab lease with an expired ctx classifies as CodeBrowserBusy (not offline NETWORK_ERROR).
+	releaseSend := make(chan struct{})
+	sendStarted := make(chan struct{})
+	aBusy := New(SiteMuse, &fakeDriver{name: "persona-hub", answer: func(RunRequest) (RunResult, error) {
+		close(sendStarted)
+		<-releaseSend
+		return hubOutput(t, map[string]any{"sent": true}), nil
+	}})
+	sendDone := make(chan error, 1)
+	go func() {
+		_, err := aBusy.Send(ctx, cred, provider.SessionRef{ExternalID: "main"}, provider.Outgoing{Text: "hi"}, provider.SendContext{})
+		sendDone <- err
+	}()
+	<-sendStarted
+	shortCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	err := aBusy.OpenForUser(shortCtx, cred)
+	cancel()
+	close(releaseSend)
+	<-sendDone
+	if got := provider.CodeOf(err); got != provider.CodeBrowserBusy {
+		t.Fatalf("OpenForUser tab lease timeout code = %q, want %q", got, provider.CodeBrowserBusy)
+	}
+
+	// geminiAccountAlias stays clean (no parenthesized email) and falls back to email when name is blank or bare brand.
+	for _, tc := range []struct{ name, email, want string }{
+		{"Rowan", "rowan@example.com", "Rowan"},
+		{"Ada Lovelace", "ADA@Example.com", "Ada Lovelace"},
+		{"", "solo@example.com", "solo@example.com"},
+		{"Gemini", "brand@example.com", "brand@example.com"},
+		{"rowan@example.com", "rowan@example.com", "rowan@example.com"},
+	} {
+		if got := geminiAccountAlias(tc.name, tc.email); got != tc.want {
+			t.Errorf("geminiAccountAlias(%q, %q) = %q, want %q", tc.name, tc.email, got, tc.want)
+		}
+	}
+}

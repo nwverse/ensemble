@@ -246,7 +246,7 @@ func (geminiSite) verify(ctx context.Context, a *Adapter, credential string) (pr
     const info = __accountInfo();
     const email = info.email || w.oPEP7c || "";
     if (!email) throw new Error("auth");
-    const tasks = (await __allTasks(30)).length;
+    const tasks = (await __tasks([2], 1)).length;
     return { email, name: info.name || "", tasks };
 `)
 	if err := a.run(ctx, credential, script, &r); err != nil {

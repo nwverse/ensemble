@@ -52,7 +52,9 @@ func (s *Space) OpenAccountBrowser(ctx context.Context, id string) error {
 	if !found {
 		return protocol.NotFound("credential not found")
 	}
-	if err := opener.OpenForUser(ctx, cred); err != nil {
+	if err := s.withBrowserOp(ctx, adapter, cred, id, true, func() error {
+		return opener.OpenForUser(ctx, cred)
+	}); err != nil {
 		if code := provider.CodeOf(err); provider.IsRefusal(err) {
 			return protocol.Failure(code, err.Error()).Because(code)
 		}

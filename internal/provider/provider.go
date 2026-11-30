@@ -422,7 +422,10 @@ const (
 
 // More codes the adapters use.
 const (
-	CodeNetworkError  = "NETWORK_ERROR"
+	CodeNetworkError = "NETWORK_ERROR"
+	// CodeBrowserBusy: the bound computer is reachable, but its browser channel or script execution was busy or timed
+	// out before answering (distinct from the computer being offline or unreachable).
+	CodeBrowserBusy   = "BROWSER_BUSY"
 	CodeUpstreamError = "UPSTREAM_ERROR"
 	CodeRequestFailed = "REQUEST_FAILED"
 	// CodeHumanCheck: the site put a human verification (Google's "unusual traffic" page, a reCAPTCHA, Cloudflare's

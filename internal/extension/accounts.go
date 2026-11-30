@@ -1733,9 +1733,25 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		return a.repoAction(ctx, r, l, st)
 	case actSync:
 		// club.accounts.sync answers ok whether or not the sync worked (a failure is kept on the account), so the
-		// outcome is read back from the account.
+		// outcome is read back from the account. Bound the interactive sync safely below Persona Hub's 20s uiTimeout.
+		space, serr := a.club.Space(ctx, core.DefaultSpace)
+		var pl *placer
+		if serr == nil {
+			pl = newPlacer(space, a.browser)
+			ctx = context.WithValue(ctx, placerKey{}, pl)
+		}
 		before, _ := a.account(ctx, st.Account)
-		if err := call(ctx, a.club, protocol.MethodClubAccountsSync, protocol.AccountParams{AccountID: st.Account}, nil); err != nil {
+		syncCtx, cancel := withUIBrowserTimeout(ctx)
+		err := call(syncCtx, a.club, protocol.MethodClubAccountsSync, protocol.AccountParams{AccountID: st.Account}, nil)
+		cancel()
+		if err != nil {
+			if pl != nil {
+				if code := protocol.ReasonOf(err); code != "" && providerCode(code) {
+					p, _ := problemOf(l, code, pl.of(ctx, before, code))
+					st.Note, st.NoteTone = clipRunes(l.t("暂时没同步完。", "Could not finish syncing. ")+p.Text(l), wire.StringMost), wire.ToneCaution
+					return &wire.ActionResult{View: a.view(ctx, r, st), Toast: st.Note}, nil
+				}
+			}
 			return failed(err, "")
 		}
 		after, err := a.account(ctx, st.Account)
@@ -1743,7 +1759,15 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return failed(err, "")
 		}
 		if after.Status == protocol.AccountError || after.LastError != "" {
-			st.Note, st.NoteTone = l.t("检查过了，还没好。", "Checked; still not working. ")+problemWords(l, after), wire.ToneCaution
+			words := problemWords(l, after)
+			if pl != nil {
+				if w := pl.of(ctx, after, after.LastError); w.Browser {
+					if p, ok := problemOf(l, after.LastError, w); ok {
+						words = p.Text(l)
+					}
+				}
+			}
+			st.Note, st.NoteTone = clipRunes(l.t("检查过了，还没好。", "Checked; still not working. ")+words, wire.StringMost), wire.ToneCaution
 			return &wire.ActionResult{View: a.view(ctx, r, st), Toast: st.Note}, nil
 		}
 		if before.Status == protocol.AccountError || before.LastError != "" {
@@ -1935,7 +1959,10 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		return done(l.t("已将默认模型设为「"+model+"」", "Default model set to \""+model+"\""))
 	case actRefreshModels:
 		var updated protocol.Account
-		if err := call(ctx, a.club, protocol.MethodClubAccountsModels, protocol.AccountParams{AccountID: st.Account}, &updated); err != nil {
+		modCtx, cancel := withUIBrowserTimeout(ctx)
+		err := call(modCtx, a.club, protocol.MethodClubAccountsModels, protocol.AccountParams{AccountID: st.Account}, &updated)
+		cancel()
+		if err != nil {
 			if protocol.ReasonOf(err) == provider.CodeModelUnavailable {
 				return refuse(l.t("页面上没找到模型选择器：请确认那台电脑的浏览器里已正常打开 Gemini 页面，然后再点「刷新可用模型」",
 					"No model picker was found on the page: make sure Gemini is open and signed in on that computer's browser, then tap Refresh models again"))

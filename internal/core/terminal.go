@@ -190,10 +190,17 @@ func (s *Space) AccountBoxState(ctx context.Context, accountID string) (provider
 		return provider.BoxState{}, true, err
 	}
 	st, err := callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (provider.BoxState, error) {
-		return bs.BoxState(ctx, c)
+		var out provider.BoxState
+		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
+			var berr error
+			out, berr = bs.BoxState(ctx, c)
+			return berr
+		})
+		return out, err
 	})
 	if err != nil {
-		return provider.BoxState{}, true, protocol.Failure(provider.CodeOf(err), "box state check failed: "+provider.CodeOf(err))
+		code := provider.CodeOf(err)
+		return provider.BoxState{}, true, protocol.Failure(code, "box state check failed: "+code).Because(code)
 	}
 	return st, true, nil
 }
@@ -238,11 +245,18 @@ func (s *Space) RunAccountComputer(ctx context.Context, accountID, command strin
 		return provider.ComputerRunResult{}, protocol.Conflict("missing account credential").Because(provider.CodeAuthFailed)
 	}
 	res, err := callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (provider.ComputerRunResult, error) {
-		return cr.RunComputer(ctx, c, command)
+		var out provider.ComputerRunResult
+		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
+			var rerr error
+			out, rerr = cr.RunComputer(ctx, c, command)
+			return rerr
+		})
+		return out, err
 	})
 	if err != nil {
 		s.observe(acct.AccountID, err)
-		return provider.ComputerRunResult{}, protocol.Failure(provider.CodeOf(err), "remote computer command failed: "+provider.CodeOf(err))
+		code := provider.CodeOf(err)
+		return provider.ComputerRunResult{}, protocol.Failure(code, "remote computer command failed: "+code).Because(code)
 	}
 	s.observe(acct.AccountID, nil)
 	return res, nil

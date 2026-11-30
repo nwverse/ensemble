@@ -395,3 +395,34 @@ func TestBracketedLabelsOfEarlierVersionsAreStillClubs(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Auto-stored "Gemini · Name (email@domain)" rows from 0.7.15/0.7.16 are titled cleanly without the parenthesized
+// email, expose the full email via Email(), and disambiguate colliding names via Distinct(); owner-chosen names and
+// non-email parentheticals remain unchanged.
+func TestStripLegacyEmailParenKeepsCleanTitleAndFullEmail(t *testing.T) {
+	for _, c := range []struct {
+		stored, source, wantTitle, wantEmail string
+	}{
+		{"Gemini · Rowan (rowan@example.com)", SourceAuto, "Gemini · Rowan", "rowan@example.com"},
+		{"Gemini · Rowan (ROWAN@Example.com)", SourceLegacy, "Gemini · Rowan", "rowan@example.com"},
+		{"Gemini · Ada (Work)", SourceAuto, "Gemini · Ada (Work)", ""},
+		{"My Account (owner@example.com)", SourceOwner, "My Account (owner@example.com)", ""},
+	} {
+		for _, l := range []string{"zh", "en"} {
+			if got := Title(l, "gemini_tasks", c.stored, c.source); got != c.wantTitle {
+				t.Errorf("Title(%s, %q, %q) = %q, want %q", l, c.stored, c.source, got, c.wantTitle)
+			}
+		}
+		if got := Email("gemini_tasks", c.stored, c.source); got != c.wantEmail {
+			t.Errorf("Email(%q, %q) = %q, want %q", c.stored, c.source, got, c.wantEmail)
+		}
+	}
+	got := Distinct("zh", []Account{
+		{ID: "1", Provider: "gemini_tasks", Stored: "Gemini · Ada Lovelace (personal@example.com)", Source: SourceAuto, CreatedAt: 1},
+		{ID: "2", Provider: "gemini_tasks", Stored: "Gemini · Ada Lovelace (work@example.com)", Source: SourceAuto, CreatedAt: 2},
+		{ID: "3", Provider: "gemini_tasks", Stored: "Gemini · Rowan", Source: SourceAuto, CreatedAt: 3},
+	})
+	if got["1"] != "Gemini · Ada Lovelace (1)" || got["2"] != "Gemini · Ada Lovelace (2)" || got["3"] != "Gemini · Rowan" {
+		t.Fatalf("Distinct = %+v", got)
+	}
+}

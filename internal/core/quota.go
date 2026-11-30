@@ -257,7 +257,7 @@ func buildQuota(q *quotaState, show bool, display string, now int64) *protocol.Q
 // refreshQuota polls a QuotaReader best-effort on sync, throttled to quotaPollIntervalMs unless force is true.
 // On a forced (manual) sync that succeeded without returning fresh readings, any prior exhausted/cooldown state is
 // cleared so the user can unblock sends after resetting externally.
-func (s *Space) refreshQuota(ctx context.Context, accountID string, adapter provider.Adapter, cred string, force bool) {
+func (s *Space) refreshQuota(ctx context.Context, accountID string, adapter provider.Adapter, cred string, force, high bool) {
 	if accountID == "" || cred == "" {
 		return
 	}
@@ -277,7 +277,12 @@ func (s *Space) refreshQuota(ctx context.Context, accountID string, adapter prov
 	}
 	s.quotaCheckedAt[accountID] = now
 	s.mu.Unlock()
-	readings, err := qr.ReadQuota(ctx, cred)
+	var readings []provider.QuotaReading
+	err := s.withBrowserOp(ctx, adapter, cred, accountID, high, func() error {
+		var rerr error
+		readings, rerr = qr.ReadQuota(ctx, cred)
+		return rerr
+	})
 	if err != nil {
 		s.observe(accountID, err)
 		return

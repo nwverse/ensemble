@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -13,6 +14,18 @@ import (
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 )
+
+// uiBrowserActionTimeout bounds interactive browser UI actions (recheck, manual sync, model refresh, open verify
+// page) safely below Persona Hub's 20s ui.action timeout so the user always gets an explicit View + Toast instead of
+// a silent hang or generic view-invalid failure.
+var uiBrowserActionTimeout = 15 * time.Second
+
+func withUIBrowserTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if uiBrowserActionTimeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, uiBrowserActionTimeout)
+}
 
 // A provider's error code reaches a person in several places: the account list, the account page, a pairing that
 // failed, a send that failed, and the assistant (which tells the user). problemOf is the one place that says it in
@@ -139,27 +152,76 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 		if pairing {
 			p.Do = l.t("请检查后重新填写，再点"+recheck+"。", "Check it, enter it again and tap "+recheck+".")
 		}
+	case code == provider.CodeBrowserBusy && w.Browser:
+		p.Recheck = true
+		if w.Offline {
+			p.Short = l.t("那台电脑不在线", "that computer is offline")
+			p.What = l.t(machine+"现在不在线，没法通过它的浏览器访问 "+label+"。", machine+" is offline, so "+label+" cannot be reached through its browser.")
+			p.Do = l.t("请确认"+that+"开着、联着网，Persona 在上面运行；连上后会自动再试，也可以点"+recheck+"。",
+				"Make sure that computer is on, online and running Persona; it is tried again on its own once it is back, or tap "+recheck+".")
+			if pairing {
+				p.Do = l.t("请确认"+that+"开着、联着网，Persona 在上面运行，然后再点"+recheck+"。",
+					"Make sure that computer is on, online and running Persona, then tap "+recheck+" again.")
+			}
+			break
+		}
+		p.Short = l.t("浏览器正忙或超时", "browser is busy or timed out")
+		if w.Online {
+			p.What = l.t(machine+"现在在线，但它的浏览器刚才正忙或脚本执行超时，没来得及回应 "+label+"。",
+				machine+" is online, but its browser was busy or timed out before answering "+label+".")
+		} else {
+			p.What = l.t(machine+"上的浏览器刚才正忙或脚本执行超时，没来得及回应 "+label+"。",
+				"The browser on "+machine+" was busy or timed out before answering "+label+".")
+		}
+		p.Do = l.t("多半是其他账号或任务正在使用浏览器，稍等几秒点"+recheck+"，或等后台自动重试。",
+			"Another account or task was likely using the browser; wait a few seconds and tap "+recheck+", or let it retry on its own.")
+		if pairing {
+			p.Do = l.t("多半是浏览器正在处理别的页面，稍等几秒再点"+recheck+"试一次。",
+				"The browser was likely busy with another page; wait a few seconds and tap "+recheck+" again.")
+		}
+	case code == provider.CodeBrowserBusy:
+		p.Recheck = true
+		p.Short = l.t("浏览器正忙或超时", "browser is busy or timed out")
+		p.What = l.t("电脑上的浏览器刚才正忙或响应超时，没来得及回应 "+label+"。",
+			"The browser on that computer was busy or timed out before answering "+label+".")
+		p.Do = l.t("稍等几秒点"+recheck+"再试一次，或等后台自动重试。", "Wait a few seconds and tap "+recheck+", or let it retry on its own.")
 	case code == provider.CodeNetworkError && w.Browser:
 		p.Recheck = true
 		p.Short = l.t("连不上那台电脑", "cannot reach that computer")
 		p.What = l.t("连不上"+machine+"，没法通过它的浏览器访问 "+label+"。", "Cannot reach "+machine+", so "+label+" cannot be reached through its browser.")
-		if w.Offline {
-			p.Short = l.t("那台电脑不在线", "that computer is offline")
-			p.What = l.t(machine+"现在不在线，没法通过它的浏览器访问 "+label+"。", machine+" is offline, so "+label+" cannot be reached through its browser.")
-		}
 		p.Do = l.t("请确认"+that+"开着、联着网，Persona 在上面运行；连上后会自动再试，也可以点"+recheck+"。",
 			"Make sure that computer is on, online and running Persona; it is tried again on its own once it is back, or tap "+recheck+".")
 		if pairing {
 			p.Do = l.t("请确认"+that+"开着、联着网，Persona 在上面运行，然后再点"+recheck+"。",
 				"Make sure that computer is on, online and running Persona, then tap "+recheck+" again.")
 		}
-		if w.Local && w.Offline {
+		switch {
+		case w.Local && w.Offline:
 			// The standalone driver's own computer is never "offline": what is missing is the browser program.
 			p.NeedsUser = true
 			p.Short = l.t("这台电脑上没有可用的浏览器", "no browser to borrow on this computer")
 			p.What = l.t("这台电脑上用不了 "+browserFirst+"，所以访问不了 "+label+"。",
 				browserFirst+" is not available on this computer, so "+label+" cannot be reached.")
 			p.Do = l.t("请在这台电脑上装好并打开它，然后点"+recheck+"。", "Install and open it on this computer, then tap "+recheck+".")
+		case w.Offline:
+			p.Short = l.t("那台电脑不在线", "that computer is offline")
+			p.What = l.t(machine+"现在不在线，没法通过它的浏览器访问 "+label+"。", machine+" is offline, so "+label+" cannot be reached through its browser.")
+		case w.Online && !w.Ready:
+			p.Short = l.t("浏览器还没就绪", "browser not ready")
+			p.What = l.t(machine+"现在在线，但它的浏览器暂时还没就绪，没法访问 "+label+"。",
+				machine+" is online, but its browser is not ready yet to reach "+label+".")
+			p.Do = l.t("请确认"+that+"上的浏览器已打开，稍等几秒再点"+recheck+"。",
+				"Make sure the browser on "+that+" is running, wait a few seconds and tap "+recheck+".")
+		case w.Online:
+			p.Short = l.t("浏览器暂时没响应", "browser did not respond")
+			p.What = l.t(machine+"现在在线，但刚才通过它的浏览器访问 "+label+" 时连接中断或超时。",
+				machine+" is online, but the browser request to "+label+" was interrupted or timed out.")
+			p.Do = l.t("多半是刚才网络波动或浏览器正忙；点"+recheck+"再试一次，或等后台自动重试。",
+				"Most likely a brief hiccup or a busy browser; tap "+recheck+" to try again, or let it retry on its own.")
+			if pairing {
+				p.Do = l.t("多半是刚才网络波动或浏览器正忙；稍等几秒再点"+recheck+"试一次。",
+					"Most likely a brief hiccup or a busy browser; wait a few seconds and tap "+recheck+" again.")
+			}
 		}
 	case code == provider.CodeNetworkError:
 		p.Short = l.t("连不上服务", "cannot reach the service")
@@ -222,8 +284,8 @@ func explain(l lang, err error, w place) error {
 func providerCode(code string) bool {
 	switch code {
 	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNotFound, provider.CodeUnavailable,
-		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeUpstreamError, provider.CodeRequestFailed,
-		provider.CodeHumanCheck, provider.CodeModelUnavailable:
+		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError,
+		provider.CodeRequestFailed, provider.CodeHumanCheck, provider.CodeModelUnavailable:
 		return true
 	}
 	return false
@@ -337,11 +399,12 @@ func (a *accounts) pairPlaceMode(ctx context.Context, providerName, rawChoice, m
 	return w
 }
 
-// recheck is 「重新检查」: a sync now, then the account as it is after it, in words.
+// recheck is 「重新检查」: a high-priority sync now (bounded safely below Persona Hub's 20s ui.action timeout), then the
+// account as it is after it, in words.
 func (a *accounts) recheck(ctx context.Context, r *ext.UIRequest, l lang, st pageState) (*wire.ActionResult, error) {
 	answer := func(note, tone string) (*wire.ActionResult, error) {
-		st.Note, st.NoteTone = note, tone
-		return &wire.ActionResult{View: a.view(ctx, r, st), Toast: note}, nil
+		st.Note, st.NoteTone = clipRunes(note, wire.StringMost), tone
+		return &wire.ActionResult{View: a.view(ctx, r, st), Toast: st.Note}, nil
 	}
 	space, err := a.club.Space(ctx, core.DefaultSpace)
 	if err != nil {
@@ -357,18 +420,18 @@ func (a *accounts) recheck(ctx context.Context, r *ext.UIRequest, l lang, st pag
 		// A paused account is not synced: nothing was checked.
 		return answer(l.t("这个账号已暂停同步，没有检查：先在下面点「恢复同步」。", "This account is paused, so nothing was checked: resume it first."), wire.ToneCaution)
 	}
-	// A sync asked for while one is running joins it, and that one may have started before the user solved the
-	// problem: one that still fails is followed by a fresh one, which starts after the user's tap.
-	for try := 0; try < 2; try++ {
-		if err := call(ctx, a.club, protocol.MethodClubAccountsSync, protocol.AccountParams{AccountID: st.Account}, nil); err != nil {
-			return answer(reason(l, err, ""), wire.ToneDanger)
+	syncCtx, cancel := withUIBrowserTimeout(ctx)
+	err = space.RecheckAccount(syncCtx, st.Account)
+	cancel()
+	if err != nil {
+		if code := protocol.ReasonOf(err); code != "" && providerCode(code) {
+			p, _ := problemOf(l, code, pl.of(ctx, acct, code))
+			return answer(l.t("暂时没检查完。", "Could not finish checking. ")+p.Text(l), wire.ToneCaution)
 		}
-		if acct, err = space.Account(ctx, st.Account); err != nil {
-			return answer(reason(l, err, ""), wire.ToneDanger)
-		}
-		if acct.LastError == "" {
-			break
-		}
+		return answer(reason(l, err, ""), wire.ToneDanger)
+	}
+	if acct, err = space.Account(ctx, st.Account); err != nil {
+		return answer(reason(l, err, ""), wire.ToneDanger)
 	}
 	p, ok := problemOf(l, acct.LastError, pl.of(ctx, acct, acct.LastError))
 	if !ok {
@@ -530,8 +593,15 @@ func (a *accounts) openBrowserVerify(ctx context.Context, r *ext.UIRequest, l la
 		return answer(l.t(comp+"现在不在线，无法打开浏览器页面。请先确认它开机并连上 Persona",
 			comp+" is offline now and cannot open the browser page. Make sure it is on and connected to Persona"), wire.ToneCaution)
 	}
-	if err := space.OpenAccountBrowser(ctx, acct.AccountID); err != nil {
-		return answer(reason(l, explain(l, err, w), ""), wire.ToneDanger)
+	openCtx, cancel := withUIBrowserTimeout(ctx)
+	err = space.OpenAccountBrowser(openCtx, acct.AccountID)
+	cancel()
+	if err != nil {
+		tone := wire.ToneDanger
+		if protocol.ReasonOf(err) == provider.CodeBrowserBusy {
+			tone = wire.ToneCaution
+		}
+		return answer(reason(l, explain(l, err, w), ""), tone)
 	}
 	site := siteOf(l, acct.Provider)
 	host := site.host

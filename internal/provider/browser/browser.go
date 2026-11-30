@@ -344,7 +344,7 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	slot, leaseKey := a.slotLeaseKey(cred)
 	lease, err := a.tabs.begin(ctx, leaseKey, read)
 	if err != nil {
-		return notRun{&provider.Error{Code: provider.CodeNetworkError, Retryable: true}}
+		return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
 	}
 	if lease.reload {
 		script = reloadScript(script)
@@ -370,9 +370,12 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 		TimeoutMS: int(timeout / time.Millisecond),
 	})
 	if err != nil {
-		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+		return classifyDriverError(ctx, err)
 	}
 	if strings.TrimSpace(res.Error) != "" {
+		if isBrowserTimeoutOrBusy(res.Error) {
+			return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+		}
 		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	payload := scriptValue(res.Output)
@@ -678,7 +681,7 @@ func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
 	slot, leaseKey := a.slotLeaseKey(cred)
 	lease, err := a.tabs.begin(ctx, leaseKey, false)
 	if err != nil {
-		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
 	}
 	failed := true
 	defer func() { a.tabs.end(lease, failed, false) }()
@@ -706,11 +709,54 @@ return { opened: true };
 		TimeoutMS: int((15 * time.Second) / time.Millisecond),
 	})
 	if err != nil {
-		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+		return classifyDriverError(ctx, err)
 	}
 	if strings.TrimSpace(res.Error) != "" {
+		if isBrowserTimeoutOrBusy(res.Error) {
+			return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+		}
 		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	failed = false
 	return nil
+}
+
+// classifyDriverError separates browser script/channel timeouts and busy errors (CodeBrowserBusy) from unreachable or
+// offline computer failures (CodeNetworkError) so the UI does not falsely report an online computer as disconnected.
+func classifyDriverError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+	}
+	if isBrowserTimeoutOrBusy(err.Error()) {
+		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+	}
+	return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+}
+
+func isBrowserTimeoutOrBusy(msg string) bool {
+	s := strings.ToLower(strings.TrimSpace(msg))
+	if s == "" {
+		return false
+	}
+	for _, off := range []string{
+		"offline", "not connected", "disconnected", "no such machine", "machine not found",
+		"connection refused", "dial tcp", "i/o timeout", "no route to host", "host is down",
+		"unreachable", "connection reset", "broken pipe",
+	} {
+		if strings.Contains(s, off) {
+			return false
+		}
+	}
+	for _, busy := range []string{"deadline exceeded", "timed out", "timeout", "browser is busy", "tab is busy", "channel busy", "slot busy", "too many"} {
+		if strings.Contains(s, busy) {
+			return true
+		}
+	}
+	return false
 }

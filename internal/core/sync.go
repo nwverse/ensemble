@@ -58,30 +58,126 @@ func (s *Space) SyncAll(ctx context.Context) {
 	}
 }
 
-// SyncAccount is club.accounts.sync: one sync round of the account now. A failure is recorded on the account
-// (lastError), not returned. Manual sync also forces a fresh read from any QuotaReader.
+// SyncAccount is club.accounts.sync: one high-priority sync round of the account now. A provider failure is recorded
+// on the account (lastError); a caller-timeout while waiting on a busy browser gate returns CodeBrowserBusy without
+// corrupting existing account state. Manual sync also forces a fresh read from any QuotaReader.
 func (s *Space) SyncAccount(ctx context.Context, id string) error {
 	if _, err := s.requireAccount(ctx, id); err != nil {
 		return err
 	}
-	s.syncWithQuota(ctx, id, "", true)
-	return nil
+	_, err := s.syncAccount(ctx, id, "", true, true)
+	return err
 }
 
-// sync is one sync of an account, or of one of its sessions only; a second caller joins the one running.
+// RecheckAccount runs a user-initiated "Check again" for id: one high-priority sync now, and only if it joined a
+// background sync that was already running before the user's tap (and that joined sync still ended with an error),
+// follows it with one fresh high-priority sync.
+func (s *Space) RecheckAccount(ctx context.Context, id string) error {
+	if _, err := s.requireAccount(ctx, id); err != nil {
+		return err
+	}
+	joined, err := s.syncAccount(ctx, id, "", true, true)
+	if err != nil || !joined {
+		return err
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	acct, rerr := s.requireAccount(readCtx, id)
+	cancel()
+	if rerr != nil || acct.LastError == "" {
+		return rerr
+	}
+	if ctx.Err() != nil {
+		if s.isBrowserAccount(ctx, id) {
+			return protocol.Failure(provider.CodeBrowserBusy, "browser is busy or timed out").Because(provider.CodeBrowserBusy)
+		}
+		return ctx.Err()
+	}
+	_, err = s.syncAccount(ctx, id, "", true, true)
+	return err
+}
+
+// sync is one background sync of an account, or of one of its sessions only; a second caller joins the one running.
 func (s *Space) sync(ctx context.Context, id, only string) {
-	s.syncWithQuota(ctx, id, only, false)
+	_, _ = s.syncAccount(ctx, id, only, false, false)
 }
 
-func (s *Space) syncWithQuota(ctx context.Context, id, only string, forceQuota bool) {
-	_, _ = join(&s.mu, s.syncing, id+"|"+only, func() (struct{}, error) {
-		if err := s.runSync(ctx, id, only, false, forceQuota); err != nil {
+func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, high bool) (bool, error) {
+	key := id + "|" + only
+	browserAcct, machineKey := s.browserAccountMachine(ctx, id)
+	if !high && machineKey != "" {
+		// Deduplicate background syncs and acquire the per-machine background turn + stagger BEFORE registering
+		// s.syncing[key], so an interactive RecheckAccount/SyncAccount never gets trapped joining a sleeping
+		// background stagger wait (preventing priority inversion).
+		s.mu.Lock()
+		if s.bgSyncing[key] {
+			s.mu.Unlock()
+			return true, nil
+		}
+		s.bgSyncing[key] = true
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(s.bgSyncing, key)
+			s.mu.Unlock()
+		}()
+		releaseBG, err := s.club.browserGates.acquireBGSync(ctx, machineKey, id)
+		if err != nil {
+			return false, nil
+		}
+		defer releaseBG()
+		if !s.syncable(ctx, id) {
+			return false, nil
+		}
+	}
+	_, joined, err := joinCtx(ctx, &s.mu, s.syncing, key, func() (struct{}, error) {
+		if err := s.runSync(ctx, id, only, false, forceQuota, high); err != nil {
+			var bbe browserBusyError
+			if errors.As(err, &bbe) {
+				return struct{}{}, protocol.Failure(provider.CodeBrowserBusy, "browser is busy or timed out").Because(provider.CodeBrowserBusy)
+			}
+			if browserAcct && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				return struct{}{}, protocol.Failure(provider.CodeBrowserBusy, "browser is busy or timed out").Because(provider.CodeBrowserBusy)
+			}
 			s.log().Warn("sync failed", "space", s.name, "account", id, "err", err)
 		} else {
-			s.settleName(ctx, id)
+			s.settleName(ctx, id, high)
 		}
 		return struct{}{}, nil
 	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			if browserAcct {
+				return joined, protocol.Failure(provider.CodeBrowserBusy, "browser is busy or timed out").Because(provider.CodeBrowserBusy)
+			}
+		}
+		return joined, err
+	}
+	return joined, nil
+}
+
+func (s *Space) isBrowserAccount(ctx context.Context, id string) bool {
+	ok, _ := s.browserAccountMachine(ctx, id)
+	return ok
+}
+
+// browserAccountMachine reports whether id is a browser-backed account and its per-machine browser gate key, using a
+// short WithoutCancel read context so an already-expired caller ctx never breaks classification on SQLite.
+func (s *Space) browserAccountMachine(ctx context.Context, id string) (bool, string) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	acct, ok, err := s.store.Account(readCtx, id)
+	if err != nil || !ok {
+		return false, ""
+	}
+	adapter, ok := s.club.opts.Registry.Get(acct.Provider)
+	if !ok || adapter.Connection() != protocol.ConnectionBrowser {
+		return false, ""
+	}
+	cred, found, err := s.vault.Get(readCtx, id)
+	if err != nil || !found {
+		return true, ""
+	}
+	return true, browserMachineKey(adapter, cred)
 }
 
 // syncable says whether the account may still be written by a sync (it was not paused or unpaired meanwhile).
@@ -91,8 +187,10 @@ func (s *Space) syncable(ctx context.Context, id string) bool {
 }
 
 // runSync reads the account's sessions, then the messages of the sessions due. A provider's failure is recorded on
-// the account; an AUTH_FAILED is retried once with a refreshed credential. The returned error is the store's.
-func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQuota bool) error {
+// the account; an AUTH_FAILED is retried once with a refreshed credential. The returned error is the store's or a
+// transient browser-gate timeout (browserBusyError) that should surface to an interactive caller without overwriting
+// stored account state.
+func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQuota, high bool) error {
 	acct, ok, err := s.store.Account(ctx, id)
 	if err != nil || !ok || acct.Status == protocol.AccountPaused {
 		return err
@@ -114,8 +212,12 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			// re-verify once to refresh rate-limit headers or clear an old cooldown when the account is healthy.
 			if len(before) > 0 {
 				if forceQuota && s.hasActiveQuotaBlock(id) {
-					remoteAcct, err := adapter.Verify(ctx, cred)
-					if err != nil {
+					var remoteAcct provider.RemoteAccount
+					if err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
+						var verr error
+						remoteAcct, verr = adapter.Verify(ctx, cred)
+						return verr
+					}); err != nil {
 						return err
 					}
 					if len(remoteAcct.Quota) > 0 {
@@ -126,8 +228,12 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 				}
 				return nil
 			}
-			remote, err := adapter.ListSessions(ctx, cred)
-			if err != nil {
+			var remote []provider.RemoteSession
+			if err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
+				var lerr error
+				remote, lerr = adapter.ListSessions(ctx, cred)
+				return lerr
+			}); err != nil {
 				return err
 			}
 			if !s.syncable(ctx, id) {
@@ -143,8 +249,12 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		approx := map[string]bool{}
 		var liveRemote map[string]bool
 		if only == "" {
-			remote, err := adapter.ListSessions(ctx, cred)
-			if err != nil {
+			var remote []provider.RemoteSession
+			if err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
+				var lerr error
+				remote, lerr = adapter.ListSessions(ctx, cred)
+				return lerr
+			}); err != nil {
 				return err
 			}
 			liveRemote = make(map[string]bool, len(remote))
@@ -190,8 +300,13 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		succeeded := 0
 		var firstSessionErr error
 		for _, x := range due {
-			page, err := adapter.ListMessages(ctx, cred, provider.SessionRef{ExternalID: x.ExternalID, Ref: x.Ref},
-				provider.ListOptions{Limit: messagePage})
+			var page provider.RemotePage
+			err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
+				var lerr error
+				page, lerr = adapter.ListMessages(ctx, cred, provider.SessionRef{ExternalID: x.ExternalID, Ref: x.Ref},
+					provider.ListOptions{Limit: messagePage})
+				return lerr
+			})
 			if err != nil {
 				if only != "" || !isSessionIsolatedError(err) {
 					return err
@@ -242,8 +357,8 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			return storeError{err}
 		}
 		if only == "" {
-			s.refreshQuota(ctx, id, adapter, cred, forceQuota)
-			if s.refreshModels(ctx, id, adapter, cred, forceQuota) {
+			s.refreshQuota(ctx, id, adapter, cred, forceQuota, high)
+			if s.refreshModels(ctx, id, adapter, cred, forceQuota, high) {
 				listChanged++
 			}
 		}
@@ -255,10 +370,25 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 	if perr != nil {
 		s.observe(id, perr)
 		code := provider.CodeOf(perr)
+		// Never overwrite an actionable AccountError (HUMAN_CHECK / AUTH_FAILED) with transient BROWSER_BUSY, so Live
+		// Screen recovery guidance stays visible. For interactive callers return browserBusyError for crisp Toast
+		// feedback; for background polls advance LastSyncedAt so backoff continues cleanly.
+		if code == provider.CodeBrowserBusy {
+			if high && (ctx.Err() != nil || acct.Status == protocol.AccountError) {
+				return browserBusyError{err: perr}
+			}
+			if acct.Status == protocol.AccountError {
+				if only == "" && s.syncable(ctx, id) {
+					now := s.now()
+					_ = s.store.UpdateAccount(ctx, id, store.AccountPatch{LastSyncedAt: &now}, now)
+				}
+				return nil
+			}
+		}
 		auth := code == provider.CodeAuthFailed
 		if auth && !refreshed {
 			if fresh := s.refresh(ctx, id, adapter, cred); fresh != "" {
-				return s.runSync(ctx, id, only, true, forceQuota)
+				return s.runSync(ctx, id, only, true, forceQuota, high)
 			}
 		}
 		if acct.Status == protocol.AccountError {
@@ -297,6 +427,10 @@ type storeError struct{ err error }
 
 func (e storeError) Error() string { return e.err.Error() }
 
+type browserBusyError struct{ err error }
+
+func (e browserBusyError) Error() string { return e.err.Error() }
+
 func providerHTTPStatus(err error) int {
 	var pe *provider.Error
 	if errors.As(err, &pe) {
@@ -311,7 +445,7 @@ func isSessionIsolatedError(err error) bool {
 		return false
 	}
 	switch provider.CodeOf(err) {
-	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNetworkError, provider.CodeUpstreamError, provider.CodeHumanCheck:
+	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError, provider.CodeHumanCheck:
 		return false
 	default:
 		return true

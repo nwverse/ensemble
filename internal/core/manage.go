@@ -155,7 +155,12 @@ func (s *Space) ReplaceCredential(ctx context.Context, p protocol.ReplaceCredent
 	if err != nil {
 		return protocol.Account{}, err
 	}
-	remote, err := adapter.Verify(ctx, cred)
+	var remote provider.RemoteAccount
+	err = s.withBrowserOp(ctx, adapter, cred, a.AccountID, true, func() error {
+		var verr error
+		remote, verr = adapter.Verify(ctx, cred)
+		return verr
+	})
 	s.observe(a.AccountID, err)
 	if err != nil {
 		return protocol.Account{}, verifyError(err)
@@ -590,15 +595,22 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		res  provider.SendResult
 	}
 	out, err := callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (createOut, error) {
-		if hasOpts {
-			rs, sr, e := scOpts.CreateSessionWithOptions(ctx, c, text, provider.StartOptions{Title: title, Model: effectiveModel})
-			return createOut{rs, sr}, e
-		}
-		rs, sr, e := sc.CreateSession(ctx, c, title, text)
-		return createOut{rs, sr}, e
+		var co createOut
+		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
+			if hasOpts {
+				rs, sr, e := scOpts.CreateSessionWithOptions(ctx, c, text, provider.StartOptions{Title: title, Model: effectiveModel})
+				co = createOut{rs, sr}
+				return e
+			}
+			rs, sr, e := sc.CreateSession(ctx, c, title, text)
+			co = createOut{rs, sr}
+			return e
+		})
+		return co, err
 	})
 	if err != nil {
-		return protocol.Session{}, protocol.Failure(provider.CodeOf(err), "start session failed: "+provider.CodeOf(err))
+		code := provider.CodeOf(err)
+		return protocol.Session{}, protocol.Failure(code, "start session failed: "+code).Because(code)
 	}
 	s.noteQuota(acct.AccountID, out.res.Quota)
 	if usedModel := strings.TrimSpace(out.res.Model); usedModel != "" {

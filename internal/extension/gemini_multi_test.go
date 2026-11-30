@@ -180,7 +180,7 @@ func TestGeminiMultiAccountDiscoveryPairingAndEmailDisplay(t *testing.T) {
 		t.Fatalf("expected 2 distinct per-account Gemini slots, got %v", snapshotSlots)
 	}
 
-	// 4. Home page, Accounts page, Account detail page, and club_agents_list clearly display both emails.
+	// 4. Home page, Accounts page, Account detail page, and club_agents_list clearly display clean titles + full emails.
 	for _, ui := range []struct{ id, placement string }{
 		{HomeUI, wire.PlacementNavPage},
 		{AccountsUI, wire.PlacementPluginPage},
@@ -190,9 +190,25 @@ func TestGeminiMultiAccountDiscoveryPairingAndEmailDisplay(t *testing.T) {
 			if loc == "zh-Hans" {
 				noJargon(t, ui.id+" list", v)
 			}
-			body := text(v)
-			if !strings.Contains(body, "Ada Lovelace (personal@example.com)") || !strings.Contains(body, "Ada Lovelace (work@example.com)") {
-				t.Errorf("%s %s missing full email display: %s", ui.id, loc, body)
+			var foundPersonal, foundWork bool
+			for _, sec := range v.Sections {
+				for _, it := range sec.Items {
+					if it.Type != "row" {
+						continue
+					}
+					if strings.Contains(it.Title, "@") {
+						t.Errorf("%s %s list row title should stay clean without email in parens: %+v", ui.id, loc, it)
+					}
+					if strings.HasPrefix(it.Title, "Gemini · Ada Lovelace (") && strings.Contains(it.Subtitle, "personal@example.com") {
+						foundPersonal = true
+					}
+					if strings.HasPrefix(it.Title, "Gemini · Ada Lovelace (") && strings.Contains(it.Subtitle, "work@example.com") {
+						foundWork = true
+					}
+				}
+			}
+			if !foundPersonal || !foundWork {
+				t.Errorf("%s %s missing disambiguated clean titles + full email subtitles: %s", ui.id, loc, text(v))
 			}
 		}
 	}
@@ -511,7 +527,7 @@ func TestGeminiFiveAccountBatchPairingViewAndNonBlockingSync(t *testing.T) {
 	}
 	v3 := checkDecodedViewJSON(t, "3-of-5 zh", ar3.View)
 	noJargon(t, "3-of-5 zh", v3)
-	if !strings.Contains(ar3.Toast, "已添加 3 个账号") || !strings.Contains(ar3.Toast, "后台同步") {
+	if !strings.Contains(ar3.Toast, "已添加 3 个账号") || !strings.Contains(ar3.Toast, "后台错峰同步") {
 		t.Fatalf("3-of-5 toast = %q", ar3.Toast)
 	}
 	// Remaining 2 accounts are still selectable in multichoice; verify English view too.
@@ -599,5 +615,149 @@ func TestGeminiFiveAccountBatchPairingViewAndNonBlockingSync(t *testing.T) {
 	encoded := encodeBoundedState(huge)
 	if len(encoded) > wire.StateMost {
 		t.Fatalf("encodeBoundedState exceeded wire.StateMost: %d > %d", len(encoded), wire.StateMost)
+	}
+}
+
+// Verify multi-account Gemini pairing runs strictly serially (never spawning concurrent tabs against ego lite) and
+// renders a unified clean account list format (clean title without "(email)", full email in subtitle, and disambiguation
+// for same-name accounts) across pre-0.7.15, 0.7.15/0.7.16, and newly paired 0.7.17 accounts.
+func TestGeminiMultiAccountSerialPairingAndUnifiedListDisplay(t *testing.T) {
+	club := core.New(core.Options{
+		Registry:              provider.NewRegistry(),
+		FollowUps:             []time.Duration{},
+		BrowserSyncStagger:    -1,
+		AsyncInitialSyncDelay: time.Hour, // keep background syncs quiet while checking serial verify
+	})
+	t.Cleanup(club.Close)
+	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), json.RawMessage(`{"browser_providers":true}`))
+	h.Answer("browser.machines", func(json.RawMessage) (any, error) {
+		return wire.BrowserMachinesResult{Machines: []wire.BrowserMachine{
+			{MachineID: "mac-mini", Name: "Mac mini", Backend: "ego", Online: true, Ready: true},
+		}}, nil
+	})
+	var inFlight, maxInFlight int
+	var mu sync.Mutex
+	discovered := []map[string]any{
+		{"email": "alpha@example.com", "name": "Alpha", "auth_user": 0},
+		{"email": "beta1@example.com", "name": "Twin Name", "auth_user": 1},
+		{"email": "beta2@example.com", "name": "Twin Name", "auth_user": 2},
+		{"email": "noname@example.com", "name": "", "auth_user": 3},
+	}
+	h.Answer("browser.run", func(raw json.RawMessage) (any, error) {
+		var p wire.BrowserRunParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		defer func() {
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+		}()
+		var value any
+		switch {
+		case p.Slot == "pac-gemini-probe":
+			value = map[string]any{"accounts": discovered}
+		case strings.Contains(p.Script, "return { email"):
+			for _, d := range discovered {
+				em := d["email"].(string)
+				if strings.Contains(p.Script, `"`+em+`"`) {
+					value = map[string]any{"email": em, "name": d["name"].(string), "tasks": 0, "authUser": d["auth_user"].(int)}
+					break
+				}
+			}
+		default:
+			value = map[string]any{"main": "m1", "tasks": []any{}}
+		}
+		out, _ := json.Marshal(map[string]any{"value": value, "url": "https://gemini.google.com/app", "title": "Gemini"})
+		return wire.BrowserRunResult{Backend: "ego", Output: string(out)}, nil
+	})
+
+	// Seed one legacy pre-0.7.15 account and one 0.7.15/0.7.16 "Name (email)" auto account before pairing new ones.
+	ctx := context.Background()
+	space, _ := club.Space(ctx, core.DefaultSpace)
+	now := time.Now().UnixMilli()
+	for _, seed := range []store.Account{
+		{
+			AccountID: "a_old_legacy", Provider: providerGemini, DisplayName: "Gemini · Legacy One",
+			NameSource: names.SourceAuto, ExternalAccountID: "gemini:legacy.one@example.com",
+			Status: protocol.AccountActive, AssistantControl: string(core.ControlOff), CreatedAt: now - 2000, UpdatedAt: now - 2000,
+		},
+		{
+			AccountID: "a_old_0716", Provider: providerGemini, DisplayName: "Gemini · Rowan (rowan@example.com)",
+			NameSource: names.SourceAuto, ExternalAccountID: "gemini:rowan@example.com",
+			Status: protocol.AccountActive, AssistantControl: string(core.ControlOff), CreatedAt: now - 1000, UpdatedAt: now - 1000,
+		},
+	} {
+		if err := space.Store().InsertAccount(ctx, seed); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	discRes := act(t, h, pageState{Page: pageBrowserPair, Provider: providerGemini}, actBrowserDiscover, map[string]string{fieldMachine: "mac-mini|ego"})
+	stDisc := stateFrom(t, discRes.View)
+	selAll, _ := json.Marshal([]string{"alpha@example.com", "beta1@example.com", "beta2@example.com", "noname@example.com"})
+	pairRes := act(t, h, stDisc, actBrowserPair, map[string]string{
+		fieldMachine:        "mac-mini|ego",
+		fieldGeminiAccounts: string(selAll),
+	})
+	if pairRes.View == nil || !strings.Contains(pairRes.Toast, "已添加 4 个账号") {
+		t.Fatalf("serial pair 4 accounts = %+v", pairRes)
+	}
+	mu.Lock()
+	gotMax := maxInFlight
+	mu.Unlock()
+	if gotMax != 1 {
+		t.Fatalf("batch Gemini pairing max in-flight browser.run = %d, want 1 (strictly serial)", gotMax)
+	}
+
+	// Every row in Home and Accounts lists (zh-Hans and en) must have a clean title (no email in title) and the full
+	// email in its subtitle, with disambiguated numbering for Twin Name (1) / Twin Name (2).
+	wantRows := map[string]string{
+		"legacy.one@example.com": "Gemini · Legacy One",
+		"rowan@example.com":      "Gemini · Rowan",
+		"alpha@example.com":      "Gemini · Alpha",
+		"beta1@example.com":      "Gemini · Twin Name (1)",
+		"beta2@example.com":      "Gemini · Twin Name (2)",
+		"noname@example.com":     "Gemini · noname",
+	}
+	for _, ui := range []struct{ id, placement string }{
+		{HomeUI, wire.PlacementNavPage},
+		{AccountsUI, wire.PlacementPluginPage},
+	} {
+		for _, loc := range []string{"zh-Hans", "en"} {
+			raw, v := renderRaw(t, h, ui.id, ui.placement, loc, 11, pageState{})
+			if err := exttest.CheckView(raw, false); err != nil {
+				t.Fatalf("%s %s exttest.CheckView: %v", ui.id, loc, err)
+			}
+			if loc == "zh-Hans" {
+				noJargon(t, ui.id+" unified list", v)
+			}
+			matched := map[string]string{}
+			for _, sec := range v.Sections {
+				for _, it := range sec.Items {
+					if it.Type != "row" || !strings.HasPrefix(it.Key, "acct-") {
+						continue
+					}
+					if strings.Contains(it.Title, "@") {
+						t.Errorf("%s %s row title contains raw email: %+v", ui.id, loc, it)
+					}
+					for em := range wantRows {
+						if strings.Contains(it.Subtitle, em) {
+							matched[em] = it.Title
+						}
+					}
+				}
+			}
+			for em, wantTitle := range wantRows {
+				if matched[em] != wantTitle {
+					t.Errorf("%s %s email %s -> title %q, want %q (all=%v)", ui.id, loc, em, matched[em], wantTitle, matched)
+				}
+			}
+		}
 	}
 }

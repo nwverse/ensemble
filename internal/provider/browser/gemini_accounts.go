@@ -129,21 +129,23 @@ func geminiLegacyTarget() geminiAccountTarget {
 	}
 }
 
-// geminiAccountAlias formats the display alias returned by Verify so users immediately see the Google email
-// alongside the display name ("Ada Lovelace (ada@example.com)"), or the email alone when no name is present.
+// geminiAccountAlias formats the display alias returned by Verify: the Google profile name on its own when present
+// (so titles stay clean like "Gemini · Ada Lovelace"), falling back to the email address when no distinct name is
+// available. The full Google email is always exposed via ExternalAccountID ("gemini:<email>") for subtitles and detail
+// pages so mobile list titles never duplicate or truncate the email.
 func geminiAccountAlias(name, email string) string {
 	email = normalizeEmail(email)
 	name = strings.TrimSpace(name)
 	if name == "" || strings.EqualFold(name, email) {
 		return email
 	}
-	if email == "" {
-		return name
+	switch strings.ToLower(name) {
+	case "gemini", "google", "google gemini":
+		if email != "" {
+			return email
+		}
 	}
-	if strings.Contains(strings.ToLower(name), email) {
-		return name
-	}
-	return name + " (" + email + ")"
+	return name
 }
 
 // geminiAccountInfoJS defines in-page helpers for reading the current Google /u/<n> prefix, numeric authuser index,
@@ -417,17 +419,26 @@ func DiscoverGeminiAccounts(ctx context.Context, drv Driver, machineID, backend 
 	if machineID == "" {
 		return nil, &provider.Error{Code: provider.CodeAuthFailed}
 	}
+	timeout := 45 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < timeout {
+			timeout = max(rem, time.Second)
+		}
+	}
 	res, err := drv.Run(ctx, RunRequest{
 		MachineID: machineID,
 		Backend:   backend,
 		Slot:      geminiProbeSlot,
 		Script:    geminiDiscoverScript(),
-		TimeoutMS: int((45 * time.Second) / time.Millisecond),
+		TimeoutMS: int(timeout / time.Millisecond),
 	})
 	if err != nil {
-		return nil, &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+		return nil, classifyDriverError(ctx, err)
 	}
 	if strings.TrimSpace(res.Error) != "" {
+		if isBrowserTimeoutOrBusy(res.Error) {
+			return nil, &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+		}
 		return nil, &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	payload := scriptValue(res.Output)

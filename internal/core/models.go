@@ -255,10 +255,17 @@ func (s *Space) RefreshAccountModels(ctx context.Context, p protocol.AccountPara
 		return protocol.Account{}, protocol.Failure("NOT_PAIRED", "account has no credential")
 	}
 	cat, err := callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (provider.ModelCatalog, error) {
-		return ml.ListModels(ctx, c)
+		var out provider.ModelCatalog
+		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
+			var lerr error
+			out, lerr = ml.ListModels(ctx, c)
+			return lerr
+		})
+		return out, err
 	})
 	if err != nil {
-		return protocol.Account{}, protocol.Failure(provider.CodeOf(err), "list models failed: "+provider.CodeOf(err))
+		code := provider.CodeOf(err)
+		return protocol.Account{}, protocol.Failure(code, "list models failed: "+code).Because(code)
 	}
 	if _, err := s.recordModelCatalog(ctx, acct.AccountID, cat); err != nil {
 		return protocol.Account{}, err
@@ -269,7 +276,7 @@ func (s *Space) RefreshAccountModels(ctx context.Context, p protocol.AccountPara
 
 // refreshModels best-effort refreshes an account's cached model catalog during sync, throttled by modelRefreshTTLMs
 // unless force is true (manual sync). Returns true when the visible catalog changed.
-func (s *Space) refreshModels(ctx context.Context, accountID string, adapter provider.Adapter, cred string, force bool) bool {
+func (s *Space) refreshModels(ctx context.Context, accountID string, adapter provider.Adapter, cred string, force, high bool) bool {
 	ml, ok := adapter.(provider.ModelLister)
 	if !ok || !provider.SupportsModels(adapter) {
 		return false
@@ -280,7 +287,12 @@ func (s *Space) refreshModels(ctx context.Context, accountID string, adapter pro
 			return false
 		}
 	}
-	cat, err := ml.ListModels(ctx, cred)
+	var cat provider.ModelCatalog
+	err := s.withBrowserOp(ctx, adapter, cred, accountID, high, func() error {
+		var lerr error
+		cat, lerr = ml.ListModels(ctx, cred)
+		return lerr
+	})
 	if err != nil {
 		s.log().Debug("refresh models skipped", "space", s.name, "account", accountID, "code", provider.CodeOf(err))
 		return false

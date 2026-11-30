@@ -42,6 +42,13 @@ type Options struct {
 	// WatchLimit is how long a provider's push stays open after a send; 0 is DefaultWatchLimit, negative turns
 	// watching off.
 	WatchLimit time.Duration
+	// BrowserSyncStagger is the minimum quiet gap between background syncs of different browser-backed accounts
+	// sharing the same computer's browser; 0 uses DefaultBrowserSyncStagger, negative turns staggering off
+	// (per-machine browser serialization still applies).
+	BrowserSyncStagger time.Duration
+	// AsyncInitialSyncDelay is the quiet delay before asynchronous post-pairing background syncs start; 0 uses
+	// DefaultAsyncInitialSyncDelay, negative starts immediately.
+	AsyncInitialSyncDelay time.Duration
 	// OnClose runs once, at the end of the first Close, when nothing the club runs is left: a shell releases there
 	// what OpenSpace opened (a data directory). A later or concurrent Close returns after it.
 	OnClose func()
@@ -58,10 +65,11 @@ const DefaultPollInterval = 60 * time.Second
 
 // Club is one club: its spaces and their events.
 type Club struct {
-	opts   Options
-	events broker
-	ctx    context.Context
-	stop   context.CancelFunc
+	opts         Options
+	events       broker
+	browserGates *browserGates
+	ctx          context.Context
+	stop         context.CancelFunc
 
 	mu      sync.Mutex
 	spaces  map[string]*Space
@@ -91,8 +99,31 @@ func New(opts Options) *Club {
 	if opts.WatchLimit == 0 {
 		opts.WatchLimit = DefaultWatchLimit
 	}
+	stagger := opts.BrowserSyncStagger
+	if stagger == 0 {
+		stagger = DefaultBrowserSyncStagger
+	} else if stagger < 0 {
+		stagger = 0
+	}
+	if opts.AsyncInitialSyncDelay == 0 {
+		opts.AsyncInitialSyncDelay = DefaultAsyncInitialSyncDelay
+	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Club{opts: opts, ctx: ctx, stop: stop, spaces: map[string]*Space{}, timers: map[*time.Timer]struct{}{}}
+	return &Club{
+		opts:         opts,
+		browserGates: newBrowserGates(stagger, nil),
+		ctx:          ctx,
+		stop:         stop,
+		spaces:       map[string]*Space{},
+		timers:       map[*time.Timer]struct{}{},
+	}
+}
+
+func (c *Club) asyncInitialSyncDelay() time.Duration {
+	if c.opts.AsyncInitialSyncDelay < 0 {
+		return 0
+	}
+	return c.opts.AsyncInitialSyncDelay
 }
 
 // Registry is the club's providers.
