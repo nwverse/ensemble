@@ -256,6 +256,19 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 	a.noteAuthUser(target.cred, r.AuthUser)
 	prefix := target.effectivePrefix(r.AuthUser)
 	sid := strings.TrimPrefix(strings.TrimSpace(r.Conversation), "c_")
+	if r.Sent && sid == "" {
+		// The command's own turn was seen on the page, but the new computer conversation's id never resolved from
+		// the address (and the script no longer guesses it from a same-text older task). Do not report a session or
+		// turn: the caller maps this to Unconfirmed so the owner is told not to resend blindly, and the account sync
+		// discovers the new computer task from Gemini's own task list (and COMP_KEY is only written once the address
+		// id is known). This mirrors geminiSite.createSession's START_UNCONFIRMED mapping.
+		return provider.ComputerRunResult{
+			Status:     provider.Unconfirmed,
+			DurationMs: dur,
+			Answered:   r.Answered,
+			Error:      provider.CodeStartUnconfirmed,
+		}, nil
+	}
 	sessionURL := ""
 	if sid != "" {
 		sessionURL = geminiAppURL(prefix, sid)
@@ -277,7 +290,16 @@ func (geminiSite) runComputer(ctx context.Context, a *Adapter, credential, comma
 	}, nil
 }
 
-// geminiComputerRunScript sends a prompt into the dedicated remote-computer task conversation on the default account.
+// geminiComputerRunScript sends a prompt into the dedicated remote-computer task conversation on the default
+// account (the multi-account entry point is geminiComputerRunScriptFor, keyed by target.computerKey). It switches
+// any new conversation to 任务 (Tasks, data-value="40") mode, waits for the remote computer's answer, and reads the
+// answer back from hNvQHb. It never reads or writes geminiMainKey.
+//
+// Identity is address-only, mirroring geminiStartTaskScript after PR #71: the new conversation's id is taken from
+// the current page address (including the /u/<n>/app/<id> multi-account shape) before the answer wait and checked
+// again after it; the turn is read from that conversation's record. If no address-confirmed id exists, the script
+// returns empty conversation/turn instead of scanning recent tasks for an older one carrying the same command text.
+// A reused COMP_KEY conversation keeps its existing reuse path.
 func geminiComputerRunScript(text string) string {
 	return geminiComputerRunScriptFor(geminiLegacyTarget(), text)
 }
@@ -465,8 +487,11 @@ if (!went(now)) {
   }
   return { sent: false, clicked };
 }
-// 5. Persist the new remote-computer conversation id in COMP_KEY before waiting for the answer.
-const pathID = async () => ((await look()).path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+// 5. Persist the new remote-computer conversation id in COMP_KEY before waiting for the answer. The current address
+// is the only identity that ties this send to its conversation: a recent task carrying the same command text is a
+// different conversation and must never be bound to this start (the same silent misbinding fixed for the Task-mode
+// starter in PR #71).
+const pathID = async () => ((await look()).path.match(/\/(?:u\/\d+\/)?app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
 let kept = "";
 if (isNew) {
   for (let i = 0; i < 10 && !kept && left() > 0; i++) {
@@ -476,7 +501,21 @@ if (isNew) {
   if (kept) await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [COMP_KEY, kept]).catch(() => {});
 }
 const answered = await waitIdle(Math.min(ARGS0.answerWaitMs, left() - 8000));
-const found = await page.evaluate(async ([want, fresh]) => {
+// The address can lag the send (Gemini assigns the conversation id after the first turn lands): check it again
+// after the answer, as geminiStartTaskScript does, and persist the id once it appears.
+if (isNew && !kept) {
+  for (let i = 0; i < 10 && !kept && left() > 0; i++) {
+    kept = await pathID();
+    if (!kept) await sleep(500);
+  }
+  if (kept) await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [COMP_KEY, kept]).catch(() => {});
+}
+// 6. Name the turn only from the conversation the current address names. With no address-confirmed id the run
+// returns empty conversation/turn; the Go caller maps that to Unconfirmed and the account sync discovers the new
+// computer task from Gemini's own task list. There is deliberately no __allTasks same-text fallback: an older
+// computer task can carry the identical command prompt. The non-fresh reuse path still reads the kept COMP_KEY
+// conversation from the address (and falls back to the stored id).
+const found = await page.evaluate(async (want) => {
 %s
   const n = t => String(t || "").replace(/\s+/g, " ").trim();
   const turnOf = async (conv) => {
@@ -488,20 +527,17 @@ const found = await page.evaluate(async ([want, fresh]) => {
     return { turn: String(t[0][1] || ""), answer };
   };
   try {
-    let conv = (String(location.pathname).match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+    const conv = (String(location.pathname).match(/\/(?:u\/\d+\/)?app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
     if (conv) {
       const hit = await turnOf(conv);
       return { conv, turn: (hit && hit.turn) || "", answer: (hit && hit.answer) || "" };
     }
-    if (!fresh) return { conv: "", turn: "", answer: "" };
-    for (const c of await __allTasks(5)) {
-      const hit = await turnOf(c.id);
-      if (hit && hit.turn) return { conv: c.id, turn: hit.turn, answer: hit.answer || "" };
-    }
   } catch (e) {}
   return { conv: "", turn: "", answer: "" };
-}, [want, isNew]).catch(() => ({ conv: "", turn: "", answer: "" }));
-const conv = found.conv || kept || target;
+}, want).catch(() => ({ conv: "", turn: "", answer: "" }));
+// For a new start the stored target is the previous (possibly deleted) key, never this run's conversation; only
+// an address-confirmed id (found/kept) may name it. For a reused computer key target is the conversation itself.
+const conv = found.conv || kept || (isNew ? "" : target);
 const turn = found.turn || "";
 let answer = found.answer || "";
 if (isNew && conv && conv !== kept) {

@@ -161,6 +161,106 @@ func TestGeminiComputerRunScriptUsesTaskModeAndIsolatesFromMain(t *testing.T) {
 	}
 }
 
+// The computer start script must bind a fresh run only to the conversation the current address names. Unlike the
+// task starter (fixed in #71), the WebShell starter still scanned __allTasks(5) for an older task carrying the same
+// command text when the address id was missing after the answer; that could bind the new command to an old computer
+// task and even overwrite ensemble.gemini.computer with the old id. The fallback loop is gone.
+func TestGeminiComputerRunScriptHasNoRecentTaskSameTextFallback(t *testing.T) {
+	script := geminiComputerRunScript("echo webshell-identity-check")
+	if strings.Contains(script, "for (const c of await __allTasks(5))") {
+		t.Fatal("computer start script still falls back to a recent same-text task scan")
+	}
+}
+
+// A brand-new computer conversation whose address never shows the new id (the id wait timed out and the post-answer
+// address read is still /app) while __allTasks lists an older computer task with the same command text and a turn:
+// the run must come back unbound (empty conversation/turn) and must not overwrite COMP_KEY with the old task.
+func TestGeminiComputerRunScriptDoesNotBindAnOlderSameTextTask(t *testing.T) {
+	const oldComputer = "comp_old_same_text_01"
+	r := runGeminiScript(t, geminiComputerRunScript("echo webshell-identity-check"), geminiPage{
+		Href:        "https://gemini.google.com/app",
+		Storage:     map[string]string{geminiMainKey: "main_chat_c0ffee"},
+		ClickTakes:  true,
+		AnswerLooks: 2,
+		RecentID:    oldComputer,
+		Record:      "r_old_comp_turn",
+		RecordAt:    1795681449152,
+		Answer:      "```text\nold computer output\n```",
+	})
+	if r.Value["sent"] != true {
+		t.Fatalf("the command should have been sent and its own turn seen: %+v", r.Value)
+	}
+	if r.Value["conversation"] != "" || r.Value["id"] != "" {
+		t.Fatalf("unresolved new computer address was bound to an older same-text task: conversation=%v id=%v (full=%+v)",
+			r.Value["conversation"], r.Value["id"], r.Value)
+	}
+	if got := r.Storage[geminiComputerKey]; got != "" {
+		t.Fatalf("%s overwritten with %q, want it untouched", geminiComputerKey, got)
+	}
+	if r.Storage[geminiMainKey] != "main_chat_c0ffee" {
+		t.Fatalf("main key was disturbed: %q", r.Storage[geminiMainKey])
+	}
+	if r.called("sent ") != 1 {
+		t.Fatalf("the command must be sent exactly once: %v", r.Calls)
+	}
+}
+
+// The new computer conversation's address can appear late (after the first id wait exhausted): the post-answer
+// address re-check finds it and binds the turn to that address even though an older same-text computer task is
+// present in __allTasks.
+func TestGeminiComputerRunScriptWaitsForLateComputerAddress(t *testing.T) {
+	const computer = "comp_delayed_1234"
+	r := runGeminiScript(t, geminiComputerRunScript("df -h"), geminiPage{
+		Href:            "https://gemini.google.com/app",
+		ClickTakes:      true,
+		AnswerLooks:     2,
+		NewID:           computer,
+		NewIDAfterLooks: 13,
+		RecentID:        "comp_old_same_text_01",
+		Record:          "r_new_comp_turn",
+		RecordAt:        1795681464152,
+		Answer:          "```text\n/dev/root 49G 8.0G 41G 17% /\n```",
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != computer || r.Value["id"] != "r_new_comp_turn" {
+		t.Fatalf("late address binding = %+v", r.Value)
+	}
+	if r.Storage[geminiComputerKey] != computer {
+		t.Fatalf("%s = %q, want %s", geminiComputerKey, r.Storage[geminiComputerKey], computer)
+	}
+	if r.called("sent ") != 1 {
+		t.Fatalf("the command must be sent exactly once: %v", r.Calls)
+	}
+}
+
+// When the script saw the command's own turn but could not name the new conversation from the address (the fixed
+// script returns empty conversation/turn instead of a same-text older task), RunComputer maps the run to
+// Unconfirmed with START_UNCONFIRMED and no session/turn id, so the extension tells the owner to check the session
+// rather than reporting a bound result.
+func TestGeminiRunComputerUnconfirmedWhenAddressUnresolved(t *testing.T) {
+	ctx := context.Background()
+	cred := EncodeCredential(Credential{MachineID: "mac-1"})
+	fd := &fakeDriver{answer: func(RunRequest) (RunResult, error) {
+		return hubOutput(t, map[string]any{
+			"sent":         true,
+			"clicked":      true,
+			"answered":     true,
+			"id":           "",
+			"conversation": "",
+			"answer":       "old computer output",
+		}), nil
+	}}
+	res, err := New(SiteGeminiTasks, fd).RunComputer(ctx, cred, "echo webshell-identity-check")
+	if err != nil {
+		t.Fatalf("RunComputer should report the unconfirmed outcome, not an error: %v", err)
+	}
+	if res.Status != provider.Unconfirmed || res.SessionID != "" || res.SessionURL != "" || res.TurnID != "" {
+		t.Fatalf("unresolved address result = %+v, want Unconfirmed with no session/turn", res)
+	}
+	if res.Error != provider.CodeStartUnconfirmed {
+		t.Fatalf("res.Error = %q, want %s", res.Error, provider.CodeStartUnconfirmed)
+	}
+}
+
 func TestGeminiRunComputerAndExtractOutput(t *testing.T) {
 	ctx := context.Background()
 	cred := EncodeCredential(Credential{MachineID: "mac-1"})
