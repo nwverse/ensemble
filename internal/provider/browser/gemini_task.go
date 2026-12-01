@@ -73,6 +73,7 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tex
 	model := strings.TrimSpace(opts.Model)
 	var r struct {
 		Error        string `json:"error"`
+		Cause        string `json:"cause"`
 		Sent         bool   `json:"sent"`
 		Clicked      bool   `json:"clicked"`
 		Answered     bool   `json:"answered"`
@@ -97,8 +98,16 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tex
 		return provider.RemoteSession{}, provider.SendResult{}, geminiError(r.Error)
 	case "task mode":
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeTaskMode}
-	case "busy", "not sent":
-		// Nothing went out: it can be started again.
+	case "busy":
+		// Nothing went out (the primary tab was still writing an answer and could not isolate into a separate page):
+		// retryable browser busy, not an upstream Gemini failure.
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+	case "not sent":
+		// Nothing went out: it can be started again. Classify page/selector timeouts as BROWSER_BUSY rather than
+		// swallowing them into a generic UPSTREAM_ERROR.
+		if isBrowserTimeoutOrBusy(r.Cause) {
+			return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+		}
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	default:
 		if !r.Sent {
@@ -139,11 +148,11 @@ func (geminiSite) createSession(ctx context.Context, a *Adapter, credential, tex
 	return sess, res, nil
 }
 
-// geminiTaskModeJS defines taskMode(): whether the composer's 任务 switch (TASK_MODE) is the selected one ("on"),
+// geminiTaskModeJS defines taskMode(p): whether the composer's 任务 switch (TASK_MODE) is the selected one ("on"),
 // shown but not selected ("off") or not on the page ("missing"). Selected is its button pressed, or its segment
 // marked selected (testdata/gemini/new-chat.html).
 const geminiTaskModeJS = `
-const taskMode = () => page.evaluate((sel) => {
+const taskMode = (p) => (p || page).evaluate((sel) => {
   const b = document.querySelector(sel);
   if (!b) return "missing";
   if (typeof b.getAttribute === "function" && b.getAttribute("aria-pressed") === "true") return "on";
@@ -166,7 +175,9 @@ func geminiStartTaskScriptFor(target geminiAccountTarget, title, text string, at
 
 // geminiStartTaskScriptWithModelFor opens a new conversation for target (/u/<n>/app with strict email verification and
 // index drift healing for multi-account bindings), switches it to 任务 mode, selects model (when non-empty) and
-// verifies both Task mode and model before sending text as its first message.
+// verifies both Task mode and model before sending text as its first message. When the account's primary tab is busy
+// (e.g. an earlier long-running Gemini Task is still active in it) and task.newPage is available, the new task starts
+// in an isolated temporary page that is closed on exit so the running task is undisturbed and consecutive starts succeed.
 func geminiStartTaskScriptWithModelFor(target geminiAccountTarget, title, text, model string, at int64) string {
 	args, _ := json.Marshal(map[string]any{
 		"text":         text,
@@ -187,11 +198,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const T0 = Date.now();
 const left = () => Math.max(0, ARGS0.budgetMs - (Date.now() - T0));
 const norm = t => String(t || "").replace(/\s+/g, " ").trim();
-const onGemini = async () => /^https:\/\/gemini\.google\.com\//.test(String(await Promise.resolve().then(() => page.url()).catch(() => "")));
-const busy = () => page.evaluate((stop) => !!document.querySelector(stop), STOP).catch(() => false);
-const waitIdle = async (ms) => {
-  const end = Date.now() + Math.min(ms, left());
-  while (await busy()) {
+const onGemini = async (p) => /^https:\/\/gemini\.google\.com\//.test(String(await Promise.resolve().then(() => p.url()).catch(() => "")));
+const busy = (p) => p.evaluate((stop) => !!document.querySelector(stop), STOP).catch(() => false);
+const waitIdle = async (p, ms) => {
+  const end = Date.now() + Math.min(Math.max(0, ms), left());
+  while (await busy(p)) {
     if (Date.now() >= end) return false;
     await sleep(1000);
   }
@@ -200,22 +211,39 @@ const waitIdle = async (ms) => {
 %s
 %s
 %s
+const hasNewPage = typeof task !== "undefined" && task && typeof task.newPage === "function";
+let wp = page;
+let tempPage = false;
+try {
 let resolvedAuthUser = null;
 // Steps 1 to 3 type nothing: whatever fails there (a page that does not load, no composer, wrong account) did not send.
 const prep = await (async () => {
 try {
-// 1. Not under an answer being written in this tab.
-if ((await onGemini()) && !(await waitIdle(30000))) return { error: "busy" };
+// 1. Do not disturb an active answer or long-running task in the primary tab. When it is busy on Gemini and
+// task.newPage() is available, isolate the new task start in a fresh page; otherwise wait briefly before refusing.
+if ((await onGemini(page)) && (await busy(page))) {
+  if (hasNewPage) {
+    try {
+      wp = await task.newPage();
+      tempPage = true;
+    } catch (e) {
+      wp = page;
+      tempPage = false;
+    }
+  }
+  if (!tempPage && !(await waitIdle(page, 30000))) return { error: "busy" };
+}
 // 2. A new conversation in the target account.
 if (ARGS0.scoped) {
-  const acct = await __ensureGeminiAccount(page, ARGS0.targetEmail, ARGS0.authUser, "/app", false);
+  const acct = await __ensureGeminiAccount(wp, ARGS0.targetEmail, ARGS0.authUser, "/app", false);
   if (!acct || acct.error) return { error: (acct && acct.error) || "auth" };
   resolvedAuthUser = acct.authUser;
 } else {
-  await page.goto("https://gemini.google.com/app");
-  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  await wp.goto("https://gemini.google.com/app");
+  await wp.waitForLoadState("domcontentloaded").catch(() => {});
+  await __waitGeminiReady(wp, 5000);
 }
-const signedIn = await page.evaluate(([wantEmail, wantAuthUser]) => {
+const signedIn = await wp.evaluate(([wantEmail, wantAuthUser]) => {
 %s
 %s
   if (__humanCheck()) return "human check";
@@ -230,7 +258,7 @@ const signedIn = await page.evaluate(([wantEmail, wantAuthUser]) => {
   return "ok";
 }, [ARGS0.targetEmail, resolvedAuthUser]);
 if (signedIn !== "ok") return { error: signedIn };
-const look = () => page.evaluate(([sel, query, queryText]) => {
+const look = () => wp.evaluate(([sel, query, queryText]) => {
   const qs = [...document.querySelectorAll(query)];
   const lastQ = qs[qs.length - 1];
   const lines = lastQ ? [...lastQ.querySelectorAll(queryText)] : [];
@@ -241,19 +269,32 @@ const look = () => page.evaluate(([sel, query, queryText]) => {
     path: String(location.pathname),
   };
 }, [SEL, QUERY, QUERY_TEXT]);
-await page.waitForSelector("loc=css:" + SEL, { state: "visible", timeout: 15000 });
+await wp.waitForSelector("loc=css:" + SEL, { state: "visible", timeout: 15000 });
+// Ensure we actually landed on a fresh /app page rather than staying on an earlier conversation route.
+let initial = await look();
+if (/\/app\/[A-Za-z0-9_-]{8,}/.test(initial.path) || initial.turns > 0) {
+  const freshURL = ARGS0.scoped && resolvedAuthUser !== null && resolvedAuthUser >= 0
+    ? ("https://gemini.google.com/u/" + resolvedAuthUser + "/app")
+    : "https://gemini.google.com/app";
+  await wp.goto(freshURL);
+  await wp.waitForLoadState("domcontentloaded").catch(() => {});
+  await __waitGeminiReady(wp, 5000);
+  await wp.waitForSelector("loc=css:" + SEL, { state: "visible", timeout: 15000 });
+  initial = await look();
+}
+const prevConvID = (initial.path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
 // 3. 任务 mode, or nothing.
-let mode = await taskMode();
+let mode = await taskMode(wp);
 for (let i = 0; i < 10 && mode === "missing" && left() > 0; i++) {
   await sleep(500);
-  mode = await taskMode();
+  mode = await taskMode(wp);
 }
 if (mode === "missing") return { error: "task mode", mode };
 if (mode !== "on") {
-  const switched = await page.click("loc=css:" + TASK_MODE, { timeout: 3000 }).then(() => true).catch(() => false);
+  const switched = await wp.click("loc=css:" + TASK_MODE, { timeout: 3000 }).then(() => true).catch(() => false);
   if (!switched) return { error: "task mode", mode };
   for (let i = 0; i < 10 && left() > 0; i++) {
-    mode = await taskMode();
+    mode = await taskMode(wp);
     if (mode === "on") break;
     await sleep(500);
   }
@@ -262,19 +303,20 @@ if (mode !== "on") {
 // 3.5. Target model (if requested), strictly after Task mode so switching modes never resets it.
 let selectedModel = "";
 if (ARGS0.model) {
-  const picked = await __selectGeminiModel(page, ARGS0.model, left);
+  const picked = await __selectGeminiModel(wp, ARGS0.model, left);
   if (!picked || picked.error) return { error: (picked && picked.error) || "model unavailable", detail: picked && picked.detail };
   selectedModel = picked.model || ARGS0.model;
   // Selecting a model must not silently drop Task mode.
-  if ((await taskMode()) !== "on") return { error: "task mode", mode: "lost" };
+  if ((await taskMode(wp)) !== "on") return { error: "task mode", mode: "lost" };
 }
-return { look, selectedModel };
+return { look, selectedModel, prevConvID };
 } catch (e) {
   return { error: "not sent", cause: String((e && e.message) || e) };
 }
 })();
 if (prep.error) return prep;
 const look = prep.look;
+const prevConvID = prep.prevConvID || "";
 let selectedModel = prep.selectedModel || "";
 // 4. Type and send.
 const settle = async () => {
@@ -287,8 +329,8 @@ const settle = async () => {
   }
 };
 const setDraft = async (t) => {
-  await page.click("loc=css:" + SEL).catch(() => {});
-  await page.evaluate((sel) => {
+  await wp.click("loc=css:" + SEL).catch(() => {});
+  await wp.evaluate((sel) => {
     const el = document.querySelector(sel);
     if (!el) return;
     el.focus();
@@ -299,7 +341,7 @@ const setDraft = async (t) => {
     s.addRange(r);
     document.execCommand("delete");
   }, SEL);
-  if (t) await page.keyboard.insertText(t);
+  if (t) await wp.keyboard.insertText(t);
   await sleep(400);
   return norm((await look()).draft) === norm(t);
 };
@@ -313,12 +355,12 @@ if (!ready) {
   await setDraft("");
   return { error: "not sent" };
 }
-if ((await taskMode()) !== "on") {
+if ((await taskMode(wp)) !== "on") {
   await setDraft("");
   return { error: "task mode", mode: "lost" };
 }
 if (ARGS0.model) {
-  const chk = await __verifyGeminiModel(page, selectedModel || ARGS0.model);
+  const chk = await __verifyGeminiModel(wp, selectedModel || ARGS0.model);
   if (!chk.ok) {
     await setDraft("");
     return { error: "model unavailable", detail: "lost" };
@@ -327,16 +369,16 @@ if (ARGS0.model) {
 }
 const want = norm(ARGS0.text);
 const went = (now) => now.turns > 0 && norm(now.last) === want;
-const clicked = await page.click("loc=css:" + SEND, { timeout: 3000 }).then(() => true).catch(() => false);
-if (!clicked) await page.press("loc=css:" + SEL, "Enter");
+const clicked = await wp.click("loc=css:" + SEND, { timeout: 3000 }).then(() => true).catch(() => false);
+if (!clicked) await wp.press("loc=css:" + SEL, "Enter");
 let now = await look(), pressed = !clicked;
 for (let i = 0; i < 20 && left() > 0 && !went(now); i++) {
   await sleep(1000);
   now = await look();
   if (went(now)) break;
-  if (!pressed && i >= 3 && norm(now.draft).includes(want) && !(await busy())) {
+  if (!pressed && i >= 3 && norm(now.draft).includes(want) && !(await busy(wp))) {
     pressed = true;
-    await page.press("loc=css:" + SEL, "Enter").catch(() => {});
+    await wp.press("loc=css:" + SEL, "Enter").catch(() => {});
   }
 }
 if (!went(now)) {
@@ -347,7 +389,7 @@ if (!went(now)) {
   return { sent: false, clicked };
 }
 // 5. The new task's id, kept among the account's started tasks before the answer is waited for.
-const keep = (id) => page.evaluate(([k, lk, e, max]) => {
+const keep = (id) => wp.evaluate(([k, lk, e, max]) => {
 %s
 %s
   try {
@@ -358,15 +400,18 @@ const keep = (id) => page.evaluate(([k, lk, e, max]) => {
     __writeScoped(k, JSON.stringify(list));
   } catch (x) {}
 }, [STARTED_KEY, LEGACY_STARTED_KEY, { id, at: ARGS0.at, title: ARGS0.title }, ARGS0.max]).catch(() => {});
-const pathID = async () => ((await look()).path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+const pathID = async () => {
+  const id = ((await look()).path.match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+  return (id && id !== prevConvID) ? id : "";
+};
 let kept = "";
-for (let i = 0; i < 10 && !kept && left() > 0; i++) {
+for (let i = 0; i < 20 && !kept && left() > 0; i++) {
   kept = await pathID();
   if (!kept) await sleep(500);
 }
 if (kept) await keep(kept);
-const answered = await waitIdle(Math.min(ARGS0.answerWaitMs, left() - 8000));
-const found = await page.evaluate(async ([want, since]) => {
+const answered = await waitIdle(wp, Math.min(ARGS0.answerWaitMs, Math.max(0, left() - 8000)));
+const found = await wp.evaluate(async ([want, since, prevConvID]) => {
 %s
   const n = t => String(t || "").replace(/\s+/g, " ").trim();
   // The turn with this text, made since the start (since: 0 for any); "" when there is none.
@@ -378,23 +423,39 @@ const found = await page.evaluate(async ([want, since]) => {
   };
   try {
     const conv = (String(location.pathname).match(/\/app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
-    if (conv) return { conv, turn: await turnOf(conv, 0) };
-    // The address does not show the new task yet: the most recent task with this turn made since the start (an
-    // older task with the same text, still running, is not it).
-    const recent = (await __allTasks(5)).sort((a, b) => b.at - a.at);
+    if (conv && conv !== prevConvID) return { conv, turn: await turnOf(conv, 0) };
+    // The address does not show the new task yet: the most recent task (or newly created chat before sidebar
+    // reclassifies it as a task) with this turn made since the start (an older task with the same text, still
+    // running, or the main/previous conversation, is not it).
+    const skip = new Set([prevConvID, String(__mainID() || "").replace(/^c_/, "").trim()].filter(Boolean));
+    const seen = new Set();
+    const recent = [];
+    const taskList = await __allTasks(5).catch(() => []);
+    const chatList = await __tasks([1], 5).catch(() => []);
+    for (const c of [...taskList, ...chatList]) {
+      if (!c || !c.id || seen.has(c.id) || skip.has(c.id)) continue;
+      seen.add(c.id);
+      recent.push(c);
+    }
+    recent.sort((a, b) => b.at - a.at);
     for (const c of recent) {
       const turn = await turnOf(c.id, since);
       if (turn) return { conv: c.id, turn };
     }
   } catch (e) {}
   return { conv: "", turn: "" };
-}, [want, ARGS0.at - 120000]).catch(() => ({ conv: "", turn: "" }));
+}, [want, ARGS0.at - 120000, prevConvID]).catch(() => ({ conv: "", turn: "" }));
 const conv = found.conv || kept;
 if (conv && conv !== kept) await keep(conv);
 const out = { sent: true, clicked, answered, id: found.turn || "", conversation: conv };
 if (selectedModel) out.model = selectedModel;
 if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
 return out;
+} finally {
+  if (tempPage) {
+    await wp.close().catch(() => {});
+  }
+}
 `, args, target.startedKey, geminiStartedKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiTaskModeSel,
 		geminiTaskModeJS, geminiEnsureAccountHelpersJS(), geminiModelPickerHelpersJS(), geminiHumanCheckJS, geminiAccountInfoJS, geminiAccountInfoJS, geminiStorageJS, geminiPrelude)
 }

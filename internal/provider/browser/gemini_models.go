@@ -483,7 +483,10 @@ const __selectGeminiModel = async (p, targetModel, leftFn) => {
   }
   if (!st.hasButton) return { error: "model unavailable", detail: "picker missing" };
   const already = await __verifyGeminiModel(p, want);
-  if (already.ok) return { ok: true, model: already.current };
+  if (already.ok) {
+    if (st.expanded) await __closeGeminiModelMenu(p);
+    return { ok: true, model: already.current };
+  }
 
   const opened = await __openAndReadGeminiModels(p, timeLeft);
   if (opened.error) return opened;

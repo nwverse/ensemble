@@ -73,7 +73,7 @@ const (
 	// geminiSendSel is the send button, shown while the composer holds text.
 	geminiSendSel = `button[aria-label="发送"]:not([disabled]), button[aria-label="Send message" i]:not([disabled]), button.send-button:not([disabled])`
 	// geminiStopSel is the stop button, shown in place of the send button while an answer is being written.
-	geminiStopSel = `button[aria-label="停止回答"], button[aria-label="Stop response" i], button.stop`
+	geminiStopSel = `button[aria-label="停止回答"], button[aria-label="Stop response" i], button.stop, gem-icon-button.stop button`
 	// geminiQuerySel is one of the user's turns on the page.
 	geminiQuerySel = `user-query`
 	// geminiQueryTextSel is a turn's text (its lines; the turn also carries a screen reader's label with "你说").

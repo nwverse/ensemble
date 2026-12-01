@@ -38,6 +38,10 @@ type geminiModelEnv struct {
 	InitialHref      string                  `json:"initialHref"`
 	MainBusy         bool                    `json:"mainBusy"`
 	WithNewPage      bool                    `json:"withNewPage"`
+	NewPageFails     bool                    `json:"newPageFails"`
+	StickyFirstGoto  bool                    `json:"stickyFirstGoto"`
+	InitialExpanded  bool                    `json:"initialExpanded"`
+	TempBusyOnSend   bool                    `json:"tempBusyOnSend"`
 	CurrentModel     string                  `json:"currentModel"`
 	Models           []geminiModelTestOpt    `json:"models"`
 	UnrelatedOverlay bool                    `json:"unrelatedOverlay"`
@@ -50,6 +54,9 @@ type geminiModelEnv struct {
 	Turns            []string                `json:"turns"`
 	NewID            string                  `json:"newId"`
 	Record           string                  `json:"record"`
+	RecordAtSec      int64                   `json:"recordAtSec"`
+	SidebarChats     []geminiTask            `json:"sidebarChats"`
+	SidebarTasks     []geminiTask            `json:"sidebarTasks"`
 	Storage          map[string]string       `json:"storage"`
 }
 
@@ -59,6 +66,10 @@ type geminiModelRun struct {
 	TempClosed   bool              `json:"tempClosed"`
 	MenuExpanded bool              `json:"menuExpanded"`
 	CurrentModel string            `json:"currentModel"`
+	MainHref     string            `json:"mainHref"`
+	TempHref     string            `json:"tempHref"`
+	TempModel    string            `json:"tempModel"`
+	TempTurns    []string          `json:"tempTurns"`
 	Draft        string            `json:"draft"`
 	Turns        []string          `json:"turns"`
 	Storage      map[string]string `json:"storage"`
@@ -259,21 +270,32 @@ const bindDOM = (st) => {
     const body = String((opts && opts.body) || "");
     let payload = null;
     if (body.includes("hNvQHb") && ENV.record) {
-      payload = [[[["c_x", ENV.record], null, [[st.turns[st.turns.length - 1]]], [], [1, 0]]]];
+      const ts = ENV.recordAtSec || 1;
+      payload = [[[["c_x", ENV.record], null, [[st.turns[st.turns.length - 1]]], [], [ts, 0]]]];
     }
-    if (body.includes("MaZiqc")) payload = [null, null, []];
+    if (body.includes("MaZiqc")) {
+      const isPlainChats = body.includes("%5B1%5D") || body.includes("[1]");
+      const srcList = isPlainChats ? (ENV.sidebarChats || []) : (ENV.sidebarTasks || []);
+      const rows = srcList.map(c => ["c_" + c.id, c.title || "", null, null, null, [Math.floor((c.at || 0) / 1000), 0]]);
+      payload = [null, null, rows];
+    }
     const text = ")]}'\n" + JSON.stringify([["wrb.fr", body.includes("hNvQHb") ? "hNvQHb" : "MaZiqc", JSON.stringify(payload)]]);
     return { status: 200, ok: true, url: String(url), text: async () => text };
   };
 };
 
+let stickyGotoUsed = false;
 const makePage = (st) => ({
   goto: async u => {
     calls.push((st.isTemp ? "temp:" : "") + "goto " + u);
+    if (ENV.stickyFirstGoto && !stickyGotoUsed) {
+      stickyGotoUsed = true;
+      return;
+    }
     const { prof } = profileFor(u);
     if (prof && prof.redirectTo) st.href = prof.redirectTo;
     else st.href = u;
-    st.menuExpanded = false;
+    st.menuExpanded = !!ENV.initialExpanded;
     if (/\/app\/?$/.test(new URL(st.href).pathname)) {
       st.turns = [];
       st.mode = ENV.taskModeOn ? 40 : 0;
@@ -311,6 +333,7 @@ const makePage = (st) => ({
       calls.push((st.isTemp ? "temp:" : "") + "sent:" + st.currentModel);
       st.turns.push(st.draft);
       st.draft = "";
+      if (st.isTemp && ENV.tempBusyOnSend) st.busy = true;
       const u = new URL(st.href);
       if (/\/app\/?$/.test(u.pathname) && ENV.newId) {
         const m = u.pathname.match(/^(\/u\/\d+)/);
@@ -331,6 +354,10 @@ const makePage = (st) => ({
       st.draft += t;
       if (ENV.modelLostOnType) st.currentModel = "Hydrogen";
     },
+    press: async key => {
+      calls.push((st.isTemp ? "temp:" : "") + "keyboard.press " + key);
+      if (key === "Escape") st.menuExpanded = false;
+    },
   },
   close: async () => { st.closed = true; calls.push("temp:close"); },
 });
@@ -339,6 +366,7 @@ const page = makePage(mainState);
 const task = ENV.withNewPage ? {
   newPage: async () => {
     calls.push("task.newPage");
+    if (ENV.newPageFails) throw new Error("newPage unavailable");
     tempState = makePageState("about:blank", true);
     return makePage(tempState);
   },
@@ -357,8 +385,12 @@ const task = ENV.withNewPage ? {
     v,
     calls,
     tempClosed: !!(tempState && tempState.closed),
-    menuExpanded: mainState.menuExpanded,
+    menuExpanded: mainState.menuExpanded || !!(tempState && tempState.menuExpanded),
     currentModel: mainState.currentModel,
+    mainHref: mainState.href,
+    tempHref: tempState ? tempState.href : "",
+    tempModel: tempState ? tempState.currentModel : "",
+    tempTurns: tempState ? tempState.turns : [],
     draft: mainState.draft,
     turns: mainState.turns,
     storage: ENV.storage,

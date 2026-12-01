@@ -25,6 +25,24 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.19 adds
+
+- **Fix consecutive Gemini task starts failing with `UPSTREAM_ERROR` while an earlier task is still running.**
+  Previously, `club.sessions.start` ran exclusively in the account's primary browser tab (`page`) and aborted with
+  `{ error: "busy" }` after waiting 30 seconds whenever a previously started long-running Gemini Task was still
+  active in that tab (with Gemini's stop button mounted), mapping `"busy"` to a misleading `UPSTREAM_ERROR`.
+  - When the primary tab is busy on Gemini and `task.newPage()` is available, `club.sessions.start` now opens an
+    isolated temporary page to create and start the new task (leaving the active task/answer in the primary tab
+    undisturbed) and always closes the temporary page on exit so consecutive starts succeed without leaking tabs.
+  - Hardens new-task preparation and discovery: retries `/app` navigation if the route stayed on an earlier
+    conversation, skips the previous conversation ID and checks sidebar plain-chat listings (`[1]`) as a fallback
+    when Gemini delays updating `location.pathname`, closes any lingering expanded model menu when already on the
+    target model, and broadens Gemini's stop-button selector (`gem-icon-button.stop button`) across locales.
+  - Maps tab-busy refusals (when `task.newPage()` is unavailable) and pre-send page/selector timeouts to retryable
+    `BROWSER_BUSY` instead of generic `UPSTREAM_ERROR`.
+
+No new permissions or configuration fields are added.
+
 ## What 0.7.18 adds
 
 - **Fix Gemini model picker mismatch and filter Thinking level items.** Gemini's redesigned model menu combines model
