@@ -40,8 +40,9 @@ type geminiModelEnv struct {
 	WithNewPage      bool                    `json:"withNewPage"`
 	NewPageFails     bool                    `json:"newPageFails"`
 	StickyFirstGoto  bool                    `json:"stickyFirstGoto"`
+	StickyAlwaysGoto bool                    `json:"stickyAlwaysGoto"`
 	InitialExpanded  bool                    `json:"initialExpanded"`
-	TempBusyOnSend   bool                    `json:"tempBusyOnSend"`
+	MainBusyOnSend   bool                    `json:"mainBusyOnSend"`
 	CurrentModel     string                  `json:"currentModel"`
 	Models           []geminiModelTestOpt    `json:"models"`
 	UnrelatedOverlay bool                    `json:"unrelatedOverlay"`
@@ -288,6 +289,9 @@ let stickyGotoUsed = false;
 const makePage = (st) => ({
   goto: async u => {
     calls.push((st.isTemp ? "temp:" : "") + "goto " + u);
+    if (ENV.stickyAlwaysGoto) {
+      return;
+    }
     if (ENV.stickyFirstGoto && !stickyGotoUsed) {
       stickyGotoUsed = true;
       return;
@@ -298,6 +302,7 @@ const makePage = (st) => ({
     st.menuExpanded = !!ENV.initialExpanded;
     if (/\/app\/?$/.test(new URL(st.href).pathname)) {
       st.turns = [];
+      st.busy = false;
       st.mode = ENV.taskModeOn ? 40 : 0;
     }
   },
@@ -333,7 +338,7 @@ const makePage = (st) => ({
       calls.push((st.isTemp ? "temp:" : "") + "sent:" + st.currentModel);
       st.turns.push(st.draft);
       st.draft = "";
-      if (st.isTemp && ENV.tempBusyOnSend) st.busy = true;
+      if (!st.isTemp && ENV.mainBusyOnSend) st.busy = true;
       const u = new URL(st.href);
       if (/\/app\/?$/.test(u.pathname) && ENV.newId) {
         const m = u.pathname.match(/^(\/u\/\d+)/);

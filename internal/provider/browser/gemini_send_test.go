@@ -116,7 +116,7 @@ const send = (how) => {
   if (/\/app\/?$/.test(new URL(href).pathname) && P.newId) href = "https://gemini.google.com/app/" + P.newId;
 };
 const page = {
-  goto: async u => { calls.push("goto " + u + (busyLooks > 0 ? " (busy)" : "")); if (P.gotoFails) throw new Error("net::ERR_TIMED_OUT"); if (u !== href) { turns = /\/app\/?$/.test(u) ? [] : turns; } if (/\/app\/?$/.test(u)) mode = P.taskModeOn ? 40 : 0; href = u; },
+  goto: async u => { calls.push("goto " + u + (busyLooks > 0 ? " (busy)" : "")); if (P.gotoFails) throw new Error("net::ERR_TIMED_OUT"); if (u !== href) { turns = /\/app\/?$/.test(u) ? [] : turns; if (/\/app\/?$/.test(u)) busyLooks = 0; } if (/\/app\/?$/.test(u)) mode = P.taskModeOn ? 40 : 0; href = u; },
   waitForLoadState: async () => {},
   waitForSelector: async () => {},
   waitForFunction: async () => {},
