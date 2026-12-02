@@ -550,7 +550,10 @@ func TestGeminiStartTaskStaleRouteRecoveryAndSidebarPlainChatFallback(t *testing
 		t.Fatalf("stale route recovery failed: val=%+v menuExpanded=%v calls=%v", staleRes.Value, staleRes.MenuExpanded, staleRes.Calls)
 	}
 
-	// 2. URL does not update after send (NewID="") and sidebar temporarily lists the new task under [1] (plain chats).
+	// 2. URL does not update after send (NewID="") even though the sidebar temporarily lists the new task under
+	// [1] (plain chats). Under the #75/#71 address-only binding (per review on #71: no __allTasks/__tasks([1])
+	// same-text/sidebar fallback, which could bind an older identical task), the start stays unconfirmed with an
+	// empty conversation rather than guessing the sidebar id; the hub's account sync discovers the task later.
 	atMs := int64(1796000060000)
 	chatFallback := runGeminiModelHarness(t, geminiStartTaskScriptWithModelFor(target, "Lagged URL task", "deploy check", "Carbon", atMs), geminiModelEnv{
 		Slots:        map[int]geminiModelSlot{0: {Email: "owner@example.com", SignedIn: true}},
@@ -571,7 +574,29 @@ func TestGeminiStartTaskStaleRouteRecoveryAndSidebarPlainChatFallback(t *testing
 			geminiMainKey: "main_chat_000001",
 		},
 	})
-	if chatFallback.Value["sent"] != true || chatFallback.Value["conversation"] != "new_task_in_chat1" || chatFallback.Value["id"] != "r_lag1" {
-		t.Fatalf("sidebar [1] fallback failed: val=%+v calls=%v", chatFallback.Value, chatFallback.Calls)
+	if chatFallback.Value["sent"] != true || chatFallback.Value["conversation"] != "" || chatFallback.Value["id"] != "" {
+		t.Fatalf("address-only binding must stay unconfirmed when the URL never resolves despite sidebar [1]: val=%+v calls=%v", chatFallback.Value, chatFallback.Calls)
+	}
+}
+
+// Review #71 variant: an older same-text computer/task exists but is NOT in this machine's started-key storage
+// (started in the Gemini web UI or another machine on the account). The address-only script must not bind it via
+// the recent-task list and must leave the stored started key untouched.
+func TestGeminiStartTaskScriptDoesNotTakeOlderTaskNotInStartedKey(t *testing.T) {
+	const at = 1795681464152
+	const previous = "task_previous_1234"
+	r := runGeminiScript(t, geminiStartTaskScript("New task", "Check the build", at), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true,
+		RecentID: previous, Record: "r_old", RecordAt: at - 15000,
+		// No geminiStartedKey storage: the older task was never recorded on this machine.
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Value["id"] != "" {
+		t.Fatalf("older same-text task outside the started key must not be bound: %+v", r.Value)
+	}
+	if r.Storage[geminiStartedKey] != "" {
+		t.Fatalf("started key must not be rewritten with a guessed id: %q", r.Storage[geminiStartedKey])
+	}
+	if r.called("sent ") != 1 {
+		t.Fatalf("the command must be sent exactly once: %v", r.Calls)
 	}
 }
