@@ -320,10 +320,29 @@ func geminiComputerRunScriptFor(target geminiAccountTarget, text string) string 
 	return fmt.Sprintf(`
 const ARGS0 = %s;
 const COMP_KEY = %q, LEGACY_COMP_KEY = %q, SEL = %q, SEND = %q, STOP = %q, QUERY = %q, QUERY_TEXT = %q, TASK_MODE = %q;
+const PENDING_KEY = COMP_KEY + ".pending";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const T0 = Date.now();
 const left = () => Math.max(0, ARGS0.budgetMs - (Date.now() - T0));
 const norm = t => String(t || "").replace(/\s+/g, " ").trim();
+const pathConvID = u => (String(u || "").match(/\/(?:u\/\d+\/)?app\/([A-Za-z0-9_-]{8,})/) || [])[1] || "";
+const readPending = () => page.evaluate(([pk]) => {
+  try { const raw = localStorage.getItem(pk); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+}, [PENDING_KEY]).catch(() => null);
+const writePending = marker => page.evaluate(([pk, v]) => { try { localStorage.setItem(pk, JSON.stringify(v)); } catch (e) {} }, [PENDING_KEY, marker]).catch(() => {});
+const clearPending = () => page.evaluate(([pk]) => { try { localStorage.removeItem(pk); } catch (e) {} }, [PENDING_KEY]).catch(() => {});
+// First turn text currently rendered in the conversation at the address (used to match a pending start).
+const firstTurnText = async () => page.evaluate(([qs, qt]) => {
+  const blocks = [...document.querySelectorAll(qs)];
+  if (!blocks.length) return "";
+  const first = blocks[0];
+  const lines = [...first.querySelectorAll(qt)].map(l => l.innerText || "");
+  return norm(lines.length ? lines.join("\n") : (first.innerText || ""));
+}, [QUERY, QUERY_TEXT]).catch(() => "");
+const pendingMatches = (markerText, pageText) => {
+  const a = norm(markerText), b = norm(pageText);
+  return !!a && !!b && (b === a || b.includes(a) || a.includes(b));
+};
 const onGemini = async () => /^https:\/\/gemini\.google\.com\//.test(String(await Promise.resolve().then(() => page.url()).catch(() => "")));
 const busy = () => page.evaluate((stop) => !!document.querySelector(stop), STOP).catch(() => false);
 const waitIdle = async (ms) => {
@@ -355,8 +374,22 @@ let target = await page.evaluate(([k, lk]) => {
   return __readScoped(k, lk);
 }, [COMP_KEY, LEGACY_COMP_KEY]).catch(() => "");
 target = String(target || "").replace(/^c_/, "").trim();
-const fresh = !target;
 const here = String(await Promise.resolve().then(() => page.url()).catch(() => "")).replace(/[?#].*$/, "");
+// Pending-adoption (#75 review): a previous fresh run may have sent its command but the address id appeared only
+// after the script's look budget, leaving COMP_KEY empty while the tab stayed on that first conversation. Its
+// pending marker ({at,text}) lets this run adopt the address already in the tab when the first rendered turn matches
+// the command, instead of navigating to /app and opening a second computer conversation that orphans the first.
+// This must run BEFORE fresh/wantURL are derived so the adopted conversation takes the reuse path.
+if (!target) {
+  const hereID = pathConvID(here);
+  const pending = hereID ? await readPending() : null;
+  if (hereID && pending && pending.text && pendingMatches(pending.text, await firstTurnText())) {
+    target = hereID;
+    await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [COMP_KEY, hereID]).catch(() => {});
+    await clearPending();
+  }
+}
+const fresh = !target;
 const wantURL = baseApp + (target ? "/" + target : "");
 const canonicalZeroURL = resolvedAuthUser === 0 ? ("https://gemini.google.com/app" + (target ? "/" + target : "")) : "";
 if (fresh || (here !== wantURL && (!canonicalZeroURL || here !== canonicalZeroURL))) {
@@ -542,6 +575,11 @@ const turn = found.turn || "";
 let answer = found.answer || "";
 if (isNew && conv && conv !== kept) {
   await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [COMP_KEY, conv]).catch(() => {});
+}
+// A fresh run whose address never resolved still sent its command; remember the command next to COMP_KEY so the
+// next run can adopt the conversation the tab is already showing once its first turn matches (#75 review).
+if (isNew && !conv) {
+  await writePending({ at: Date.now(), text: ARGS0.text });
 }
 const out = { sent: true, clicked, answered, id: turn, conversation: conv, answer };
 if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;

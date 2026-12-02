@@ -87,7 +87,7 @@ const __setTimeout = setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => __setTimeout(fn, 0, ...rest);
 globalThis.window = globalThis;
 window.WIZ_global_data = { SNlM0e: "tok" };
-globalThis.localStorage = { getItem: k => (k in P.storage ? P.storage[k] : null), setItem: (k, v) => { P.storage[k] = String(v); } };
+globalThis.localStorage = { getItem: k => (k in P.storage ? P.storage[k] : null), setItem: (k, v) => { P.storage[k] = String(v); }, removeItem: k => { delete P.storage[k]; } };
 Object.defineProperty(globalThis, "location", { get: () => { const u = new URL(href); return { href, origin: u.origin, hostname: u.hostname, pathname: u.pathname }; } });
 const composer = { focus() {}, get innerText() { return draft || "\n"; } };
 globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
