@@ -169,6 +169,12 @@ const (
 	ReasonRateLimited = "RATE_LIMITED"
 	// ReasonLeaseNotFound is club's own: no such active follow lease (404).
 	ReasonLeaseNotFound = "LEASE_NOT_FOUND"
+	// ReasonNoPendingAction is club's own: the session currently has no pending in-page confirmation card (409).
+	ReasonNoPendingAction = "NO_PENDING_ACTION"
+	// ReasonFingerprintMismatch is club's own: the pending action card on the page changed before execution (409).
+	ReasonFingerprintMismatch = "FINGERPRINT_MISMATCH"
+	// ReasonUnsafeAction is club's own: the pending action does not pass the deterministic safe whitelist (409).
+	ReasonUnsafeAction = "UNSAFE_ACTION"
 )
 
 // CodeOf is err's protocol code, "" when it has none.
@@ -256,8 +262,16 @@ const (
 	KindTask = "task"
 )
 
+// Session run statuses (club's backward-compatible addition on Session, omitted when unknown).
+const (
+	SessionStatusRunning = "running"
+	SessionStatusWaiting = "waiting"
+	SessionStatusIdle    = "idle"
+)
+
 // Session is one conversation with an agent. AvatarURL is in the protocol; PreviewText, PreviewIsMine,
-// OnTopRankTimeMs and Quota are club's backward-compatible additions, ignored by hubs that do not know them.
+// OnTopRankTimeMs, Quota, Model, Status and PendingAction* are club's backward-compatible additions, ignored by hubs
+// that do not know them.
 type Session struct {
 	SessionKey       string `json:"sessionKey"`
 	AccountID        string `json:"accountId"`
@@ -275,6 +289,13 @@ type Session struct {
 	Quota            *Quota `json:"quota,omitempty"`
 	// Model is the model last selected for this session when known (club's own addition).
 	Model string `json:"model,omitempty"`
+	// Status is the session's normalized run state when known: running, waiting (waiting for user confirmation/input),
+	// or idle (club's own addition).
+	Status string `json:"status,omitempty"`
+	// PendingActionSummary is a concise summary of a pending in-page confirmation card when known (club's own addition).
+	PendingActionSummary string `json:"pendingActionSummary,omitempty"`
+	// PendingActionFingerprint is the TOCTOU card fingerprint of the last seen pending card when known.
+	PendingActionFingerprint string `json:"pendingActionFingerprint,omitempty"`
 }
 
 // Block is one block of a message: text, tool-call {name,status,summary,input}, tool-result {name,text}, status

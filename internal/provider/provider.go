@@ -351,6 +351,52 @@ func SupportsModels(a Adapter) bool {
 	return true
 }
 
+// Pending action kinds and decisions for in-page confirmation/permission cards (e.g. Gemini Tasks Run Command).
+const (
+	ActionKindRunCommand    = "run_command"
+	ActionKindConfirmAction = "confirm_action"
+
+	ActionDecisionAllow = "allow"
+	ActionDecisionDeny  = "deny"
+)
+
+// PendingAction describes one in-page confirmation/permission card currently waiting for user action.
+type PendingAction struct {
+	SessionID   string
+	Kind        string // ActionKindRunCommand | ActionKindConfirmAction
+	Title       string
+	Command     string
+	Prompt      string
+	Summary     string
+	AllowLabel  string
+	DenyLabel   string
+	Fingerprint string
+}
+
+// ResolveActionResult is the outcome of clicking Allow or Don't allow on a pending in-page confirmation card.
+type ResolveActionResult struct {
+	Resolved           bool
+	Decision           string // ActionDecisionAllow | ActionDecisionDeny
+	Fingerprint        string
+	CurrentFingerprint string
+	Settled            bool
+	Card               *PendingAction
+}
+
+// PendingActionHandler is an optional capability of a provider that can inspect and resolve in-page confirmation
+// cards (such as Gemini Tasks Run Command Allow / Don't allow cards) with TOCTOU fingerprint verification.
+type PendingActionHandler interface {
+	SupportsPendingActions() bool
+	ReadPendingAction(ctx context.Context, credential string, session SessionRef) (*PendingAction, error)
+	ResolvePendingAction(ctx context.Context, credential string, session SessionRef, decision, expectedFingerprint string) (ResolveActionResult, error)
+}
+
+// SupportsPendingActions reports whether a can inspect and resolve in-page pending confirmation cards.
+func SupportsPendingActions(a Adapter) bool {
+	h, ok := a.(PendingActionHandler)
+	return ok && h.SupportsPendingActions()
+}
+
 // StartSupporter lets an adapter that statically implements SessionCreator (such as browser.Adapter, for every site
 // it drives) report whether it can actually start a session; an adapter without it that implements SessionCreator
 // can.
@@ -443,6 +489,10 @@ const (
 	// CodeStartUnconfirmed: a new session's first message may have gone, but the new session could not be named.
 	// Starting again could start it twice: the next sync shows it if it went.
 	CodeStartUnconfirmed = "START_UNCONFIRMED"
+	// CodeNoPendingAction: the session currently has no active pending confirmation card on the page.
+	CodeNoPendingAction = "NO_PENDING_ACTION"
+	// CodeFingerprintMismatch: the pending confirmation card on the page changed between read and resolve (TOCTOU guard).
+	CodeFingerprintMismatch = "FINGERPRINT_MISMATCH"
 )
 
 // MachineBound is a provider that runs on one of the owner's computers (a browser-driven one): the computer a

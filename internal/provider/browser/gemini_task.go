@@ -2,6 +2,8 @@ package browser
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -480,4 +482,667 @@ func geminiStartedTasks(list []geminiStarted) map[string]geminiStarted {
 		}
 	}
 	return out
+}
+
+// --- In-page pending confirmation / permission cards (Run Command: Allow / Don't allow) ---
+
+const (
+	// geminiActionCardFingerprintPrefix versions the deterministic TOCTOU card fingerprint.
+	geminiActionCardFingerprintPrefix = "gcf1_"
+	// geminiActionCardWaitMs bounds how long we wait for a conversation page's DOM to render its confirmation card.
+	geminiActionCardWaitMs = 8000
+	// geminiActionSettleWaitMs bounds how long ResolvePendingAction waits after clicking Allow / Don't allow to
+	// observe whether the card cleared or disabled.
+	geminiActionSettleWaitMs = 5000
+)
+
+// NormalizeGeminiCardText normalizes line endings and trims outer and per-line trailing whitespace while preserving
+// internal command spacing, arguments, and quotes verbatim so benign DOM whitespace differences do not cause false
+// fingerprint mismatches while distinct commands never collide.
+func NormalizeGeminiCardText(raw string) string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \t")
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// ComputeGeminiCardFingerprint returns the deterministic anti-TOCTOU fingerprint ("gcf1_" + 32 hex chars) derived
+// from the normalized session ID, action kind, and normalized command body (or title + prompt for non-command cards).
+// Must stay bit-for-bit identical to __cardFingerprint in geminiActionCardHelperJS.
+func ComputeGeminiCardFingerprint(sessionID, kind, command, title, prompt string) string {
+	sid := strings.TrimPrefix(strings.TrimSpace(sessionID), "c_")
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		k = provider.ActionKindConfirmAction
+	}
+	cmd := NormalizeGeminiCardText(command)
+	var payload string
+	if cmd != "" {
+		payload = "v1\x00" + sid + "\x00" + k + "\x00" + cmd
+	} else {
+		payload = "v1\x00" + sid + "\x00" + k + "\x00\x00" + NormalizeGeminiCardText(title) + "\x00" + NormalizeGeminiCardText(prompt)
+	}
+	sum := sha256.Sum256([]byte(payload))
+	return geminiActionCardFingerprintPrefix + hex.EncodeToString(sum[:16])
+}
+
+// GeminiCardSummary formats a concise single-line summary for a pending confirmation card.
+func GeminiCardSummary(title, kind, command, prompt string) string {
+	heading := strings.TrimSpace(title)
+	if heading == "" {
+		if kind == provider.ActionKindRunCommand {
+			heading = "Run Command"
+		} else {
+			heading = "Confirm Action"
+		}
+	}
+	body := NormalizeGeminiCardText(command)
+	if body == "" {
+		body = NormalizeGeminiCardText(prompt)
+	}
+	body = strings.Join(strings.Fields(body), " ")
+	if body == "" {
+		return heading
+	}
+	if utf8.RuneCountInString(body) > 120 {
+		body = string([]rune(body)[:120]) + "…"
+	}
+	return heading + ": " + body
+}
+
+type geminiRawActionCard struct {
+	SessionID   string `json:"sessionId"`
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Command     string `json:"command"`
+	Prompt      string `json:"prompt"`
+	AllowLabel  string `json:"allowLabel"`
+	DenyLabel   string `json:"denyLabel"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (c *geminiRawActionCard) toPendingAction(fallbackSessionID string) *provider.PendingAction {
+	if c == nil {
+		return nil
+	}
+	sid := strings.TrimPrefix(strings.TrimSpace(c.SessionID), "c_")
+	if sid == "" {
+		sid = strings.TrimPrefix(strings.TrimSpace(fallbackSessionID), "c_")
+	}
+	kind := strings.ToLower(strings.TrimSpace(c.Kind))
+	if kind != provider.ActionKindRunCommand && kind != provider.ActionKindConfirmAction {
+		if strings.TrimSpace(c.Command) != "" {
+			kind = provider.ActionKindRunCommand
+		} else {
+			kind = provider.ActionKindConfirmAction
+		}
+	}
+	title := strings.TrimSpace(c.Title)
+	cmd := NormalizeGeminiCardText(c.Command)
+	prompt := NormalizeGeminiCardText(c.Prompt)
+	fp := ComputeGeminiCardFingerprint(sid, kind, cmd, title, prompt)
+	return &provider.PendingAction{
+		SessionID:   sid,
+		Kind:        kind,
+		Title:       title,
+		Command:     cmd,
+		Prompt:      prompt,
+		Summary:     GeminiCardSummary(title, kind, cmd, prompt),
+		AllowLabel:  strings.TrimSpace(c.AllowLabel),
+		DenyLabel:   strings.TrimSpace(c.DenyLabel),
+		Fingerprint: fp,
+	}
+}
+
+// geminiActionCardHelperJS defines pure-JS SHA-256, __cardFingerprint (matching Go's ComputeGeminiCardFingerprint
+// bit-for-bit), and resilient DOM extraction (__findPendingActionCard) for Gemini Tasks' in-page confirmation cards
+// (e.g. "Run Command" with Allow / Don't allow buttons across English and Chinese locales).
+const geminiActionCardHelperJS = `
+const __normCardText = (raw) => String(raw || "")
+  .replace(/\r\n/g, "\n")
+  .replace(/\r/g, "\n")
+  .split("\n")
+  .map(l => l.replace(/[ \t]+$/g, ""))
+  .join("\n")
+  .trim();
+const __sha256Hex = (str) => {
+  const bytes = new TextEncoder().encode(String(str));
+  const K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  const bitLen = bytes.length * 8;
+  const totalLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(totalLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(totalLen - 4, bitLen >>> 0, false);
+  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < totalLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i-15], 7) ^ rotr(w[i-15], 18) ^ (w[i-15] >>> 3);
+      const s1 = rotr(w[i-2], 17) ^ rotr(w[i-2], 19) ^ (w[i-2] >>> 10);
+      w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+    }
+    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ ((~e) & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h=g; g=f; f=e; e=(d + t1) >>> 0; d=c; c=b; b=a; a=(t1 + t2) >>> 0;
+    }
+    h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
+    h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
+  }
+  return [h0,h1,h2,h3,h4,h5,h6,h7].map(v => v.toString(16).padStart(8, "0")).join("");
+};
+const __cardFingerprint = (sessionId, kind, command, title, prompt) => {
+  const sid = String(sessionId || "").trim().replace(/^c_/, "");
+  const k = String(kind || "").trim().toLowerCase() || "confirm_action";
+  const cmd = __normCardText(command);
+  const payload = cmd
+    ? ("v1\u0000" + sid + "\u0000" + k + "\u0000" + cmd)
+    : ("v1\u0000" + sid + "\u0000" + k + "\u0000\u0000" + __normCardText(title) + "\u0000" + __normCardText(prompt));
+  return "` + geminiActionCardFingerprintPrefix + `" + __sha256Hex(payload).slice(0, 32);
+};
+const __isDenyLabel = (raw) => {
+  const s = String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!s || s.length > 48) return false;
+  return /^(don['’]?t\s+allow|do\s+not\s+allow|deny|reject|decline|disallow|cancel|no,?\s*don['’]?t|不允许|拒绝|不同意|取消|不批准)$/.test(s);
+};
+const __isAllowLabel = (raw) => {
+  const s = String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!s || s.length > 48 || __isDenyLabel(s)) return false;
+  return /^(allow|allow\s+once|allow\s+always|approve|confirm|run|run\s+command|continue|accept|yes,?\s*allow|允许|允许一次|始终允许|同意|批准|确认|运行|执行|继续执行)$/.test(s);
+};
+const __btnLabel = (el) => {
+  if (!el) return "";
+  const t = String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  if (t) return t;
+  return String((typeof el.getAttribute === "function" && el.getAttribute("aria-label")) || "").replace(/\s+/g, " ").trim();
+};
+const __elVisibleEnabled = (el) => {
+  if (!el) return false;
+  if (el.disabled) return false;
+  if (typeof el.getAttribute === "function") {
+    if (el.getAttribute("disabled") !== null || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") return false;
+  }
+  if (el.hidden) return false;
+  if (typeof el.closest === "function") {
+    if (el.closest("[hidden], [aria-hidden='true'], nav, aside, header, rich-textarea, chat-spark-toggle, [role='navigation']")) return false;
+  }
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) return false;
+    } catch (e) {}
+  }
+  return true;
+};
+const __ancestors = (el) => {
+  const list = [];
+  let cur = el;
+  while (cur && list.length < 16) {
+    list.push(cur);
+    cur = cur.parentElement || cur.parentNode || null;
+  }
+  return list;
+};
+const __hasCardBody = (node) => {
+  if (!node) return false;
+  if (typeof node.querySelectorAll === "function") {
+    const rich = [...node.querySelectorAll("pre, code, .command-text, .command, [data-test-id*='command'], [data-testid*='command'], h1, h2, h3, h4, h5, h6, [role='heading'], .card-title, .action-title")]
+      .some(el => !(typeof el.closest === "function" && el.closest("button, [role='button']")));
+    if (rich) return true;
+  }
+  const btnTxt = new Set(
+    (typeof node.querySelectorAll === "function" ? [...node.querySelectorAll("button, [role='button']")] : [])
+      .map(b => __btnLabel(b).toLowerCase())
+      .filter(Boolean)
+  );
+  const lines = __normCardText(node.innerText || node.textContent || "").split("\n").map(l => l.trim()).filter(Boolean);
+  return lines.some(l => !btnTxt.has(l.toLowerCase()));
+};
+const __commonCardContainer = (a, b) => {
+  const ancA = __ancestors(a);
+  const ancB = new Set(__ancestors(b));
+  let first = null;
+  for (const node of ancA) {
+    if (!ancB.has(node)) continue;
+    const tag = String(node.tagName || "").toLowerCase();
+    if (!tag || tag === "body" || tag === "html" || tag === "main" || tag === "chat-window") break;
+    if (typeof node.querySelector === "function" && (node.querySelector("rich-textarea") || node.querySelector("user-query"))) break;
+    const txt = String(node.innerText || node.textContent || "");
+    if (txt.length > 16000) break;
+    if (!first) first = node;
+    if (__hasCardBody(node)) return node;
+  }
+  return first;
+};
+const __extractCardFromPair = (sessionId, container, allowBtn, denyBtn) => {
+  const allowLabel = __btnLabel(allowBtn);
+  const denyLabel = __btnLabel(denyBtn);
+  const inButton = (el) => !!(el && typeof el.closest === "function" && el.closest("button, [role='button']"));
+  let title = "";
+  if (typeof container.querySelectorAll === "function") {
+    const heads = [...container.querySelectorAll("h1, h2, h3, h4, h5, h6, [role='heading'], .card-title, .action-title, .header-title, .title, [data-test-id*='title'], [data-testid*='title']")];
+    for (const h of heads) {
+      if (inButton(h)) continue;
+      if (typeof h.closest === "function" && h.closest("pre, code")) continue;
+      const t = String(h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
+      if (t && t.length <= 160) { title = t; break; }
+    }
+  }
+  const cmdParts = [];
+  const cmdNodes = [];
+  if (typeof container.querySelectorAll === "function") {
+    const candidates = [...container.querySelectorAll("pre code, pre, code, .command-text, .command, [data-test-id*='command'], [data-testid*='command']")];
+    for (const n of candidates) {
+      if (inButton(n)) continue;
+      if (cmdNodes.some(prev => typeof prev.contains === "function" && prev.contains(n))) continue;
+      if (String(n.tagName || "").toLowerCase() === "pre" && typeof n.querySelector === "function" && n.querySelector("code")) {
+        // Prefer the inner <code> element (already matched by "pre code" earlier in selector order).
+        const inner = n.querySelector("code");
+        if (cmdNodes.includes(inner)) continue;
+      }
+      const c = __normCardText(n.innerText || n.textContent || "");
+      if (c) {
+        cmdNodes.push(n);
+        cmdParts.push(c);
+      }
+    }
+  }
+  const command = __normCardText(cmdParts.join("\n"));
+  const rawLines = __normCardText(container.innerText || container.textContent || "").split("\n").map(l => l.trim()).filter(Boolean);
+  const cmdLineSet = new Set(command ? command.split("\n").map(l => l.trim()).filter(Boolean) : []);
+  const skipLabels = new Set([allowLabel.toLowerCase(), denyLabel.toLowerCase()]);
+  const bodyLines = [];
+  for (const line of rawLines) {
+    const low = line.toLowerCase();
+    if (skipLabels.has(low)) continue;
+    if (cmdLineSet.has(line)) continue;
+    if (!title && /^(run\s+command|terminal\s+command|shell\s+command|confirm\s+action|permission\s+request|运行命令|执行命令|确认操作|请求权限)/i.test(line)) {
+      title = line;
+      continue;
+    }
+    if (title && line === title) continue;
+    bodyLines.push(line);
+  }
+  const prompt = __normCardText(bodyLines.join("\n")).slice(0, 1000);
+  const allHint = (title + " " + prompt).toLowerCase();
+  let kind = "confirm_action";
+  if (command && (/(run\s+command|command|terminal|shell|bash|运行命令|执行命令|终端)/.test(allHint) || !title || title.toLowerCase().includes("run"))) {
+    kind = "run_command";
+  }
+  const fingerprint = __cardFingerprint(sessionId, kind, command, title, prompt);
+  return {
+    card: { sessionId, kind, title, command, prompt, allowLabel, denyLabel, fingerprint },
+    allowBtn,
+    denyBtn,
+  };
+};
+const __findPendingActionCard = (sessionId) => {
+  const buttons = [...document.querySelectorAll("button, [role='button']")].filter(__elVisibleEnabled);
+  const allows = [];
+  const denies = [];
+  for (const b of buttons) {
+    const lbl = __btnLabel(b);
+    if (__isDenyLabel(lbl)) denies.push(b);
+    else if (__isAllowLabel(lbl)) allows.push(b);
+  }
+  if (!allows.length || !denies.length) return null;
+  const pairs = [];
+  const seenContainers = new Set();
+  for (const a of allows) {
+    let best = null;
+    let bestLen = Infinity;
+    for (const d of denies) {
+      if (a === d) continue;
+      const c = __commonCardContainer(a, d);
+      if (!c) continue;
+      const len = String(c.innerText || c.textContent || "").length;
+      if (len < bestLen) {
+        bestLen = len;
+        best = { container: c, allowBtn: a, denyBtn: d };
+      }
+    }
+    if (best && !seenContainers.has(best.container)) {
+      seenContainers.add(best.container);
+      pairs.push(best);
+    }
+  }
+  if (!pairs.length) return null;
+  const newest = pairs[pairs.length - 1];
+  return __extractCardFromPair(sessionId, newest.container, newest.allowBtn, newest.denyBtn);
+};
+`
+
+// geminiReadPendingActionScriptFor navigates to the target Gemini conversation (with strict account verification),
+// waits briefly for the conversation DOM to render, and reads any active in-page confirmation card read-only.
+func geminiReadPendingActionScriptFor(target geminiAccountTarget, id string) string {
+	args, _ := json.Marshal(map[string]any{
+		"id":          id,
+		"waitMs":      geminiActionCardWaitMs,
+		"targetEmail": target.email,
+		"authUser":    target.authUser,
+		"scoped":      target.hasExplicitAccount(),
+	})
+	return fmt.Sprintf(`
+const ARGS0 = %s;
+const MAIN_KEY = %q, LEGACY_MAIN_KEY = %q, QUERY = %q, STOP = %q;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+%s
+let baseApp = "https://gemini.google.com/app";
+let resolvedAuthUser = null;
+if (ARGS0.scoped) {
+  const acct = await __ensureGeminiAccount(page, ARGS0.targetEmail, ARGS0.authUser, "/app", true);
+  if (!acct || acct.error) return { error: (acct && acct.error) || "auth" };
+  resolvedAuthUser = acct.authUser;
+  baseApp = "https://gemini.google.com/u/" + resolvedAuthUser + "/app";
+}
+let convId = ARGS0.id === "main" ? "" : String(ARGS0.id || "").replace(/^c_/, "").trim();
+if (ARGS0.id === "main") {
+  const curURL = String(await Promise.resolve().then(() => page.url()).catch(() => ""));
+  if (!ARGS0.scoped && !/^https:\/\/gemini\.google\.com\//.test(curURL)) {
+    await page.goto(baseApp);
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+  }
+  convId = await page.evaluate(([k, lk]) => {
+%s
+%s
+    return __readScoped(k, lk);
+  }, [MAIN_KEY, LEGACY_MAIN_KEY]).catch(() => "");
+  convId = String(convId || "").replace(/^c_/, "").trim();
+  if (!convId) {
+    const out = { card: null };
+    if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+    return out;
+  }
+}
+const here = String(await Promise.resolve().then(() => page.url()).catch(() => "")).replace(/[?#].*$/, "");
+const wantURL = baseApp + "/" + convId;
+const canonicalZeroURL = resolvedAuthUser === 0 ? ("https://gemini.google.com/app/" + convId) : "";
+if (here !== wantURL && (!canonicalZeroURL || here !== canonicalZeroURL)) {
+  await page.goto(wantURL);
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  if (ARGS0.scoped) await __waitGeminiReady(page, 5000);
+}
+const inspect = () => page.evaluate(([sid, wantEmail, wantAuthUser, querySel]) => {
+%s
+%s
+%s
+  if (__humanCheck()) return { error: "human check" };
+  const ok = location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
+  if (!ok) return { error: "auth" };
+  if (wantEmail) {
+    const info = __accountInfo();
+    if (info.email !== wantEmail) return { error: "account mismatch" };
+  } else if (typeof wantAuthUser === "number" && wantAuthUser >= 0) {
+    const info = __accountInfo();
+    if (info.authUser !== wantAuthUser) return { error: "account mismatch" };
+  }
+  const found = __findPendingActionCard(sid);
+  const turns = document.querySelectorAll(querySel).length;
+  return { ok: true, turns, card: found ? found.card : null };
+}, [convId, ARGS0.targetEmail, resolvedAuthUser, QUERY]);
+let res = await inspect();
+const deadline = Date.now() + ARGS0.waitMs;
+while (res && res.ok && !res.card && res.turns === 0 && Date.now() < deadline) {
+  await sleep(500);
+  res = await inspect();
+}
+if (!res || res.error) return { error: (res && res.error) || "upstream" };
+const out = { card: res.card || null };
+if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+out.busy = await page.evaluate((stop) => !!document.querySelector(stop), STOP).catch(() => false);
+return out;
+`, args, target.mainKey, geminiMainKey, geminiQuerySel, geminiStopSel,
+		geminiEnsureAccountHelpersJS(), geminiAccountInfoJS, geminiStorageJS,
+		geminiHumanCheckJS, geminiAccountInfoJS, geminiActionCardHelperJS)
+}
+
+// geminiResolvePendingActionScriptFor navigates to the target Gemini conversation (with strict account verification),
+// re-extracts the live confirmation card and computes its fingerprint right before clicking, refuses with
+// "no pending action" or "fingerprint mismatch" without clicking if anything changed (TOCTOU protection), and only
+// clicks the verified Allow / Don't allow button when the live fingerprint matches expectedFingerprint identically.
+func geminiResolvePendingActionScriptFor(target geminiAccountTarget, id, decision, expectedFingerprint string) string {
+	args, _ := json.Marshal(map[string]any{
+		"id":                  id,
+		"decision":            decision,
+		"expectedFingerprint": expectedFingerprint,
+		"waitMs":              geminiActionCardWaitMs,
+		"settleMs":            geminiActionSettleWaitMs,
+		"targetEmail":         target.email,
+		"authUser":            target.authUser,
+		"scoped":              target.hasExplicitAccount(),
+	})
+	return fmt.Sprintf(`
+const ARGS0 = %s;
+const MAIN_KEY = %q, LEGACY_MAIN_KEY = %q, QUERY = %q, STOP = %q;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+%s
+if (ARGS0.decision !== "allow" && ARGS0.decision !== "deny") return { error: "invalid decision" };
+if (!ARGS0.expectedFingerprint) return { error: "fingerprint mismatch" };
+let baseApp = "https://gemini.google.com/app";
+let resolvedAuthUser = null;
+if (ARGS0.scoped) {
+  const acct = await __ensureGeminiAccount(page, ARGS0.targetEmail, ARGS0.authUser, "/app", true);
+  if (!acct || acct.error) return { error: (acct && acct.error) || "auth" };
+  resolvedAuthUser = acct.authUser;
+  baseApp = "https://gemini.google.com/u/" + resolvedAuthUser + "/app";
+}
+let convId = ARGS0.id === "main" ? "" : String(ARGS0.id || "").replace(/^c_/, "").trim();
+if (ARGS0.id === "main") {
+  const curURL = String(await Promise.resolve().then(() => page.url()).catch(() => ""));
+  if (!ARGS0.scoped && !/^https:\/\/gemini\.google\.com\//.test(curURL)) {
+    await page.goto(baseApp);
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+  }
+  convId = await page.evaluate(([k, lk]) => {
+%s
+%s
+    return __readScoped(k, lk);
+  }, [MAIN_KEY, LEGACY_MAIN_KEY]).catch(() => "");
+  convId = String(convId || "").replace(/^c_/, "").trim();
+  if (!convId) return { error: "no pending action" };
+}
+const here = String(await Promise.resolve().then(() => page.url()).catch(() => "")).replace(/[?#].*$/, "");
+const wantURL = baseApp + "/" + convId;
+const canonicalZeroURL = resolvedAuthUser === 0 ? ("https://gemini.google.com/app/" + convId) : "";
+if (here !== wantURL && (!canonicalZeroURL || here !== canonicalZeroURL)) {
+  await page.goto(wantURL);
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  if (ARGS0.scoped) await __waitGeminiReady(page, 5000);
+}
+const checkAndStamp = (stamp) => page.evaluate(([sid, wantEmail, wantAuthUser, querySel, decision, expectedFp, shouldStamp]) => {
+%s
+%s
+%s
+  if (__humanCheck()) return { error: "human check" };
+  const ok = location.hostname === "gemini.google.com" && !!(window.WIZ_global_data && window.WIZ_global_data.SNlM0e);
+  if (!ok) return { error: "auth" };
+  if (wantEmail) {
+    const info = __accountInfo();
+    if (info.email !== wantEmail) return { error: "account mismatch" };
+  } else if (typeof wantAuthUser === "number" && wantAuthUser >= 0) {
+    const info = __accountInfo();
+    if (info.authUser !== wantAuthUser) return { error: "account mismatch" };
+  }
+  for (const old of document.querySelectorAll("[data-pac-action-btn]")) {
+    if (typeof old.removeAttribute === "function") old.removeAttribute("data-pac-action-btn");
+  }
+  const found = __findPendingActionCard(sid);
+  const turns = document.querySelectorAll(querySel).length;
+  if (!found) return { ok: true, turns, card: null };
+  if (found.card.fingerprint !== expectedFp) {
+    return { error: "fingerprint mismatch", card: found.card, currentFingerprint: found.card.fingerprint };
+  }
+  const btn = decision === "allow" ? found.allowBtn : found.denyBtn;
+  if (!btn || !__elVisibleEnabled(btn)) {
+    return { error: "no pending action", card: found.card };
+  }
+  if (shouldStamp) {
+    if (typeof btn.setAttribute === "function") btn.setAttribute("data-pac-action-btn", decision);
+  }
+  return { ok: true, turns, matched: true, card: found.card };
+}, [convId, ARGS0.targetEmail, resolvedAuthUser, QUERY, ARGS0.decision, ARGS0.expectedFingerprint, stamp]);
+let state = await checkAndStamp(true);
+const deadline = Date.now() + ARGS0.waitMs;
+while (state && state.ok && !state.card && state.turns === 0 && Date.now() < deadline) {
+  await sleep(500);
+  state = await checkAndStamp(true);
+}
+if (!state) return { error: "upstream" };
+if (state.error) {
+  if (resolvedAuthUser !== null) state.authUser = resolvedAuthUser;
+  return state;
+}
+if (!state.card || !state.matched) {
+  const out = { error: "no pending action" };
+  if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+  return out;
+}
+const targetSel = '[data-pac-action-btn="' + ARGS0.decision + '"]';
+let clicked = false;
+try {
+  clicked = await page.click("loc=css:" + targetSel, { timeout: 3000 }).then(() => true).catch(() => false);
+  if (!clicked) {
+    clicked = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el || el.disabled) return false;
+      if (typeof el.click === "function") { el.click(); return true; }
+      return false;
+    }, targetSel).catch(() => false);
+  }
+} finally {
+  await page.evaluate(() => {
+    for (const old of document.querySelectorAll("[data-pac-action-btn]")) {
+      if (typeof old.removeAttribute === "function") old.removeAttribute("data-pac-action-btn");
+    }
+  }).catch(() => {});
+}
+if (!clicked) return { error: "no pending action", card: state.card };
+let settled = false;
+const settleEnd = Date.now() + ARGS0.settleMs;
+while (Date.now() < settleEnd) {
+  await sleep(500);
+  const after = await page.evaluate(([sid, expectedFp]) => {
+%s
+    const cur = __findPendingActionCard(sid);
+    return !cur || cur.card.fingerprint !== expectedFp;
+  }, [convId, ARGS0.expectedFingerprint]).catch(() => false);
+  if (after) { settled = true; break; }
+}
+const out = { resolved: true, decision: ARGS0.decision, fingerprint: state.card.fingerprint, settled, card: state.card };
+if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
+out.busy = await page.evaluate((stop) => !!document.querySelector(stop), STOP).catch(() => false);
+return out;
+`, args, target.mainKey, geminiMainKey, geminiQuerySel, geminiStopSel,
+		geminiEnsureAccountHelpersJS(), geminiAccountInfoJS, geminiStorageJS,
+		geminiHumanCheckJS, geminiAccountInfoJS, geminiActionCardHelperJS,
+		geminiActionCardHelperJS)
+}
+
+func (geminiSite) readPendingAction(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) (*provider.PendingAction, error) {
+	id := geminiTarget(session)
+	if id == "" {
+		return nil, &provider.Error{Code: provider.CodeNotFound}
+	}
+	target := a.geminiTarget(credential)
+	var r struct {
+		Error    string               `json:"error"`
+		Card     *geminiRawActionCard `json:"card"`
+		AuthUser *int                 `json:"authUser"`
+	}
+	if err := a.run(ctx, credential, geminiReadPendingActionScriptFor(target, id), &r); err != nil {
+		return nil, err
+	}
+	if err := geminiError(r.Error); err != nil {
+		return nil, err
+	}
+	a.noteAuthUser(target.cred, r.AuthUser)
+	if r.Card == nil {
+		return nil, nil
+	}
+	return r.Card.toPendingAction(id), nil
+}
+
+func (geminiSite) resolvePendingAction(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, decision, expectedFingerprint string) (provider.ResolveActionResult, error) {
+	id := geminiTarget(session)
+	if id == "" {
+		return provider.ResolveActionResult{}, &provider.Error{Code: provider.CodeNotFound}
+	}
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	if decision != provider.ActionDecisionAllow && decision != provider.ActionDecisionDeny {
+		return provider.ResolveActionResult{}, errors.New("decision must be allow or deny")
+	}
+	expectedFingerprint = strings.TrimSpace(expectedFingerprint)
+	if expectedFingerprint == "" {
+		return provider.ResolveActionResult{}, &provider.Error{Code: provider.CodeFingerprintMismatch}
+	}
+	target := a.geminiTarget(credential)
+	var r struct {
+		Error              string               `json:"error"`
+		Resolved           bool                 `json:"resolved"`
+		Decision           string               `json:"decision"`
+		Fingerprint        string               `json:"fingerprint"`
+		CurrentFingerprint string               `json:"currentFingerprint"`
+		Settled            bool                 `json:"settled"`
+		Card               *geminiRawActionCard `json:"card"`
+		AuthUser           *int                 `json:"authUser"`
+	}
+	if err := a.runSend(ctx, credential, geminiResolvePendingActionScriptFor(target, id, decision, expectedFingerprint), &r); err != nil {
+		return provider.ResolveActionResult{}, err
+	}
+	a.noteAuthUser(target.cred, r.AuthUser)
+	card := r.Card.toPendingAction(id)
+	if r.Error != "" {
+		res := provider.ResolveActionResult{
+			Resolved:           false,
+			Decision:           decision,
+			Fingerprint:        expectedFingerprint,
+			CurrentFingerprint: strings.TrimSpace(r.CurrentFingerprint),
+			Card:               card,
+		}
+		if res.CurrentFingerprint == "" && card != nil {
+			res.CurrentFingerprint = card.Fingerprint
+		}
+		return res, geminiError(r.Error)
+	}
+	if !r.Resolved {
+		return provider.ResolveActionResult{
+			Resolved:    false,
+			Decision:    decision,
+			Fingerprint: expectedFingerprint,
+			Card:        card,
+		}, &provider.Error{Code: provider.CodeNoPendingAction}
+	}
+	fp := strings.TrimSpace(r.Fingerprint)
+	if card != nil && card.Fingerprint != "" {
+		fp = card.Fingerprint
+	}
+	return provider.ResolveActionResult{
+		Resolved:    true,
+		Decision:    decision,
+		Fingerprint: fp,
+		Settled:     r.Settled,
+		Card:        card,
+	}, nil
 }

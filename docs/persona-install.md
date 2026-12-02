@@ -25,6 +25,18 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.20 adds
+
+- **Gemini Tasks in-page confirmation cards (`Run Command`: Allow / Don't allow), session run-status propagation, and remote approval.**
+  - **Session run-status propagation (`running` / `waiting` / `idle`)**: Gemini `MaZiqc` task states (`[2]=running`, `[3,5]=waiting`, `[4]=ready` → `idle`) are now normalized and propagated end-to-end across `provider → store → core → protocol.Session (agentsrc.sessions / agentsrc.messages) → club_agents_list / club_agent_read` instead of being dropped in `sessionView`. Sessions waiting for user confirmation surface `status: "waiting"`, `waiting_for_confirmation: true`, and any cached `pending_action_summary` / `pending_action_fingerprint`. `hNvQHb` candidate parsing also replaces raw `googleusercontent.com/action_card_content/*` placeholder URLs with an explicit pending-action marker.
+  - **Structured card inspection & anti-TOCTOU fingerprint**: `internal/provider/browser/gemini_task.go` adds read-only DOM extraction for active in-page confirmation cards (heading, command body, prompt, Allow / Don't allow buttons across English and Chinese locales) and computes a deterministic `card_fingerprint` (`gcf1_<32hex>`, bit-for-bit identical in Go and in-page JS) from session ID, action kind, and normalized command text. `ResolvePendingAction` re-verifies the live page's `card_fingerprint` right before clicking and aborts with `FINGERPRINT_MISMATCH` / `NO_PENDING_ACTION` if the card changed or disappeared.
+  - **Two-tier approval tools in Personal Agent Club**:
+    - `club_agent_action_inspect` (read tool) and `club_agent_read` (auto-probing when `status=waiting` or an action-card marker is present) expose structured `pending_action` metadata including `card_fingerprint`, `safe_eligible`, and `safe_reason`.
+    - `club_agent_action_resolve` (write action, pinned in `confirm_always` in `persona-extension.json`) lets the owner approve (`allow`) or reject (`deny`) any pending card via a Persona phone confirmation card displaying the live verified command and session. Never bypassed by `follow` or `auto`, and denied in unattended tracks.
+    - `club_agent_action_approve_safe` (write action, Go-whitelist-gated) allows auto-approving only strictly read-only, single-command, non-destructive, non-network, non-credential-reading commands vetted deterministically by Go (`core.EvaluateSafePendingAction`) with live fingerprint verification before clicking; all other commands are refused with `UNSAFE_ACTION` and directed to `club_agent_action_resolve`.
+
+No new permissions or configuration fields are added.
+
 ## What 0.7.19 adds
 
 - **Fix consecutive Gemini task starts failing with `UPSTREAM_ERROR` while an earlier task is still running.**

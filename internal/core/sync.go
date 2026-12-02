@@ -272,7 +272,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if freshRows, err := s.store.AccountSessions(ctx, id); err == nil {
 				latestBefore = freshRows
 			}
-			if listChanged, err = s.store.UpsertSessions(ctx, keptModels(keptAvatars(knownRanks(sessionRows(acct, remote), remote, before), remote, before), latestBefore), s.now()); err != nil {
+			if listChanged, err = s.store.UpsertSessions(ctx, keptPendingActions(keptModels(keptAvatars(knownRanks(sessionRows(acct, remote), remote, before), remote, before), latestBefore), latestBefore), s.now()); err != nil {
 				return storeError{err}
 			}
 			if sessions, err = s.store.AccountSessions(ctx, id); err != nil {
@@ -522,6 +522,51 @@ func keptModels(rows []store.Session, before []store.Session) []store.Session {
 			ref["model"] = m
 			rows[i].Ref = ref
 		}
+	}
+	return rows
+}
+
+// keptPendingActions preserves cached pending confirmation card summary/fingerprint across sidebar syncs ONLY while
+// the session remains in the waiting state; once the session transitions to running or idle, stale card metadata is
+// automatically cleared.
+func keptPendingActions(rows []store.Session, before []store.Session) []store.Session {
+	type cachedAction struct {
+		summary string
+		fp      string
+	}
+	had := make(map[string]cachedAction, len(before))
+	for _, x := range before {
+		sum := strings.TrimSpace(x.Ref["pending_action_summary"])
+		fp := strings.TrimSpace(x.Ref["pending_action_fingerprint"])
+		if sum != "" || fp != "" {
+			had[x.SessionKey] = cachedAction{summary: sum, fp: fp}
+		}
+	}
+	if len(had) == 0 {
+		return rows
+	}
+	for i := range rows {
+		if NormalizeSessionStatus(rows[i].Ref["status"]) != protocol.SessionStatusWaiting {
+			continue
+		}
+		if strings.TrimSpace(rows[i].Ref["pending_action_summary"]) != "" || strings.TrimSpace(rows[i].Ref["pending_action_fingerprint"]) != "" {
+			continue
+		}
+		prev, ok := had[rows[i].SessionKey]
+		if !ok {
+			continue
+		}
+		ref := make(map[string]string, len(rows[i].Ref)+2)
+		for k, v := range rows[i].Ref {
+			ref[k] = v
+		}
+		if prev.summary != "" {
+			ref["pending_action_summary"] = prev.summary
+		}
+		if prev.fp != "" {
+			ref["pending_action_fingerprint"] = prev.fp
+		}
+		rows[i].Ref = ref
 	}
 	return rows
 }

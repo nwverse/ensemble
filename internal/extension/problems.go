@@ -237,6 +237,16 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 			label+" could not switch to the requested model (it may not be offered on this account, or the page did not select it), so nothing was sent and no fallback model was used.")
 		p.Do = l.t("请打开账号页点「刷新可用模型」确认可用模型名，再重试。",
 			"Open the account page, tap Refresh models to check the available names, and try again.")
+	case code == provider.CodeNoPendingAction:
+		p.Short = l.t("没有待确认卡片", "no pending action")
+		p.What = l.t(label+" 这个会话页面上当前没有待确认的操作卡片（可能已被处理或已消失）。",
+			"There is no active confirmation card on this "+label+" session page (it may already have been handled).")
+		p.Do = l.t("请先读取会话最新状态确认进展。", "Read the session's latest messages to check its progress.")
+	case code == provider.CodeFingerprintMismatch:
+		p.Short = l.t("确认卡片已变化", "confirmation card changed")
+		p.What = l.t(label+" 页面上的待确认卡片在执行前发生了变化，为防止误操作已自动中止点击。",
+			"The pending confirmation card on "+label+" changed before clicking, so execution was aborted to prevent a mis-click.")
+		p.Do = l.t("请重新探测当前待确认卡片并核对最新命令后再操作。", "Inspect the current pending card again and verify the latest command before retrying.")
 	case code == provider.CodeNotFound:
 		p.Short = l.t("找不到", "not found")
 		p.What = l.t(label+" 上找不到要找的内容（可能已删除，或这个账号下还没有）。", label+" has nothing at that address (deleted, or not made yet).")
@@ -285,7 +295,8 @@ func providerCode(code string) bool {
 	switch code {
 	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNotFound, provider.CodeUnavailable,
 		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError,
-		provider.CodeRequestFailed, provider.CodeHumanCheck, provider.CodeModelUnavailable:
+		provider.CodeRequestFailed, provider.CodeHumanCheck, provider.CodeModelUnavailable,
+		provider.CodeNoPendingAction, provider.CodeFingerprintMismatch:
 		return true
 	}
 	return false

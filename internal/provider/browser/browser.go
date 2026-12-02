@@ -143,6 +143,13 @@ type siteQuotaReader interface {
 	readQuota(ctx context.Context, a *Adapter, credential string) ([]provider.QuotaReading, error)
 }
 
+// sitePendingActionHandler is an optional capability of a siteImpl that inspects and resolves in-page confirmation
+// cards (e.g. Gemini Tasks "Run Command" Allow / Don't allow cards) with TOCTOU fingerprint verification.
+type sitePendingActionHandler interface {
+	readPendingAction(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) (*provider.PendingAction, error)
+	resolvePendingAction(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, decision, expectedFingerprint string) (provider.ResolveActionResult, error)
+}
+
 // Built-in site presets.
 var (
 	SiteMuse = Site{
@@ -282,10 +289,36 @@ func (a *Adapter) noteAuthUser(cred Credential, idx *int) {
 func (a *Adapter) SetTabRecycle(p TabRecycle) { a.tabs.policy = p }
 
 var (
-	_ provider.Adapter        = (*Adapter)(nil)
-	_ provider.SessionCreator = (*Adapter)(nil)
-	_ provider.StartSupporter = (*Adapter)(nil)
+	_ provider.Adapter              = (*Adapter)(nil)
+	_ provider.SessionCreator       = (*Adapter)(nil)
+	_ provider.StartSupporter       = (*Adapter)(nil)
+	_ provider.PendingActionHandler = (*Adapter)(nil)
 )
+
+// SupportsPendingActions reports whether this site supports reading and resolving in-page confirmation cards.
+func (a *Adapter) SupportsPendingActions() bool {
+	_, ok := a.site.impl.(sitePendingActionHandler)
+	return ok
+}
+
+// ReadPendingAction reads the currently active in-page confirmation card for session, or nil when none is present.
+func (a *Adapter) ReadPendingAction(ctx context.Context, credential string, session provider.SessionRef) (*provider.PendingAction, error) {
+	h, ok := a.site.impl.(sitePendingActionHandler)
+	if !ok {
+		return nil, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	return h.readPendingAction(ctx, a, credential, session)
+}
+
+// ResolvePendingAction clicks Allow or Don't allow on session's active confirmation card after verifying its live
+// fingerprint matches expectedFingerprint.
+func (a *Adapter) ResolvePendingAction(ctx context.Context, credential string, session provider.SessionRef, decision, expectedFingerprint string) (provider.ResolveActionResult, error) {
+	h, ok := a.site.impl.(sitePendingActionHandler)
+	if !ok {
+		return provider.ResolveActionResult{}, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	return h.resolvePendingAction(ctx, a, credential, session, decision, expectedFingerprint)
+}
 
 // SupportsStart reports whether this site can open a new session with its first message (Gemini Tasks can, in its
 // task mode).

@@ -228,6 +228,10 @@ func geminiError(msg string) error {
 		return &provider.Error{Code: provider.CodeAuthFailed}
 	case "model unavailable":
 		return &provider.Error{Code: provider.CodeModelUnavailable}
+	case "no pending action":
+		return &provider.Error{Code: provider.CodeNoPendingAction}
+	case "fingerprint mismatch":
+		return &provider.Error{Code: provider.CodeFingerprintMismatch}
 	}
 	return dotsError(msg)
 }
@@ -427,8 +431,33 @@ const geminiTurnsJS = `
       const user = t[2] && t[2][0] && t[2][0][0];
       if (turnId && typeof user === "string") all.push({ id: turnId + ":u", at, owner: true, text: user });
       const cand = t[3] && t[3][0] && t[3][0][0];
-      const answer = cand && cand[1] && cand[1][0];
+      let answer = cand && cand[1] && cand[1][0];
       const newest = i === arr.length - 1;
+      if (cand && typeof answer === "string") {
+        // hNvQHb puts a placeholder URL (http(s)://googleusercontent.com/action_card_content/N) in cand[1][0] for
+        // in-page interactive action/approval cards (e.g. Run Command Allow / Don't allow). Replace bare placeholder
+        // URLs with an explicit marker (and any readable text found alongside it in cand) so callers know a live
+        // confirmation card exists and should inspect pending_action.
+        const cardRe = /https?:\/\/googleusercontent\.com\/action_card_content\/\d+/gi;
+        if (cardRe.test(answer)) {
+          const extras = [];
+          const walkCand = (node, depth) => {
+            if (!node || depth > 5 || extras.length >= 6) return;
+            if (typeof node === "string") {
+              const s = node.trim();
+              if (!s || s === answer || /^https?:\/\//i.test(s) || /^rc_[A-Za-z0-9_-]+$/.test(s) || s.length < 2 || s.length > 600) return;
+              if (/(?:run\s+command|allow|don['’]?t\s+allow|运行命令|执行命令|确认)/i.test(s) && !extras.includes(s)) extras.push(s);
+              return;
+            }
+            if (Array.isArray(node)) {
+              for (const item of node) walkCand(item, depth + 1);
+            }
+          };
+          walkCand(cand.slice(2), 0);
+          const marker = extras.length ? ("[待确认操作卡片] " + extras.join(" | ")) : "[待确认操作卡片：请检查 pending_action 获取完整命令与指纹]";
+          answer = answer.replace(cardRe, marker);
+        }
+      }
       if (cand && typeof answer === "string" && !(newest && running)) all.push({ id: String(cand[0] || turnId + ":a"), at: at + 1, owner: false, text: answer });
     });
     const enc = new TextEncoder();

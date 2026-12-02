@@ -270,11 +270,33 @@ func (s *Space) Sessions(ctx context.Context) (protocol.SessionsResult, error) {
 	return out, nil
 }
 
+// NormalizeSessionStatus maps a provider's raw session status (such as Gemini MaZiqc's "running", "waiting", "ready")
+// to the canonical protocol run status ("running", "waiting", "idle", or "" when unknown).
+func NormalizeSessionStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "running", "in_progress", "working":
+		return protocol.SessionStatusRunning
+	case "waiting", "waiting_for_user", "needs_attention", "pending_confirmation":
+		return protocol.SessionStatusWaiting
+	case "ready", "idle", "done", "completed":
+		return protocol.SessionStatusIdle
+	default:
+		return ""
+	}
+}
+
 func sessionView(r store.Session) protocol.Session {
+	status := NormalizeSessionStatus(r.Ref["status"])
+	var pendingSummary, pendingFP string
+	if status == protocol.SessionStatusWaiting {
+		pendingSummary = strings.TrimSpace(r.Ref["pending_action_summary"])
+		pendingFP = strings.TrimSpace(r.Ref["pending_action_fingerprint"])
+	}
 	return protocol.Session{SessionKey: r.SessionKey, AccountID: r.AccountID, Provider: r.Provider, Title: r.Title,
 		Kind: r.Kind, ParentSessionKey: r.ParentSessionKey, CanSend: r.CanSend, UnreadCount: r.UnreadCount,
 		RankTimeMs: r.RankTimeMs, AvatarURL: sessionAvatar(r), PreviewText: prefix16(r.PreviewText, previewChars),
-		PreviewIsMine: r.PreviewIsMine, OnTopRankTimeMs: r.OnTopRankTimeMs, Model: strings.TrimSpace(r.Ref["model"])}
+		PreviewIsMine: r.PreviewIsMine, OnTopRankTimeMs: r.OnTopRankTimeMs, Model: strings.TrimSpace(r.Ref["model"]),
+		Status: status, PendingActionSummary: pendingSummary, PendingActionFingerprint: pendingFP}
 }
 
 // sessionAvatar is a conversation's picture on Persona's Agents page (agentsrc.sessions avatarUrl, which the hub

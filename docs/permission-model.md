@@ -96,10 +96,12 @@
      ```json
      "confirm_always": [
        "club_agent_repo_authorize",
-       "club_agent_repo_bind"
+       "club_agent_repo_bind",
+       "club_agent_action_resolve"
      ]
      ```
-   - 这意味着：**GitHub 仓库授权（`club_agent_repo_authorize`）与频道仓库挂载（`club_agent_repo_bind`）在 Persona Hub 层永远强制手机确认**，并且在扩展内部 `repos_tools.go` 中也显式锁定为 `Confirm`（绝不消耗 `FollowLease`、绝不标记 `Bypass=true`、后台任务永远拒绝）。
+   - 这意味着：**GitHub 仓库授权（`club_agent_repo_authorize`）、频道仓库挂载（`club_agent_repo_bind`）以及通用页内权限/命令卡片审批（`club_agent_action_resolve`）在 Persona Hub 层永远强制手机确认**，并且在扩展内部 `repos_tools.go` / `action_tools.go` 中也显式锁定为 `Confirm`（绝不消耗 `FollowLease`、绝不标记 `Bypass=true`、后台任务永远拒绝）。
+   - 对于页内待确认命令卡片的免打扰放行，扩展额外提供严格受控的 **`club_agent_action_approve_safe`**：仅在 Go 侧确定性只读安全白名单（`core.EvaluateSafePendingAction`）判定通过（单条只读无副作用命令，禁止任何 shell 注入、管道、重定向、提权、网络外发、删除或敏感凭据路径读取）且页面实时 `card_fingerprint` 校验完全一致时才允许放行；任何不符合白名单的命令都会被直接拒绝（`UNSAFE_ACTION`）并引导走 `club_agent_action_resolve` 手机确认卡。
 2. **常规写操作的双层协同**：
    - 对于 `club_agent_send`、`club_agent_start`、`club_agent_interrupt`：
      - **第一层（Persona Hub 网关）**：根据主人的 Hub 网关规则与会话上下文（在线交互 vs 后台任务）执行门禁调度；
