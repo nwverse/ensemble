@@ -1,13 +1,17 @@
-// Package serve is the standalone shell: club's protocol over HTTP, for the Lark gateway's agent bridge.
+// Package serve is the standalone shell: club's protocol over HTTP, for the Lark gateway's agent bridge and the
+// built-in Standalone Conversational Web Hub (`-web` / `-demo`).
 //
 //	POST /v1/spaces/{space}/rpc     {"method": "agentsrc.status", "params": {...}} → {"result": ...} or {"error": {"code", "message"}}
 //	GET  /v1/spaces/{space}/events  server-sent events: "agentsrc.updated" with {"session_keys"?: [...]}
 //
 // By default it listens on a unix socket only (mode 0600), where every caller is trusted as the socket's owner. A TCP
-// listener needs tokens, at three levels: read, write and admin.
+// listener needs tokens, at three levels: read, write and admin — except when Web is explicitly enabled on a strict
+// loopback address (`127.0.0.1`, `::1`, `localhost`), where same-origin requests carrying `X-Ensemble-Web: 1` and a
+// loopback Host header are permitted without a tokens file.
 package serve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,22 +26,51 @@ import (
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/web"
 )
 
 // maxBody is the largest request body taken.
 const maxBody = 1 << 20
 
-// Server answers club's protocol over HTTP.
+// webCSRFHeader is required on tokenless loopback Web UI RPC/SSE requests so cross-origin pages cannot invoke RPCs.
+const webCSRFHeader = "X-Ensemble-Web"
+
+type unixConnKey struct{}
+
+// Options configure a standalone HTTP Server.
+type Options struct {
+	Tokens *Tokens
+	Web    bool
+	Demo   bool
+	Space  string
+}
+
+// Server answers club's protocol over HTTP (and optionally serves the standalone Web Hub).
 type Server struct {
 	club *core.Club
-	// tokens, when set, are required on every request; nil trusts every caller (the unix socket).
+	// tokens, when set, are required on every protocol request; nil trusts unix socket callers (and loopback Web UI when web is true).
 	tokens    *Tokens
+	web       bool
+	demo      bool
+	space     string
 	heartbeat time.Duration
 }
 
 // New is a server for club. tokens nil trusts every caller with admin: use it only on the unix socket.
 func New(club *core.Club, tokens *Tokens) *Server {
-	return &Server{club: club, tokens: tokens, heartbeat: 25 * time.Second}
+	return NewWithOptions(club, Options{Tokens: tokens})
+}
+
+// NewWithOptions constructs a Server with optional standalone Web UI support.
+func NewWithOptions(club *core.Club, opts Options) *Server {
+	return &Server{
+		club:      club,
+		tokens:    opts.Tokens,
+		web:       opts.Web || opts.Demo,
+		demo:      opts.Demo,
+		space:     cmp.Or(strings.TrimSpace(opts.Space), core.DefaultSpace),
+		heartbeat: 25 * time.Second,
+	}
 }
 
 // Handler is the HTTP handler.
@@ -46,6 +79,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/spaces/{space}/rpc", s.rpc)
 	mux.HandleFunc("GET /v1/spaces/{space}/events", s.events)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+	if s.web {
+		web.Register(mux, func() web.Meta {
+			return web.Meta{
+				Version:      s.club.Info().Version,
+				Space:        s.space,
+				Demo:         s.demo,
+				AuthRequired: s.tokens != nil,
+			}
+		})
+	}
 	return mux
 }
 
@@ -61,6 +104,18 @@ type rpcResponse struct {
 
 func (s *Server) level(r *http.Request) Level {
 	if s.tokens == nil {
+		if !s.web {
+			return LevelAdmin
+		}
+		if r.Context().Value(unixConnKey{}) != nil {
+			return LevelAdmin
+		}
+		if !isLoopbackHost(r.Host) || r.Header.Get(webCSRFHeader) != "1" {
+			return LevelNone
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isLoopbackOrigin(origin) {
+			return LevelNone
+		}
 		return LevelAdmin
 	}
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -75,8 +130,13 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need Level) b
 	have := s.level(r)
 	switch {
 	case have == LevelNone:
-		w.Header().Set("WWW-Authenticate", `Bearer realm="personal-agent-club"`)
-		writeJSON(w, http.StatusUnauthorized, rpcResponse{Error: &protocol.Error{Code: "unauthorized", Message: "a valid token is required"}})
+		if s.tokens != nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="personal-agent-club"`)
+			writeJSON(w, http.StatusUnauthorized, rpcResponse{Error: &protocol.Error{Code: "unauthorized", Message: "a valid token is required"}})
+		} else {
+			writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden",
+				Message: "loopback Host and X-Ensemble-Web: 1 header are required"}})
+		}
 		return false
 	case have < need:
 		writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden",
@@ -186,21 +246,72 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 type Config struct {
 	// Socket is a unix socket path.
 	Socket string
-	// Addr is a TCP address (host:port); it needs Tokens.
+	// Addr is a TCP address (host:port); it needs Tokens unless Web is true on a strict loopback address.
 	Addr string
-	// Tokens are required for Addr; on the socket too when set.
+	// Tokens are required for non-loopback TCP (and any TCP without Web); on the socket too when set.
 	Tokens *Tokens
+	// Web serves the built-in standalone Conversational Hub UI on `/`.
+	Web bool
+	// Demo marks the Web UI metadata as running in synthetic zero-credential demo mode.
+	Demo bool
+	// Space is the default space the Web UI opens ("default" when empty).
+	Space string
 }
 
-// Check refuses a config that would listen without protection: TCP without tokens, or nothing to listen on.
+// Check refuses a config that would listen without protection: TCP without tokens (unless Web is bound strictly to
+// loopback), or nothing to listen on.
 func (c Config) Check() error {
 	if c.Socket == "" && c.Addr == "" {
 		return errors.New("nothing to listen on: give a unix socket or a TCP address")
 	}
 	if c.Addr != "" && c.Tokens == nil {
-		return errors.New("listening on TCP needs a tokens file (read, write and admin tokens)")
+		if !c.Web && !c.Demo {
+			return errors.New("listening on TCP needs a tokens file (read, write and admin tokens)")
+		}
+		if !isLoopbackAddr(c.Addr) {
+			return errors.New("web UI without a tokens file may only listen on loopback (127.0.0.1, ::1, or localhost); pass -tokens to expose it further")
+		}
 	}
 	return nil
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || host == "" {
+		return false
+	}
+	return isLoopbackHostname(host)
+}
+
+func isLoopbackHost(hostPort string) bool {
+	h := strings.TrimSpace(hostPort)
+	if h == "" {
+		return false
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	return isLoopbackHostname(h)
+}
+
+func isLoopbackOrigin(origin string) bool {
+	for _, scheme := range []string{"http://", "https://"} {
+		if rest, ok := strings.CutPrefix(strings.ToLower(origin), scheme); ok {
+			rest, _, _ = strings.Cut(rest, "/")
+			return isLoopbackHost(rest)
+		}
+	}
+	return false
+}
+
+func isLoopbackHostname(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Listen opens the listeners of c.
@@ -262,8 +373,23 @@ func Run(ctx context.Context, club *core.Club, c Config) ([]net.Addr, <-chan err
 	}
 	// Requests' contexts end with ctx, so event streams close on shutdown instead of holding it up.
 	base, cancelBase := context.WithCancel(context.WithoutCancel(ctx))
-	srv := &http.Server{Handler: New(club, c.Tokens).Handler(), ReadHeaderTimeout: 30 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return base }}
+	handler := NewWithOptions(club, Options{
+		Tokens: c.Tokens,
+		Web:    c.Web,
+		Demo:   c.Demo,
+		Space:  c.Space,
+	}).Handler()
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return base },
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			if conn.LocalAddr() != nil && conn.LocalAddr().Network() == "unix" {
+				return context.WithValue(ctx, unixConnKey{}, true)
+			}
+			return ctx
+		},
+	}
 	errs := make(chan error, len(ls)+1)
 	addrs := make([]net.Addr, len(ls))
 	for i, l := range ls {

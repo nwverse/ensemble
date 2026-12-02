@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/datadir"
+	"github.com/nwverse/ensemble/internal/demo"
 	"github.com/nwverse/ensemble/internal/serve"
 )
 
@@ -19,8 +20,11 @@ func runServe(args []string, d deps) int {
 	data := fs.String("data", defaultData(), "data directory: the spaces' stores and credentials, the lock and the default key and socket")
 	keyFile := fs.String("key-file", "", "the credentials' key file (default <data>/key, created on first start)")
 	socket := fs.String("socket", "", "unix socket path (default <data>/club.sock; \"none\" to listen on TCP only)")
-	listen := fs.String("listen", "", "TCP address to listen on as well, e.g. 127.0.0.1:7655 (needs -tokens)")
-	tokensFile := fs.String("tokens", "", `tokens file: {"read": [...], "write": [...], "admin": [...]}; required with -listen`)
+	listen := fs.String("listen", "", "TCP address to listen on as well, e.g. 127.0.0.1:7655 (needs -tokens unless -web/-demo is on loopback)")
+	tokensFile := fs.String("tokens", "", `tokens file: {"read": [...], "write": [...], "admin": [...]}; required on non-loopback TCP`)
+	webUI := fs.Bool("web", false, "serve the standalone Conversational Web Hub on / (loopback TCP allowed without -tokens)")
+	demoMode := fs.Bool("demo", false, "run zero-config in-memory standalone Web Hub with synthetic personal agent fixtures (never touches real data)")
+	spaceName := fs.String("space", core.DefaultSpace, "default space opened by the standalone Web UI")
 	demoEcho := fs.Bool("demo-echo", false, "register the in-memory echo provider (for demos and tests only)")
 	poll := fs.Duration("poll", core.DefaultPollInterval, fmt.Sprintf("how often every account is synced; 0 turns polling off (at least %v)", core.MinPollInterval))
 	if code, ok := parse(fs, args); !ok {
@@ -34,10 +38,28 @@ func runServe(args []string, d deps) int {
 		fmt.Fprintf(d.stderr, "serve: -poll must be 0 (off) or at least %v\n", core.MinPollInterval)
 		return 2
 	}
-	cfg := serve.Config{Socket: *socket, Addr: *listen}
+	if !core.ValidSpace(*spaceName) {
+		fmt.Fprintf(d.stderr, "serve: invalid space name %q\n", *spaceName)
+		return 2
+	}
+
+	addr := *listen
+	if *demoMode && addr == "" && (*socket == "" || *socket == "none") {
+		addr = "127.0.0.1:7655"
+	}
+
+	cfg := serve.Config{
+		Socket: *socket,
+		Addr:   addr,
+		Web:    *webUI || *demoMode,
+		Demo:   *demoMode,
+		Space:  *spaceName,
+	}
 	switch cfg.Socket {
 	case "":
-		cfg.Socket = filepath.Join(*data, "club.sock")
+		if !*demoMode {
+			cfg.Socket = filepath.Join(*data, "club.sock")
+		}
 	case "none":
 		cfg.Socket = ""
 	}
@@ -53,51 +75,92 @@ func runServe(args []string, d deps) int {
 		fmt.Fprintln(d.stderr, "serve:", err)
 		return 1
 	}
-	reg, err := d.registry(*demoEcho)
-	if err != nil {
-		fmt.Fprintln(d.stderr, "serve:", err)
-		return 1
-	}
-	dir, err := datadir.Open(*data, *keyFile)
-	if errors.Is(err, datadir.ErrInUse) {
-		fmt.Fprintln(d.stderr, inUse("serve", *data))
-		return 1
-	}
-	if err != nil {
-		fmt.Fprintln(d.stderr, "serve:", err)
-		return 1
-	}
-	defer dir.Close()
+
 	log := logger(d.stderr)
-	club := core.New(core.Options{Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll, Log: log})
-	// Deferred after dir.Close, so it runs first: the club stops using the stores before they close.
-	defer club.Close()
 	ctx, stop := signal.NotifyContext(d.ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// Open the spaces there are now: their outboxes recover, their polling starts, and a key that does not open
-	// their credentials stops serve here rather than at the first send.
-	spaces, err := datadir.Spaces(*data)
-	if err != nil {
-		fmt.Fprintln(d.stderr, "serve:", err)
-		return 1
-	}
-	for _, name := range spaces {
-		if !core.ValidSpace(name) {
-			continue
-		}
-		if _, err := club.Space(ctx, name); err != nil {
+
+	var club *core.Club
+	var spacesCount int
+	dataLabel := *data
+
+	if *demoMode {
+		dataLabel = "(in-memory demo)"
+		var err error
+		club, err = demo.NewClub(ctx, version, core.Options{
+			PollInterval: *poll,
+			Log:          log,
+		})
+		if err != nil {
 			fmt.Fprintln(d.stderr, "serve:", err)
 			return 1
 		}
+		defer club.Close()
+		spacesCount = 1
+	} else {
+		reg, err := d.registry(*demoEcho)
+		if err != nil {
+			fmt.Fprintln(d.stderr, "serve:", err)
+			return 1
+		}
+		dir, err := datadir.Open(*data, *keyFile)
+		if errors.Is(err, datadir.ErrInUse) {
+			fmt.Fprintln(d.stderr, inUse("serve", *data))
+			return 1
+		}
+		if err != nil {
+			fmt.Fprintln(d.stderr, "serve:", err)
+			return 1
+		}
+		defer dir.Close()
+		club = core.New(core.Options{Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll, Log: log})
+		// Deferred after dir.Close, so it runs first: the club stops using the stores before they close.
+		defer club.Close()
+		// Open the spaces there are now: their outboxes recover, their polling starts, and a key that does not open
+		// their credentials stops serve here rather than at the first send.
+		spaces, err := datadir.Spaces(*data)
+		if err != nil {
+			fmt.Fprintln(d.stderr, "serve:", err)
+			return 1
+		}
+		for _, name := range spaces {
+			if !core.ValidSpace(name) {
+				continue
+			}
+			if _, err := club.Space(ctx, name); err != nil {
+				fmt.Fprintln(d.stderr, "serve:", err)
+				return 1
+			}
+		}
+		if cfg.Web {
+			if _, err := club.Space(ctx, cfg.Space); err != nil {
+				fmt.Fprintln(d.stderr, "serve:", err)
+				return 1
+			}
+		}
+		spacesCount = len(spaces)
 	}
+
 	addrs, done, err := serve.Run(ctx, club, cfg)
 	if err != nil {
 		fmt.Fprintln(d.stderr, "serve:", err)
 		return 1
 	}
 	for _, a := range addrs {
-		log.Info("listening", "network", a.Network(), "address", a.String(), "tokens", cfg.Tokens != nil,
-			"data", *data, "spaces", len(spaces), "poll", poll.String())
+		attrs := []any{
+			"network", a.Network(),
+			"address", a.String(),
+			"tokens", cfg.Tokens != nil,
+			"web", cfg.Web,
+			"demo", cfg.Demo,
+			"data", dataLabel,
+			"spaces", spacesCount,
+			"poll", poll.String(),
+		}
+		if cfg.Web && a.Network() == "tcp" {
+			attrs = append(attrs, "url", "http://"+a.String())
+		}
+		log.Info("listening", attrs...)
 	}
 	if d.listening != nil {
 		d.listening(addrs)
