@@ -187,6 +187,7 @@ func TestMuseRelayShowsItsLetters(t *testing.T) {
 
 // No file in the repository is a picture except the generated tiles tiles.json lists (letter tiles and Grok Bot's
 // MIT-licensed lobehub/lobe-icons grokbot.svg mark tile): no other image file or embedded image data URL is committed.
+// docs/assets/ holds the README's screenshots (#79): documentation only, never packaged or embedded in the program.
 func TestNoPictureButTheTiles(t *testing.T) {
 	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z").Output()
 	if err != nil {
@@ -205,7 +206,7 @@ func TestNoPictureButTheTiles(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
-		if tiles[f] {
+		if tiles[f] || strings.HasPrefix(f, "docs/assets/") {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(f))
