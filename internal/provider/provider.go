@@ -458,6 +458,31 @@ type BrowserOpener interface {
 	OpenForUser(ctx context.Context, credential string) error
 }
 
+// ResidentTab describes an open browser tab slot held by a browser-backed Adapter that is currently idle and eligible
+// for reclamation without losing profile cookies, origin localStorage, or in-flight work.
+type ResidentTab struct {
+	Closer     IdleTabCloser
+	MachineID  string
+	Backend    string
+	Key        string
+	LastUsed   time.Time
+	IdleExpiry time.Time // non-zero when Idle policy is set: when this tab becomes idle-expired
+	MaxKeep    int       // >0 when MaxResident caps concurrent warm tabs on (MachineID, Backend)
+}
+
+// IdleTabCloser is implemented by browser-backed Adapters that track open tab slots and can close idle or excess slots
+// on demand under the computer's browser gate.
+type IdleTabCloser interface {
+	IdleTabs(now time.Time) []ResidentTab
+	CloseIdleTab(ctx context.Context, key string) bool
+}
+
+// CredentialForgetter is an optional capability allowing an Adapter to drop cached in-memory metadata when an account
+// is unpaired.
+type CredentialForgetter interface {
+	ForgetCredential(credential string)
+}
+
 // Error is a provider's refusal or failure. Code is safe to show and log; it never carries a credential or a
 // message body.
 type Error struct {

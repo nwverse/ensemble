@@ -4,33 +4,62 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
-// A space's tab is not reloaded for every read, and it is closed now and then (#46).
-//
-// Reloading a site in the same tab keeps it in the same renderer process, and what each load leaves behind adds up
-// there: ChatGPT's renderer grew by 1–2 GB an hour when every poll reloaded chatgpt.com. So a read that only calls
-// the site's API from inside the page stays on the page it finds, when that page is the site's and has loaded
-// (openJS). Only closing the tab lets the renderer go, so after TabRecycle's runs or age a read closes the space's
-// tab once it has its answer, and the next run opens a fresh one.
+// A space's tab is not reloaded for every read, and it is closed now and then (#46) — or once it sits idle or exceeds
+// the computer's warm resident tab budget so idle SPA renderers do not stay pinned in RAM across accounts.
 
-// TabRecycle is when a space's tab is closed and reopened: after Runs reads in it, or once it has been in use for
-// Age, whichever comes first. Zero turns that limit off.
+// TabRecycle configures when a space's tab is closed and reopened:
+//   - Runs: after Runs reads in the tab;
+//   - Age: once the tab has been open for Age;
+//   - Idle: once the tab has sat unused for Idle (reclaimed either proactively by IdleTabCloser or on the next read);
+//   - MaxResident: maximum warm open tabs kept concurrently on the same (machine, backend) across sync waves.
+//
+// Zero turns each individual limit off.
 type TabRecycle struct {
-	Runs int
-	Age  time.Duration
+	Runs        int
+	Age         time.Duration
+	Idle        time.Duration
+	MaxResident int
 }
 
-// DefaultTabRecycle closes a space's tab every 120 reads or 30 minutes. A space polled every minute, with a few
-// reads each time, has its tab closed about twice an hour instead of reloading it about 90 times.
-var DefaultTabRecycle = TabRecycle{Runs: 120, Age: 30 * time.Minute}
+// DefaultTabRecycle bounds long-lived renderer heap growth (60 reads or 15 minutes), reclaims idle SPA tabs after 90s
+// of inactivity, and keeps at most 2 warm tabs per browser host across multi-account sync waves.
+var DefaultTabRecycle = TabRecycle{
+	Runs:        60,
+	Age:         15 * time.Minute,
+	Idle:        90 * time.Second,
+	MaxResident: 2,
+}
 
-// openJS opens gotoURL in page unless page is already on a loaded document whose address matches stay (a JavaScript
-// regular expression), and always when stay is empty (a send needs the composer of one page). A run whose
-// previous answer in this tab failed sets __pacReload, so a page left signed out or behind a human check is loaded
-// again instead of being kept.
+func tabRecycleFromEnv() TabRecycle {
+	p := DefaultTabRecycle
+	if raw := strings.TrimSpace(os.Getenv("PERSONAL_AGENT_CLUB_TAB_IDLE")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+			p.Idle = d
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("PERSONAL_AGENT_CLUB_TAB_MAX_RESIDENT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			p.MaxResident = n
+		}
+	}
+	return p
+}
+
+// closeIdleTabScript closes the task space's tabs without navigating or touching profile cookies / localStorage.
+const closeIdleTabScript = `
+if (typeof task !== "undefined" && task && typeof task.finish === "function") {
+  try { await task.finish({ keep: [] }); } catch (e) {}
+}
+return { tabClosed: true };
+`
+
 func openJS(gotoURL, stay string) string {
 	u, _ := json.Marshal(gotoURL)
 	if stay == "" {
@@ -40,9 +69,6 @@ await page.waitForLoadState("domcontentloaded").catch(() => {});
 `, u)
 	}
 	s, _ := json.Marshal(stay)
-	// A page that cannot be looked into or is still loading may be another run's navigation in this tab (a Gemini
-	// send opening its task): it is waited for, and then its address alone decides, as before, rather than being
-	// navigated away from.
 	return fmt.Sprintf(`
 const __stay = new RegExp(%s);
 const __look = () => page.evaluate(() => ({ href: String(location.href), state: String(document.readyState) })).catch(() => null);
@@ -68,10 +94,7 @@ func reloadScript(script string) string {
 	return "const __pacReload = true;\n" + script
 }
 
-// recycleScript runs script and then, when it answered without an error, closes the task space's tabs (the next
-// run in the space opens a fresh one), saying so in the answer's tabRecycled. An answer with an error leaves the
-// tab as it is: a person may have to sign in or pass a human check in it. Nor is a tab closed whose answer says the
-// page is busy: the site is still writing an answer there that it loses when the page goes (Gemini's).
+// recycleScript runs script and then, when it answered without an error or busy turn, closes the task space's tabs.
 func recycleScript(script string) string {
 	return `
 const __v = await (async () => {
@@ -84,19 +107,23 @@ return __v;
 `
 }
 
-// tabs counts the runs in each space's tab (one per computer and backend: an Adapter has one slot).
 type tabs struct {
+	mu     sync.Mutex
 	policy TabRecycle
 	now    func() time.Time
-
-	mu  sync.Mutex
-	use map[string]*tabUse
+	use    map[string]*tabUse
 }
 
 type tabUse struct {
 	runs     int           // reads since the tab was opened
 	since    time.Time     // when the first of them ran
+	lastUsed time.Time     // when the last run finished in the tab
+	open     bool          // whether the tab is currently open in the task space
 	reload   bool          // the next read loads its page again (the last answer in the tab failed)
+	busy     bool          // the page is still writing an answer (e.g. Gemini) — never close under it
+	userOpen bool          // OpenForUser brought the tab up for Live Screen — keep until next healthy read
+	cred     Credential    // bound computer + account metadata for proactive idle close
+	baseSlot string        // base task space slot name
 	inflight int           // runs in the tab now
 	closing  chan struct{} // closed when the run that closes the tab ends; nil when none does
 	sending  chan struct{} // closed when the send running in the tab ends; nil when none runs
@@ -106,7 +133,32 @@ func newTabs(policy TabRecycle) *tabs {
 	return &tabs{policy: policy, now: time.Now, use: map[string]*tabUse{}}
 }
 
-// tabLease is one run in a tab: whether it loads its page again and whether it closes the tab at the end.
+func (t *tabs) setPolicy(p TabRecycle) {
+	t.mu.Lock()
+	t.policy = p
+	t.mu.Unlock()
+}
+
+func (t *tabs) bind(key string, cred Credential, baseSlot string) {
+	t.mu.Lock()
+	u := t.use[key]
+	if u == nil {
+		u = &tabUse{since: t.now()}
+		t.use[key] = u
+	}
+	u.cred = cred
+	u.baseSlot = baseSlot
+	t.mu.Unlock()
+}
+
+func (t *tabs) forget(key string) {
+	t.mu.Lock()
+	if u := t.use[key]; u != nil && u.inflight == 0 && u.closing == nil && u.sending == nil {
+		delete(t.use, key)
+	}
+	t.mu.Unlock()
+}
+
 type tabLease struct {
 	key     string
 	read    bool
@@ -114,18 +166,16 @@ type tabLease struct {
 	recycle bool
 }
 
-// begin starts a run in key's tab, after a run closing it has ended. A read is told to load its page again when the
-// last answer in the tab failed (and nothing else runs in the tab), and to close the tab when the tab is due and
-// nothing else runs in it. A send is never told to close the tab, and nothing closes it under a running send. Sends
-// run one at a time in a tab: one opening its page would pull the page away from another still typing or waiting
-// for its answer there.
 func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, error) {
 	for {
 		t.mu.Lock()
+		now := t.now()
 		u := t.use[key]
 		if u == nil {
-			u = &tabUse{since: t.now()}
+			u = &tabUse{since: now}
 			t.use[key] = u
+		} else if !u.open && u.runs == 0 {
+			u.since = now
 		}
 		ch := u.closing
 		if ch == nil && !read {
@@ -147,9 +197,8 @@ func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, erro
 		}
 		if read {
 			u.runs++
-			// Not under another run: a send waiting in this tab (Gemini's) is not navigated away from.
 			l.reload = u.reload && u.inflight == 1
-			if u.inflight == 1 && t.due(u) {
+			if u.inflight == 1 && t.dueLocked(u, now) {
 				l.recycle = true
 				u.closing = make(chan struct{})
 			}
@@ -159,31 +208,127 @@ func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, erro
 	}
 }
 
-func (t *tabs) due(u *tabUse) bool {
-	return (t.policy.Runs > 0 && u.runs >= t.policy.Runs) || (t.policy.Age > 0 && t.now().Sub(u.since) >= t.policy.Age)
+func (t *tabs) dueLocked(u *tabUse, now time.Time) bool {
+	if t.policy.Runs > 0 && u.runs >= t.policy.Runs {
+		return true
+	}
+	if t.policy.Age > 0 && now.Sub(u.since) >= t.policy.Age {
+		return true
+	}
+	if t.policy.Idle > 0 && u.open && !u.lastUsed.IsZero() && now.Sub(u.lastUsed) >= t.policy.Idle {
+		return true
+	}
+	return false
 }
 
-// end finishes l: failed when the run or its answer failed, recycled when its answer says the tab was closed.
 func (t *tabs) end(l tabLease, failed, recycled bool) {
+	t.endWithState(l, failed, recycled, false, false)
+}
+
+func (t *tabs) endWithState(l tabLease, failed, recycled, busy, userOpened bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	u := t.use[l.key]
 	if u == nil {
 		return
 	}
+	now := t.now()
 	u.inflight--
+	u.lastUsed = now
 	if !l.read && u.sending != nil {
 		close(u.sending)
 		u.sending = nil
 	}
-	if l.recycle {
+	if l.recycle && u.closing != nil {
 		close(u.closing)
 		u.closing = nil
 	}
 	if recycled {
-		// The next run opens a blank tab, which openJS loads anyway.
-		u.runs, u.since, u.reload = 0, t.now(), false
+		u.runs, u.since, u.reload, u.open, u.busy, u.userOpen = 0, now, false, false, false, false
 		return
 	}
+	u.open = true
+	u.busy = busy
+	if userOpened && !failed {
+		u.userOpen = true
+	} else if l.read && !failed && !busy {
+		u.userOpen = false
+	}
 	u.reload = failed
+}
+
+type idleSlotSnapshot struct {
+	key        string
+	cred       Credential
+	baseSlot   string
+	lastUsed   time.Time
+	idleExpiry time.Time
+	maxKeep    int
+}
+
+func (t *tabs) idleSnapshots(now time.Time) []idleSlotSnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []idleSlotSnapshot
+	for k, u := range t.use {
+		if !u.open && u.inflight == 0 && u.closing == nil && u.sending == nil && !u.reload &&
+			!u.lastUsed.IsZero() && now.Sub(u.lastUsed) > 30*time.Minute {
+			delete(t.use, k)
+			continue
+		}
+		if !u.open || u.inflight > 0 || u.closing != nil || u.sending != nil || u.reload || u.busy || u.userOpen {
+			continue
+		}
+		if u.cred.MachineID == "" || u.baseSlot == "" {
+			continue
+		}
+		snap := idleSlotSnapshot{
+			key:      k,
+			cred:     u.cred,
+			baseSlot: u.baseSlot,
+			lastUsed: u.lastUsed,
+			maxKeep:  t.policy.MaxResident,
+		}
+		if t.policy.Idle > 0 && !u.lastUsed.IsZero() {
+			snap.idleExpiry = u.lastUsed.Add(t.policy.Idle)
+		}
+		out = append(out, snap)
+	}
+	return out
+}
+
+func (t *tabs) beginIdleClose(key string) (Credential, string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u := t.use[key]
+	if u == nil || !u.open || u.inflight > 0 || u.closing != nil || u.sending != nil || u.reload || u.busy || u.userOpen {
+		return Credential{}, "", false
+	}
+	if u.cred.MachineID == "" || u.baseSlot == "" {
+		return Credential{}, "", false
+	}
+	u.inflight = 1
+	u.closing = make(chan struct{})
+	return u.cred, u.baseSlot, true
+}
+
+func (t *tabs) endIdleClose(key string, closed bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u := t.use[key]
+	if u == nil {
+		return
+	}
+	u.inflight--
+	if u.closing != nil {
+		close(u.closing)
+		u.closing = nil
+	}
+	if closed {
+		now := t.now()
+		u.open = false
+		u.runs = 0
+		u.since = now
+		u.lastUsed = now
+	}
 }

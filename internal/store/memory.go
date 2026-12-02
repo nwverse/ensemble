@@ -230,9 +230,26 @@ func (m *Memory) putMessage(key string, msg Message, now int64) bool {
 	return true
 }
 
+func sameBlocks(a, b []protocol.Block) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if len(x.Raw) > 0 || len(y.Raw) > 0 {
+			return blocksJSON(a) == blocksJSON(b)
+		}
+		if x.Type != y.Type || x.Text != y.Text || x.Name != y.Name || x.Status != y.Status ||
+			x.Summary != y.Summary || x.Kind != y.Kind || x.URL != y.URL || string(x.Input) != string(y.Input) {
+			return false
+		}
+	}
+	return true
+}
+
 func sameMessage(a, b Message) bool {
 	return a.Role == b.Role && a.CreateTimeMs == b.CreateTimeMs && a.Position == b.Position &&
-		blocksJSON(a.Blocks) == blocksJSON(b.Blocks)
+		sameBlocks(a.Blocks, b.Blocks)
 }
 
 // refresh recomputes a session's rank, preview and unread count. m.mu is held.

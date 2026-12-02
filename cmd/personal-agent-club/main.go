@@ -44,6 +44,7 @@ $PERSONAL_AGENT_CLUB_MUSE2API_URL (and _MODEL) add muse2api, your own muse2api s
 `
 
 func main() {
+	applyMemoryDefaults()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

@@ -181,7 +181,9 @@ func (h *inbox) rows(ctx context.Context, withKind bool) ([]cachedRow, error) {
 		return out, nil
 	}
 	cfg := h.cfg()
+	activeKeys := make(map[string]struct{}, len(chats))
 	for _, c := range chats {
+		activeKeys[c.sess.SessionKey] = struct{}{}
 		r, err := h.row(ctx, space, c, since, cfg)
 		if err != nil {
 			return nil, err
@@ -191,6 +193,13 @@ func (h *inbox) rows(ctx context.Context, withKind bool) ([]cachedRow, error) {
 		}
 		out = append(out, r)
 	}
+	h.mu.Lock()
+	for k := range h.cache {
+		if _, ok := activeKeys[k]; !ok {
+			delete(h.cache, k)
+		}
+	}
+	h.mu.Unlock()
 	return out, nil
 }
 

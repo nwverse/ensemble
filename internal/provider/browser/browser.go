@@ -223,7 +223,7 @@ type Adapter struct {
 
 // New creates a browser-backed provider.Adapter for site using driver.
 func New(site Site, driver Driver) *Adapter {
-	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(DefaultTabRecycle),
+	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(tabRecycleFromEnv()),
 		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slotGens: map[string]int{}}
 }
 
@@ -279,7 +279,16 @@ func (a *Adapter) noteAuthUser(cred Credential, idx *int) {
 }
 
 // SetTabRecycle changes when the space's tab is closed and reopened (DefaultTabRecycle unless set).
-func (a *Adapter) SetTabRecycle(p TabRecycle) { a.tabs.policy = p }
+func (a *Adapter) SetTabRecycle(p TabRecycle) { a.tabs.setPolicy(p) }
+
+// SetClock overrides the Adapter's tab lifecycle clock (used in deterministic tests).
+func (a *Adapter) SetClock(now func() time.Time) {
+	if now != nil {
+		a.tabs.mu.Lock()
+		a.tabs.now = now
+		a.tabs.mu.Unlock()
+	}
+}
 
 var (
 	_ provider.Adapter        = (*Adapter)(nil)
@@ -347,6 +356,7 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 		return err
 	}
 	baseSlot, leaseKey := a.slotLeaseKey(cred)
+	a.tabs.bind(leaseKey, cred, baseSlot)
 	slot := a.activeSlot(cred, baseSlot)
 	lease, err := a.tabs.begin(ctx, leaseKey, read)
 	if err != nil {
@@ -361,9 +371,12 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	var answer struct {
 		Error       string `json:"error"`
 		TabRecycled bool   `json:"tabRecycled"`
+		Busy        bool   `json:"busy"`
 	}
 	failed := true
-	defer func() { a.tabs.end(lease, failed || answer.Error != "", answer.TabRecycled) }()
+	defer func() {
+		a.tabs.endWithState(lease, failed || answer.Error != "", answer.TabRecycled, answer.Busy, false)
+	}()
 	timeout := a.timeout
 	if !read && a.site.SendTimeout > timeout {
 		timeout = a.site.SendTimeout
@@ -652,9 +665,11 @@ return { sent: true };
 }
 
 var (
-	_ provider.MachineBound  = (*Adapter)(nil)
-	_ provider.BrowserOpener = (*Adapter)(nil)
-	_ provider.QuotaReader   = (*Adapter)(nil)
+	_ provider.MachineBound        = (*Adapter)(nil)
+	_ provider.BrowserOpener       = (*Adapter)(nil)
+	_ provider.QuotaReader         = (*Adapter)(nil)
+	_ provider.IdleTabCloser       = (*Adapter)(nil)
+	_ provider.CredentialForgetter = (*Adapter)(nil)
 )
 
 func (a *Adapter) slotLeaseKey(cred Credential) (slot, leaseKey string) {
@@ -708,6 +723,74 @@ func (a *Adapter) ReadQuota(ctx context.Context, credential string) ([]provider.
 	return nil, nil
 }
 
+// IdleTabs lists currently open, healthy, idle tab slots managed by this Adapter (provider.IdleTabCloser).
+func (a *Adapter) IdleTabs(now time.Time) []provider.ResidentTab {
+	if a.driver == nil {
+		return nil
+	}
+	snaps := a.tabs.idleSnapshots(now)
+	out := make([]provider.ResidentTab, 0, len(snaps))
+	for _, s := range snaps {
+		out = append(out, provider.ResidentTab{
+			Closer:     a,
+			MachineID:  s.cred.MachineID,
+			Backend:    s.cred.Backend,
+			Key:        s.key,
+			LastUsed:   s.lastUsed,
+			IdleExpiry: s.idleExpiry,
+			MaxKeep:    s.maxKeep,
+		})
+	}
+	return out
+}
+
+// CloseIdleTab closes key's browser task space if it is still idle and healthy, freeing its renderer process while
+// keeping cookies and localStorage intact in the browser profile (provider.IdleTabCloser).
+func (a *Adapter) CloseIdleTab(ctx context.Context, key string) bool {
+	if a.driver == nil {
+		return false
+	}
+	cred, baseSlot, ok := a.tabs.beginIdleClose(key)
+	if !ok {
+		return false
+	}
+	slot := a.activeSlot(cred, baseSlot)
+	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	res, err := a.driver.Run(closeCtx, RunRequest{
+		MachineID: cred.MachineID,
+		Backend:   cred.Backend,
+		Slot:      slot,
+		Script:    closeIdleTabScript,
+		TimeoutMS: 10_000,
+	})
+	cancel()
+	closed := err == nil && strings.TrimSpace(res.Error) == ""
+	a.tabs.endIdleClose(key, closed)
+	return closed
+}
+
+// ForgetCredential drops per-account cached slot generations, auth-user index mappings, and idle tab metadata when an
+// account is unpaired (provider.CredentialForgetter).
+func (a *Adapter) ForgetCredential(credential string) {
+	cred, err := ParseCredential(credential)
+	if err != nil {
+		return
+	}
+	baseSlot, leaseKey := a.slotLeaseKey(cred)
+	a.tabs.forget(leaseKey)
+	if ak := a.authUserKey(cred); ak != "" {
+		a.authUserMu.Lock()
+		delete(a.authUsers, ak)
+		a.authUserMu.Unlock()
+	}
+	if baseSlot != a.site.Slot {
+		gk := cred.MachineID + "\x00" + cred.Backend + "\x00" + baseSlot
+		a.slotGenMu.Lock()
+		delete(a.slotGens, gk)
+		a.slotGenMu.Unlock()
+	}
+}
+
 // Machine is the computer and backend a credential names (provider.MachineBound).
 func (a *Adapter) Machine(credential string) (string, string) {
 	c, err := ParseCredential(credential)
@@ -730,13 +813,14 @@ func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
 		return err
 	}
 	baseSlot, leaseKey := a.slotLeaseKey(cred)
+	a.tabs.bind(leaseKey, cred, baseSlot)
 	slot := a.activeSlot(cred, baseSlot)
 	lease, err := a.tabs.begin(ctx, leaseKey, false)
 	if err != nil {
 		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
 	}
 	failed := true
-	defer func() { a.tabs.end(lease, failed, false) }()
+	defer func() { a.tabs.endWithState(lease, failed, false, false, true) }()
 	targetURL := a.site.AppURL
 	if a.site.Provider == SiteGeminiTasks.Provider {
 		target := a.geminiTarget(credential)

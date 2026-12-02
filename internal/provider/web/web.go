@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/ensemble/internal/provider"
@@ -30,8 +31,19 @@ var errRedirect = errors.New("redirect refused")
 // environment; otherwise every request goes through proxy (socks5://, socks5h://, http:// or https:// with a host and
 // port), and fails when the proxy is down instead of going direct. Redirects are refused, so a credential header
 // never follows one to another host.
+var respBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 16<<10)) },
+}
+
+const maxPooledBufCap = 256 << 10
+
 func NewClient(proxy string) (*http.Client, error) {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 16
+	t.MaxIdleConnsPerHost = 4
+	t.IdleConnTimeout = 30 * time.Second
+	t.ReadBufferSize = 8 << 10
+	t.WriteBufferSize = 8 << 10
 	t.Proxy = http.ProxyFromEnvironment
 	if proxy != "" {
 		u, err := ParseProxy(proxy)
@@ -102,10 +114,18 @@ func Request(ctx context.Context, c *http.Client, method, target string, headers
 		return Result{Transport: true}
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
-	if err != nil {
+	buf := respBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledBufCap {
+			buf.Reset()
+			respBufPool.Put(buf)
+		}
+	}()
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, MaxResponse+1)); err != nil {
 		return Result{Status: resp.StatusCode, Header: resp.Header, Transport: true}
 	}
+	raw := buf.Bytes()
 	if len(raw) > MaxResponse {
 		return Result{Status: resp.StatusCode, Header: resp.Header}
 	}

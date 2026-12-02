@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/cue"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/grokbot"
@@ -24,6 +25,7 @@ const (
 	EnvGroqModel     = "PERSONAL_AGENT_CLUB_GROQ_MODEL"
 	EnvMuse2APIURL   = "PERSONAL_AGENT_CLUB_MUSE2API_URL"
 	EnvMuse2APIModel = "PERSONAL_AGENT_CLUB_MUSE2API_MODEL"
+	EnvLocalEgo      = "PERSONAL_AGENT_CLUB_LOCAL_EGO"
 )
 
 // Config configures the providers.
@@ -43,12 +45,20 @@ type Config struct {
 	Client *http.Client
 	// DemoEcho adds the in-memory echo provider (demos and tests only).
 	DemoEcho bool
+	// LocalEgo, when non-empty ("1" for default ego-browser or an explicit binary path), registers the browser-backed
+	// providers (muse, claude_duet, gemini_tasks, dots) via LocalEgoDriver in standalone serve mode.
+	LocalEgo string
 }
 
 // FromEnv is the configuration in the environment.
 func FromEnv() Config {
-	return Config{Proxy: strings.TrimSpace(os.Getenv(EnvProxy)), GroqModel: strings.TrimSpace(os.Getenv(EnvGroqModel)),
-		Muse2APIURL: strings.TrimSpace(os.Getenv(EnvMuse2APIURL)), Muse2APIModel: strings.TrimSpace(os.Getenv(EnvMuse2APIModel))}
+	return Config{
+		Proxy:         strings.TrimSpace(os.Getenv(EnvProxy)),
+		GroqModel:     strings.TrimSpace(os.Getenv(EnvGroqModel)),
+		Muse2APIURL:   strings.TrimSpace(os.Getenv(EnvMuse2APIURL)),
+		Muse2APIModel: strings.TrimSpace(os.Getenv(EnvMuse2APIModel)),
+		LocalEgo:      strings.TrimSpace(os.Getenv(EnvLocalEgo)),
+	}
 }
 
 // Registry is a registry with the API providers. A muse2api address that is not an http(s) URL is an error.
@@ -76,6 +86,16 @@ func Registry(c Config) (*provider.Registry, error) {
 			return nil, err
 		}
 		r.Register(m)
+	}
+	if v := strings.TrimSpace(c.LocalEgo); v != "" && v != "0" && !strings.EqualFold(v, "false") {
+		bin := ""
+		if v != "1" && !strings.EqualFold(v, "true") {
+			bin = v
+		}
+		drv := &browser.LocalEgoDriver{Bin: bin}
+		for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
+			r.Register(browser.New(site, drv))
+		}
 	}
 	if c.DemoEcho {
 		r.Register(echo.New())

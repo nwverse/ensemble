@@ -22,29 +22,64 @@ const (
 // BlocksText is the searchable text of blocks, one block per line: text, tool-result and error texts and
 // attachment names, as the Lark gateway indexes them.
 func BlocksText(blocks []protocol.Block) string {
-	var parts []string
-	for _, b := range blocks {
-		var t string
-		switch b.Type {
+	if len(blocks) == 0 {
+		return ""
+	}
+	if len(blocks) == 1 {
+		switch blocks[0].Type {
 		case "text", "tool-result", "error":
-			t = b.Text
+			return blocks[0].Text
 		case "attachment":
-			t = b.Name
-		}
-		if t != "" {
-			parts = append(parts, t)
+			return blocks[0].Name
+		default:
+			return ""
 		}
 	}
-	return strings.Join(parts, "\n")
+	var b strings.Builder
+	first := true
+	for _, blk := range blocks {
+		var t string
+		switch blk.Type {
+		case "text", "tool-result", "error":
+			t = blk.Text
+		case "attachment":
+			t = blk.Name
+		}
+		if t != "" {
+			if !first {
+				b.WriteByte('\n')
+			}
+			b.WriteString(t)
+			first = false
+		}
+	}
+	return b.String()
 }
 
 func isCJK(r rune) bool { return r >= 0x3400 && r <= 0x9fff }
 
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
 func cjkRunes(s string) []rune {
+	if !hasNonASCII(s) {
+		return nil
+	}
 	var out []rune
-	for _, r := range norm.NFKC.String(s) {
-		if isCJK(r) {
-			out = append(out, r)
+	var iter norm.Iter
+	iter.InitString(norm.NFKC, s)
+	for !iter.Done() {
+		chunk := iter.Next()
+		for _, r := range string(chunk) {
+			if isCJK(r) {
+				out = append(out, r)
+			}
 		}
 	}
 	return out
@@ -62,16 +97,32 @@ func indexText(text string) string {
 }
 
 // CJKTokens are the 2- and 3-grams of a message's CJK characters (cjk_tokens), from its first 20,000 characters,
-// so a Chinese substring matches without a dictionary.
+// written in a single pre-sized Builder without allocating intermediate per-gram strings.
 func CJKTokens(text string) string {
 	cjk := cjkRunes(indexText(text))
-	var tokens []string
+	n := len(cjk)
+	if n < 2 {
+		return ""
+	}
+	count2 := n - 1
+	count3 := max(0, n-2)
+	// Each CJK rune in 0x3400..0x9fff encodes to 3 UTF-8 bytes.
+	totalBytes := count2*6 + count3*9 + (count2 + count3 - 1)
+	var b strings.Builder
+	b.Grow(totalBytes)
+	first := true
 	for size := 2; size <= 3; size++ {
-		for i := 0; i+size <= len(cjk); i++ {
-			tokens = append(tokens, string(cjk[i:i+size]))
+		for i := 0; i+size <= n; i++ {
+			if !first {
+				b.WriteByte(' ')
+			}
+			first = false
+			for j := 0; j < size; j++ {
+				b.WriteRune(cjk[i+j])
+			}
 		}
 	}
-	return strings.Join(tokens, " ")
+	return b.String()
 }
 
 // queryCJK are the n-grams of a query's CJK characters: 3-grams when it has three or more, else 2-grams.

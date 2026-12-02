@@ -21,15 +21,24 @@ const (
 	authRetryMs     = 15 * 60_000
 )
 
-// poll syncs every account of the space at each interval until ctx ends.
+// poll syncs every account of the space at each interval until ctx ends, and periodically reclaims idle browser tabs
+// between polls so heavy SPA renderers do not remain resident in memory when quiet.
 func (s *Space) poll(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	reapEvery := min(every/2, 15*time.Second)
+	if reapEvery < 5*time.Second {
+		reapEvery = 5 * time.Second
+	}
+	reapTicker := time.NewTicker(reapEvery)
+	defer reapTicker.Stop()
 	s.SyncAll(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-reapTicker.C:
+			s.reapBrowserTabs(ctx, true)
 		case <-t.C:
 			s.SyncAll(ctx)
 		}
@@ -55,7 +64,100 @@ func (s *Space) SyncAll(ctx context.Context) {
 			continue
 		}
 		s.sync(ctx, a.AccountID, "")
+		s.reapBrowserTabs(ctx, false)
 	}
+	s.pruneSessionWatermarks(ctx)
+}
+
+// ReapIdleBrowserTabs closes browser tabs that have exceeded their idle TTL or per-machine resident tab budget,
+// returning the number of tabs closed.
+func (s *Space) ReapIdleBrowserTabs(ctx context.Context) int {
+	return s.reapBrowserTabs(ctx, false)
+}
+
+func (s *Space) reapBrowserTabs(ctx context.Context, idleOnly bool) int {
+	if s.club == nil || s.club.opts.Registry == nil || ctx.Err() != nil {
+		return 0
+	}
+	now := s.club.Now()
+	byMachine := map[string][]provider.ResidentTab{}
+	for _, ad := range s.club.opts.Registry.Adapters() {
+		closer, ok := ad.(provider.IdleTabCloser)
+		if !ok {
+			continue
+		}
+		for _, rt := range closer.IdleTabs(now) {
+			mk := rt.MachineID + "\x00" + rt.Backend
+			byMachine[mk] = append(byMachine[mk], rt)
+		}
+	}
+	closed := 0
+	for _, tabs := range byMachine {
+		if ctx.Err() != nil {
+			break
+		}
+		slices.SortFunc(tabs, func(a, b provider.ResidentTab) int {
+			return a.LastUsed.Compare(b.LastUsed)
+		})
+		var toClose []provider.ResidentTab
+		var keep []provider.ResidentTab
+		maxKeep := 0
+		for _, rt := range tabs {
+			if rt.MaxKeep > 0 && (maxKeep == 0 || rt.MaxKeep < maxKeep) {
+				maxKeep = rt.MaxKeep
+			}
+			if !rt.IdleExpiry.IsZero() && !now.Before(rt.IdleExpiry) {
+				toClose = append(toClose, rt)
+			} else {
+				keep = append(keep, rt)
+			}
+		}
+		if !idleOnly && maxKeep > 0 && len(keep) > maxKeep {
+			excess := len(keep) - maxKeep
+			toClose = append(toClose, keep[:excess]...)
+		}
+		for _, rt := range toClose {
+			if ctx.Err() != nil {
+				break
+			}
+			_ = s.club.WithBrowserGate(ctx, rt.MachineID, rt.Backend, false, func() error {
+				if rt.Closer.CloseIdleTab(ctx, rt.Key) {
+					closed++
+				}
+				return nil
+			})
+		}
+	}
+	return closed
+}
+
+func (s *Space) pruneSessionWatermarks(ctx context.Context) {
+	s.mu.Lock()
+	need := len(s.fetchedAt) > 256 || len(s.readAt) > 256
+	s.mu.Unlock()
+	if !need {
+		return
+	}
+	all, err := s.store.Sessions(ctx, 0)
+	if err != nil {
+		return
+	}
+	valid := make(map[string]struct{}, len(all))
+	for _, sess := range all {
+		valid[sess.SessionKey] = struct{}{}
+	}
+	s.mu.Lock()
+	for k := range s.fetchedAt {
+		if _, ok := valid[k]; !ok {
+			delete(s.fetchedAt, k)
+		}
+	}
+	for k := range s.readAt {
+		if _, ok := valid[k]; !ok {
+			delete(s.readAt, k)
+		}
+	}
+	s.mu.Unlock()
 }
 
 // SyncAccount is club.accounts.sync: one high-priority sync round of the account now. A provider failure is recorded

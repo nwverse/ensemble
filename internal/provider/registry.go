@@ -84,6 +84,19 @@ func (r *Registry) List() []protocol.Provider {
 	return out
 }
 
+// Adapters returns all registered adapters in registration order.
+func (r *Registry) Adapters() []Adapter {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Adapter, 0, len(r.order))
+	for _, name := range r.order {
+		if a, ok := r.adapters[name]; ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // HasBrowser says whether any registered adapter needs a browser (none in this version).
 func (r *Registry) HasBrowser() bool {
 	r.mu.RLock()

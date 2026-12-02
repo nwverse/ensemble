@@ -10,18 +10,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // KeySize is the size of a vault key: AES-256.
 const KeySize = 32
 
-// LoadKey reads the key file at path (64 hex digits), creating it with a fresh random key (mode 0600) when create
-// is set and it does not exist. A key file that others than its owner can read is refused. A file of exactly 32
-// bytes is read as the raw key: the Persona shell wrote its club.key that way before it used this function.
 func LoadKey(path string, create bool) ([]byte, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && create {
@@ -76,16 +75,43 @@ func ownerOnly(path string) error {
 	return nil
 }
 
+type fileStamp struct {
+	exists  bool
+	dev     uint64
+	ino     uint64
+	size    int64
+	modNano int64
+}
+
+func statStamp(path string) (fileStamp, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileStamp{}, nil
+	}
+	if err != nil {
+		return fileStamp{}, err
+	}
+	st := fileStamp{exists: true, size: fi.Size(), modNano: fi.ModTime().UnixNano()}
+	if sys, ok := fi.Sys().(*syscall.Stat_t); ok && sys != nil {
+		st.dev = uint64(sys.Dev)
+		st.ino = sys.Ino
+	}
+	return st, nil
+}
+
 // File is a Vault in one encrypted file: a JSON map of account id to credential, sealed with AES-256-GCM under a
-// key kept elsewhere and bound to the space's name. It is read at every Get, so another process (an import) may
-// write it. This protects a data directory or backup copied without the key; it does not protect against whoever
-// can read both.
+// key kept elsewhere and bound to the space's name. Its decrypted map is cached in memory keyed by the file's
+// (dev, inode, size, mtime), avoiding repeated disk reads and AES-GCM/JSON allocations on every Get while still
+// observing atomic replacements from external `import` processes immediately.
 type File struct {
-	path  string
-	aead  cipher.AEAD
-	aad   []byte
-	mu    sync.Mutex
-	space string
+	path        string
+	aead        cipher.AEAD
+	aad         []byte
+	mu          sync.Mutex
+	space       string
+	cachedValid bool
+	cachedStamp fileStamp
+	cachedCreds map[string]string
 }
 
 type sealed struct {
@@ -94,7 +120,6 @@ type sealed struct {
 	Data    []byte `json:"data"`
 }
 
-// OpenFile is the vault of a space at path, under key.
 func OpenFile(path string, key []byte, space string) (*File, error) {
 	if len(key) != KeySize {
 		return nil, errors.New("vault: the key must be 32 bytes")
@@ -110,10 +135,26 @@ func OpenFile(path string, key []byte, space string) (*File, error) {
 	return &File{path: path, aead: aead, aad: []byte("personal-agent-club credentials v1 space=" + space), space: space}, nil
 }
 
-func (f *File) read() (map[string]string, error) {
+func (f *File) readLocked() (map[string]string, error) {
+	stamp, err := statStamp(f.path)
+	if err != nil {
+		return nil, err
+	}
+	if !stamp.exists {
+		f.cachedValid = true
+		f.cachedStamp = stamp
+		f.cachedCreds = map[string]string{}
+		return f.cachedCreds, nil
+	}
+	if f.cachedValid && f.cachedStamp == stamp && stamp.ino != 0 {
+		return f.cachedCreds, nil
+	}
 	raw, err := os.ReadFile(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]string{}, nil
+		f.cachedValid = true
+		f.cachedStamp = fileStamp{}
+		f.cachedCreds = map[string]string{}
+		return f.cachedCreds, nil
 	}
 	if err != nil {
 		return nil, err
@@ -130,10 +171,15 @@ func (f *File) read() (map[string]string, error) {
 	if err := json.Unmarshal(plain, &creds); err != nil {
 		return nil, fmt.Errorf("vault: %s is damaged", f.path)
 	}
+	if postStamp, sErr := statStamp(f.path); sErr == nil && postStamp.exists {
+		f.cachedValid = true
+		f.cachedStamp = postStamp
+		f.cachedCreds = creds
+	}
 	return creds, nil
 }
 
-func (f *File) write(creds map[string]string) error {
+func (f *File) writeLocked(creds map[string]string) error {
 	plain, err := json.Marshal(creds)
 	if err != nil {
 		return err
@@ -169,25 +215,39 @@ func (f *File) write(creds map[string]string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), f.path)
+	if err := os.Rename(tmp.Name(), f.path); err != nil {
+		f.cachedValid = false
+		return err
+	}
+	if stamp, sErr := statStamp(f.path); sErr == nil && stamp.exists {
+		f.cachedValid = true
+		f.cachedStamp = stamp
+		f.cachedCreds = maps.Clone(creds)
+	} else {
+		f.cachedValid = false
+	}
+	return nil
 }
 
 func (f *File) update(change func(map[string]string)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	creds, err := f.read()
+	cur, err := f.readLocked()
 	if err != nil {
 		return err
 	}
-	change(creds)
-	return f.write(creds)
+	next := maps.Clone(cur)
+	if next == nil {
+		next = map[string]string{}
+	}
+	change(next)
+	return f.writeLocked(next)
 }
 
-// Check reads the file once: an error when it is there and does not open with the key (or is damaged).
 func (f *File) Check() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, err := f.read()
+	_, err := f.readLocked()
 	return err
 }
 
@@ -198,7 +258,7 @@ func (f *File) Put(_ context.Context, accountID, credential string) error {
 func (f *File) Get(_ context.Context, accountID string) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	creds, err := f.read()
+	creds, err := f.readLocked()
 	if err != nil {
 		return "", false, err
 	}
@@ -212,5 +272,4 @@ func (f *File) Delete(_ context.Context, accountID string) error {
 
 func (f *File) String() string { return fmt.Sprintf("vault.File(space %s)", f.space) }
 
-// GoString keeps %#v from printing the cipher.
 func (f *File) GoString() string { return f.String() }

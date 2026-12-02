@@ -148,6 +148,9 @@ const __duetMain = async () => {
     const m = String(e.name).match(/\/v1\/code\/aibo\/channels\/(chan_[A-Za-z0-9]+)\//);
     if (m && !ids.includes(m[1])) ids.push(m[1]);
   }
+  if (ids.length > 0 && typeof performance.clearResourceTimings === "function") {
+    performance.clearResourceTimings();
+  }
   for (const id of ids) {
     try {
       const c = await __api("/v1/code/channels/" + encodeURIComponent(id));

@@ -1483,8 +1483,18 @@ func (b *Bridge) appendItemLocked(s *sessionState, role, kind, text, clientMsgID
 		ToolInput:   toolInput,
 		IsError:     isError,
 	}
+	const maxRetainedSessionItems = 512
 	s.items = append(s.items, it)
 	s.itemByID[it.ID] = it
+	if len(s.items) > maxRetainedSessionItems {
+		drop := len(s.items) - maxRetainedSessionItems
+		for i := 0; i < drop; i++ {
+			delete(s.itemByID, s.items[i].ID)
+		}
+		kept := make([]Item, maxRetainedSessionItems)
+		copy(kept, s.items[drop:])
+		s.items = kept
+	}
 	if role == "assistant" && kind == "text" && strings.TrimSpace(text) != "" {
 		s.lastText = prefix16Units(strings.TrimSpace(text), 200)
 	}

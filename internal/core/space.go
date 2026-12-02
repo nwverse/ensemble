@@ -1106,9 +1106,12 @@ func (s *Space) AssistantControl(ctx context.Context, id string) (Control, error
 // RemoveAccount unpairs an account: its credential is deleted; with deleteData its sessions and messages too,
 // otherwise they are kept, unlisted.
 func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParams) error {
-	if _, err := s.requireAccount(ctx, p.AccountID); err != nil {
+	acct, err := s.requireAccount(ctx, p.AccountID)
+	if err != nil {
 		return err
 	}
+	oldCred, _, _ := s.vault.Get(ctx, p.AccountID)
+	acctSessions, _ := s.store.AccountSessions(ctx, p.AccountID)
 	now := s.now()
 	_, _ = s.store.RevokeAccountFollowLeases(ctx, p.AccountID, "account_removed", now)
 	if err := s.vault.Delete(ctx, p.AccountID); err != nil {
@@ -1117,14 +1120,35 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 	if err := s.store.RemoveAccount(ctx, p.AccountID, p.DeleteData, now); err != nil {
 		return err
 	}
+	if oldCred != "" && s.club != nil && s.club.opts.Registry != nil {
+		if adapter, ok := s.club.opts.Registry.Get(acct.Provider); ok {
+			if fg, ok := adapter.(provider.CredentialForgetter); ok {
+				fg.ForgetCredential(oldCred)
+			}
+		}
+	}
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
 	s.clearAccountModels(ctx, p.AccountID)
+	var cancels []context.CancelFunc
 	s.mu.Lock()
 	delete(s.quota, p.AccountID)
 	delete(s.quotaCheckedAt, p.AccountID)
+	delete(s.burstWrites, p.AccountID)
+	for _, sess := range acctSessions {
+		delete(s.fetchedAt, sess.SessionKey)
+		delete(s.readAt, sess.SessionKey)
+		delete(s.live, sess.SessionKey)
+		if cancel, ok := s.watching[sess.SessionKey]; ok {
+			cancels = append(cancels, cancel)
+			delete(s.watching, sess.SessionKey)
+		}
+	}
 	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	s.RecordAudit(AuditEntry{
 		TimeMs:    now,
 		AccountID: p.AccountID,

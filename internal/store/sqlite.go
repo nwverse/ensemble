@@ -144,7 +144,15 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	_ = f.Close()
 	q := url.Values{}
-	for _, p := range []string{"busy_timeout(10000)", "journal_mode(WAL)", "synchronous(NORMAL)"} {
+	for _, p := range []string{
+		"busy_timeout(10000)",
+		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+		"cache_size(-512)",
+		"temp_store(FILE)",
+		"mmap_size(0)",
+		"wal_autocheckpoint(256)",
+	} {
 		q.Add("_pragma", p)
 	}
 	q.Set("_txlock", "immediate")
@@ -171,8 +179,15 @@ func OpenSQLiteReadOnly(path string, immutable bool) (*SQLite, error) {
 		return nil, err
 	}
 	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(10000)")
-	q.Add("_pragma", "query_only(1)")
+	for _, p := range []string{
+		"busy_timeout(10000)",
+		"query_only(1)",
+		"cache_size(-256)",
+		"temp_store(FILE)",
+		"mmap_size(0)",
+	} {
+		q.Add("_pragma", p)
+	}
 	q.Set("mode", "ro")
 	if immutable {
 		q.Set("immutable", "1")
@@ -543,11 +558,14 @@ func scanMessage(r scanner) (Message, error) {
 	return m, nil
 }
 
-// putMessage upserts one message; it reports whether anything changed.
+// putMessage upserts one message; it reports whether anything changed. Scanning scalar columns directly avoids
+// json.Unmarshal + []Block allocations on every unchanged message across every sync poll.
 func putMessage(ctx context.Context, q querier, key string, m Message, now int64) (bool, error) {
 	m.SessionKey = key
-	old, err := scanMessage(q.QueryRowContext(ctx, `SELECT `+messageColumns+` FROM agent_messages
-		WHERE session_key = ? AND external_id = ?`, key, m.ExternalID))
+	var oldPos, oldCreated int64
+	var oldRole, oldBlocksJSON string
+	err := q.QueryRowContext(ctx, `SELECT position, role, blocks_json, create_time_ms FROM agent_messages
+		WHERE session_key = ? AND external_id = ?`, key, m.ExternalID).Scan(&oldPos, &oldRole, &oldBlocksJSON, &oldCreated)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -555,10 +573,11 @@ func putMessage(ctx context.Context, q querier, key string, m Message, now int64
 	if m.CreateTimeMs == 0 {
 		m.CreateTimeMs = firstSeen(m.FirstSeenMs, now)
 		if exists {
-			m.CreateTimeMs = old.CreateTimeMs
+			m.CreateTimeMs = oldCreated
 		}
 	}
-	if exists && sameMessage(old, m) {
+	bJSON := blocksJSON(m.Blocks)
+	if exists && oldRole == m.Role && oldCreated == m.CreateTimeMs && oldPos == m.Position && oldBlocksJSON == bJSON {
 		return false, nil
 	}
 	text := BlocksText(m.Blocks)
@@ -567,7 +586,7 @@ func putMessage(ctx context.Context, q querier, key string, m Message, now int64
 		ON CONFLICT (session_key, external_id) DO UPDATE SET position = excluded.position, role = excluded.role,
 		blocks_json = excluded.blocks_json, create_time_ms = excluded.create_time_ms,
 		search_text = excluded.search_text, cjk_tokens = excluded.cjk_tokens`,
-		key, m.ExternalID, m.Position, m.Role, blocksJSON(m.Blocks), m.CreateTimeMs, text, CJKTokens(text))
+		key, m.ExternalID, m.Position, m.Role, bJSON, m.CreateTimeMs, text, CJKTokens(text))
 	return err == nil, err
 }
 
