@@ -212,6 +212,13 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `PERSONAL_AGENT_CLUB_GROQ_MODEL` | Model used for Groq accounts (default `openai/gpt-oss-120b`) |
 | `PERSONAL_AGENT_CLUB_MUSE2API_URL` | Base URL of your self-hosted `muse2api` server (`http://<host>:18610`) |
 | `PERSONAL_AGENT_CLUB_MUSE2API_MODEL` | Model alias requested from `muse2api` (default `muse-spark`) |
+| `PERSONAL_AGENT_CLUB_ORCA_BROWSER` | `1`/`true`: run the browser providers (Muse, Claude Duet, Gemini Tasks, Dots) on [Orca](https://github.com/stablyai/orca)'s built-in browser, no ego lite needed; `auto`: only when `orca-runtime.json` exists at startup. Accounts use the credential `{"machine_id":"orca-local","backend":"orca-browser","profile_id"?:"<Orca profile id or label>"}` |
+| `ORCA_USER_DATA_PATH` | Orca's user data directory holding `orca-runtime.json` (default: Orca's platform default, e.g. `~/.config/orca`) |
+| `PERSONAL_AGENT_CLUB_LOCAL_EGO` | `1` (or an `ego-browser` path): run the browser providers on a local ego lite; with the Orca browser too, each account is routed by its credential's `backend` |
+
+#### Orca built-in browser (`orca-browser`)
+
+`serve` reads `<ORCA_USER_DATA_PATH>/orca-runtime.json` (refused unless it is a `0600` file owned by you; a socket Orca relocated into `/tmp/.orca-daemon-<uid>/` is trusted only when that directory is yours with mode `0700`) and calls Orca's `browser.*` RPC over its Unix socket with the runtime's auth token. Each account gets its own Orca tab (per isolated profile when `profile_id` is set), so you can watch it and take over for sign-in, 2FA or human checks (`club.accounts.open_browser`). Site scripts run unchanged in an unprivileged `node` (Node permission model, empty environment) whose `page`/`task` calls cross a loopback pipe guarded by a one-time token; Orca's token never reaches it. Idle tabs are closed in pure Go. The [Orca plugin](integrations/orca) starts `serve` this way for you.
 
 ---
 
@@ -227,7 +234,7 @@ Over HTTP (`serve`):
 | --- | --- | --- |
 | `agentsrc.status`, `sessions`, `messages`, `search` | `read` | Full Persona `agent_sources` contract + backward-compatible `quota`, `previewText`, `availableModels` |
 | `agentsrc.send`, `delete_message`, `mark_read` | `write` | UUID `client_id` deduplication, optional `model` pre-switch, unread settlement |
-| All `club.*` methods (`club.info`, `club.live`, `club.accounts.*`, `club.sessions.start` / `interrupt`, `club.leases.*`, `club.settings.*`, `club.outbox.dismiss`, `club.logins.*`, `club.import` / `export`, `club.assistant_sessions.set`) | `admin` | Account lifecycle, model catalog refresh, live turn state, `FollowLease` grant/revoke, outbox recovery, import/export |
+| All `club.*` methods (`club.info`, `club.live`, `club.accounts.*`, `club.sessions.start` / `interrupt`, `club.leases.*`, `club.settings.*`, `club.outbox.dismiss`, `club.logins.*`, `club.import` / `export`, `club.assistant_sessions.set`, `club.browser.machines`, `club.actions.read` / `resolve`) | `admin` | Account lifecycle, model catalog refresh, live turn state, `FollowLease` grant/revoke, outbox recovery, import/export, browser computers, opening an account's tab (`club.accounts.open_browser`), reading/approving in-page confirmation cards with a fingerprint check |
 
 ---
 

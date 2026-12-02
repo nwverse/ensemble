@@ -135,6 +135,14 @@ func (s *Space) callClub(ctx context.Context, method string, params json.RawMess
 		return call(params, func(p protocol.GrantFollowLeaseParams) (any, error) { return s.GrantFollowLease(ctx, p) })
 	case protocol.MethodClubLeasesRevoke:
 		return call(params, func(p protocol.RevokeFollowLeaseParams) (any, error) { return s.RevokeFollowLease(ctx, p) })
+	case protocol.MethodClubBrowserMachines:
+		return s.club.BrowserMachines(ctx)
+	case protocol.MethodClubAccountsOpenBrowser:
+		return call(params, func(p protocol.OpenBrowserParams) (any, error) { return s.OpenBrowser(ctx, p) })
+	case protocol.MethodClubActionsRead:
+		return call(params, func(p protocol.SessionParams) (any, error) { return s.ReadAction(ctx, p) })
+	case protocol.MethodClubActionsResolve:
+		return call(params, func(p protocol.ResolveActionParams) (any, error) { return s.ResolveAction(ctx, p) })
 	}
 	return nil, protocol.Unsupported(method + " is not implemented yet")
 }

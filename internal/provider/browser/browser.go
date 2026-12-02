@@ -39,6 +39,9 @@ type RunRequest struct {
 	Slot      string `json:"slot"`
 	Script    string `json:"script"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	// ProfileID names an isolated browser profile on backends that have them (Orca's browser profiles); "" is the
+	// browser's default profile. Omitted on the wire when empty, so older hubs see the request they know.
+	ProfileID string `json:"profile_id,omitempty"`
 }
 
 // RunResult is the Driver's answer to a RunRequest.
@@ -64,6 +67,9 @@ type Credential struct {
 	Backend      string `json:"backend,omitempty"`
 	AccountEmail string `json:"account_email,omitempty"`
 	AuthUser     *int   `json:"auth_user,omitempty"`
+	// ProfileID binds the account to an isolated browser profile (an Orca browser profile id or label) so two
+	// accounts of one service keep separate cookies on one computer; "" is the browser's default profile.
+	ProfileID string `json:"profile_id,omitempty"`
 }
 
 // EncodeCredential formats a Credential for the vault.
@@ -71,6 +77,7 @@ func EncodeCredential(c Credential) string {
 	c.MachineID = strings.TrimSpace(c.MachineID)
 	c.Backend = strings.TrimSpace(c.Backend)
 	c.AccountEmail = normalizeEmail(c.AccountEmail)
+	c.ProfileID = strings.TrimSpace(c.ProfileID)
 	b, _ := json.Marshal(c)
 	return string(b)
 }
@@ -94,6 +101,7 @@ func ParseCredential(raw string) (Credential, error) {
 		c.MachineID = strings.TrimSpace(c.MachineID)
 		c.Backend = strings.TrimSpace(c.Backend)
 		c.AccountEmail = normalizeEmail(c.AccountEmail)
+		c.ProfileID = strings.TrimSpace(c.ProfileID)
 		if c.MachineID == "" {
 			return Credential{}, &provider.Error{Code: provider.CodeAuthFailed}
 		}
@@ -237,17 +245,26 @@ func New(site Site, driver Driver) *Adapter {
 // slotFor is the ego-lite task space slot for cred. Legacy single-account credentials stay on a.site.Slot; a
 // multi-account Gemini binding gets its own stable slot (pac-gemini-<8hex>, <= 32 chars matching Persona's slot
 // rules) so each Google account keeps its own tab and never navigates another account's tab away.
+//
+// A credential bound to an isolated browser profile (ProfileID) gets its own slot as well, "<slot>-p<8hex>", so the
+// same service signed in under two profiles keeps two tabs ("<slot>-p<8hex>" hashing the account part and the
+// profile together, so it stays <= 32 chars with a -r<n> recovery suffix).
 func (a *Adapter) slotFor(cred Credential) string {
+	slot := a.site.Slot
 	if a.site.Provider == SiteGeminiTasks.Provider {
 		if email := normalizeEmail(cred.AccountEmail); email != "" {
 			sum := sha256.Sum256([]byte(email))
-			return a.site.Slot + "-" + hex.EncodeToString(sum[:4])
-		}
-		if cred.AuthUser != nil && *cred.AuthUser > 0 {
-			return fmt.Sprintf("%s-u%d", a.site.Slot, *cred.AuthUser)
+			slot = a.site.Slot + "-" + hex.EncodeToString(sum[:4])
+		} else if cred.AuthUser != nil && *cred.AuthUser > 0 {
+			slot = fmt.Sprintf("%s-u%d", a.site.Slot, *cred.AuthUser)
 		}
 	}
-	return a.site.Slot
+	if p := strings.TrimSpace(cred.ProfileID); p != "" {
+		// One hash over the account part and the profile keeps every combination distinct and short.
+		sum := sha256.Sum256([]byte(slot + "\x00" + p))
+		slot = a.site.Slot + "-p" + hex.EncodeToString(sum[:4])
+	}
+	return slot
 }
 
 func (a *Adapter) authUserKey(cred Credential) string {
@@ -255,7 +272,7 @@ func (a *Adapter) authUserKey(cred Credential) string {
 	if email == "" {
 		return ""
 	}
-	return cred.MachineID + "\x00" + cred.Backend + "\x00" + email
+	return cred.MachineID + "\x00" + cred.Backend + "\x00" + cred.ProfileID + "\x00" + email
 }
 
 func (a *Adapter) cachedAuthUser(cred Credential) (int, bool) {
@@ -418,6 +435,7 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 		return a.driver.Run(ctx, RunRequest{
 			MachineID: cred.MachineID,
 			Backend:   cred.Backend,
+			ProfileID: cred.ProfileID,
 			Slot:      s,
 			Script:    script,
 			TimeoutMS: int(timeout / time.Millisecond),
@@ -792,6 +810,7 @@ func (a *Adapter) CloseIdleTab(ctx context.Context, key string) bool {
 	res, err := a.driver.Run(closeCtx, RunRequest{
 		MachineID: cred.MachineID,
 		Backend:   cred.Backend,
+		ProfileID: cred.ProfileID,
 		Slot:      slot,
 		Script:    closeIdleTabScript,
 		TimeoutMS: 10_000,
@@ -822,6 +841,25 @@ func (a *Adapter) ForgetCredential(credential string) {
 		delete(a.slotGens, gk)
 		a.slotGenMu.Unlock()
 	}
+}
+
+var _ provider.BrowserMachineLister = (*Adapter)(nil)
+
+// BrowserMachines lists the computers the Adapter's driver reaches (provider.BrowserMachineLister).
+func (a *Adapter) BrowserMachines(ctx context.Context) ([]protocol.BrowserMachine, error) {
+	if a.driver == nil {
+		return nil, nil
+	}
+	ms, err := a.driver.Machines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.BrowserMachine, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, protocol.BrowserMachine{MachineID: m.MachineID, Name: m.Name, Backend: m.Backend,
+			Online: m.Online, Ready: m.Ready})
+	}
+	return out, nil
 }
 
 // Machine is the computer and backend a credential names (provider.MachineBound).
@@ -874,6 +912,7 @@ return { opened: true };
 		return a.driver.Run(ctx, RunRequest{
 			MachineID: cred.MachineID,
 			Backend:   cred.Backend,
+			ProfileID: cred.ProfileID,
 			Slot:      s,
 			Script:    script,
 			TimeoutMS: int((15 * time.Second) / time.Millisecond),

@@ -386,7 +386,7 @@ func ghRun(ctx context.Context, a *Adapter, credential, body string, args any, o
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
 	argv, _ := json.Marshal(args)
-	res, err := a.driver.Run(ctx, RunRequest{MachineID: cred.MachineID, Backend: cred.Backend, Slot: ghSlot,
+	res, err := a.driver.Run(ctx, RunRequest{MachineID: cred.MachineID, Backend: cred.Backend, ProfileID: cred.ProfileID, Slot: ghSlot,
 		Script: fmt.Sprintf("const ARGS = %s;\n%s", argv, body), TimeoutMS: int(ghTimeout / time.Millisecond)})
 	if err != nil {
 		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}

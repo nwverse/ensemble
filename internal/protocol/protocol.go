@@ -71,6 +71,10 @@ const (
 	MethodClubLeasesList           = "club.leases.list"
 	MethodClubLeasesGrant          = "club.leases.grant"
 	MethodClubLeasesRevoke         = "club.leases.revoke"
+	MethodClubBrowserMachines      = "club.browser.machines"
+	MethodClubAccountsOpenBrowser  = "club.accounts.open_browser"
+	MethodClubActionsRead          = "club.actions.read"
+	MethodClubActionsResolve       = "club.actions.resolve"
 )
 
 // ClubMethods are the club.* methods this version answers.
@@ -78,7 +82,8 @@ var ClubMethods = []string{MethodClubInfo, MethodClubAccountsAdd, MethodClubAcco
 	MethodClubAccountsReplaceCred, MethodClubAccountsSync, MethodClubAccountsModels, MethodClubLive, MethodClubSettingsGet, MethodClubSettingsSet,
 	MethodClubImport, MethodClubLoginsGrokBotStart, MethodClubLoginsGrokBotPoll, MethodClubLoginsGrokBotCancel,
 	MethodClubOutboxDismiss, MethodClubAssistantSessionsSet, MethodClubLeasesList, MethodClubLeasesGrant, MethodClubLeasesRevoke,
-	MethodClubSessionsStart}
+	MethodClubSessionsStart, MethodClubBrowserMachines, MethodClubAccountsOpenBrowser, MethodClubActionsRead,
+	MethodClubActionsResolve}
 
 // ClubStubMethods are the club.* methods the design names that this version answers with unsupported.
 var ClubStubMethods = []string{MethodClubSessionsInterrupt, MethodClubExport,
@@ -524,12 +529,60 @@ type Quota struct {
 	Buckets    []QuotaBucket `json:"buckets,omitempty"`
 }
 
-// ClubInfo is club.info's answer.
+// ClubInfo is club.info's answer. Browser says whether a browser-driven provider is registered (and so whether
+// club.browser.machines can list computers).
 type ClubInfo struct {
 	Version         string     `json:"version"`
 	ProtocolVersion int        `json:"protocolVersion"`
 	Providers       []Provider `json:"providers"`
 	Browser         bool       `json:"browser"`
+}
+
+// BrowserMachine is a computer whose browser can run browser-driven accounts (club.browser.machines): ego lite
+// through Persona, ego-browser on this computer, or Orca's built-in browser ("orca-browser"). A browser account's
+// credential names MachineID and Backend.
+type BrowserMachine struct {
+	MachineID string `json:"machine_id"`
+	Name      string `json:"name"`
+	Backend   string `json:"backend"`
+	Online    bool   `json:"online"`
+	Ready     bool   `json:"ready"`
+}
+
+// BrowserMachinesResult is club.browser.machines' answer.
+type BrowserMachinesResult struct {
+	Machines []BrowserMachine `json:"machines"`
+}
+
+// OpenBrowserParams are club.accounts.open_browser's: AccountID brings a paired account's tab to front (finishing a
+// sign-in, 2FA or a human check); without it, Provider and Credential (never stored) open the provider's sign-in
+// page in that browser before pairing.
+type OpenBrowserParams struct {
+	AccountID  string `json:"account_id,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Credential string `json:"credential,omitempty"`
+}
+
+// OpenBrowserResult is club.accounts.open_browser's answer.
+type OpenBrowserResult struct {
+	Opened bool `json:"opened"`
+}
+
+// ResolveActionParams are club.actions.resolve's: Decision is "allow" or "deny"; CardFingerprint is the card
+// club.actions.read showed, re-checked against the live page right before the click.
+type ResolveActionParams struct {
+	SessionKey      string `json:"session_key"`
+	Decision        string `json:"decision"`
+	CardFingerprint string `json:"card_fingerprint"`
+}
+
+// ResolveActionResult is club.actions.resolve's answer.
+type ResolveActionResult struct {
+	Resolved           bool   `json:"resolved"`
+	Decision           string `json:"decision"`
+	CardFingerprint    string `json:"cardFingerprint"`
+	CurrentFingerprint string `json:"currentFingerprint,omitempty"`
+	Settled            bool   `json:"settled"`
 }
 
 // AddAccountParams are club.accounts.add's. Credential goes in and never comes back out.

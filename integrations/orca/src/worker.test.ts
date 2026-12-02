@@ -81,7 +81,7 @@ test('checks the token before saving it, and refuses a bad one', async () => {
   assert.equal(host.data().secrets.token, 'tok-2')
   assert.equal(host.data().settings.hubUrl, 'https://hub.test')
   assert.equal(calls[0].auth, 'Bearer tok-2')
-  assert.deepEqual(await worker.request('config.get'), { hubUrl: 'https://hub.test', hasToken: true })
+  assert.deepEqual(await worker.request('config.get'), { hubUrl: 'https://hub.test', hasToken: true, mode: 'hub' })
   await worker.deactivate()
 })
 

@@ -2,32 +2,80 @@
   "manifestVersion": 2,
   "id": "ensemble",
   "name": "Ensemble",
-  "version": "0.1.0",
-  "description": "Your personal agents (Muse, Gemini Tasks, Grok Bot, Claude Duet, Dots…) from Persona's Ensemble, in Orca's sidebar: read, reply and get a notification when one answers.",
-  "author": { "name": "nwverse" },
+  "version": "0.2.0",
+  "description": "Your personal agents (Muse, Gemini, Grok Bot, Claude Duet, Dots…) in Orca's sidebar, through a Persona hub or this computer's club server driving Orca's own browser: read, reply, approve confirmation cards, hand off to a coding agent, and get notified.",
+  "author": {
+    "name": "nwverse"
+  },
   "repository": "https://github.com/nwverse/ensemble",
   "license": "MIT",
-  "engines": { "orca": ">=1.4.248" },
+  "engines": {
+    "orca": ">=1.4.248"
+  },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "src/worker.ts",
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "secrets:own" },
-    { "kind": "settings:own" },
-    { "kind": "notifications:show" }
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:launch"
+    }
   ],
   "contributes": {
     "panels": [
-      { "id": "ensemble", "title": "Ensemble", "icon": "bot", "entry": "src/panel.tsx", "ui": "components" }
+      {
+        "id": "ensemble",
+        "title": "Ensemble",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
     ],
     "commands": [
-      { "id": "ensemble.refresh", "title": "Ensemble: Refresh agents" }
+      {
+        "id": "ensemble.refresh",
+        "title": "Ensemble: Refresh agents"
+      }
     ],
     "statusBarItems": [
-      { "id": "unread", "icon": "bot", "text": "Ensemble", "tooltip": "Ensemble: unread agent replies", "command": "ensemble.refresh" }
+      {
+        "id": "unread",
+        "icon": "bot",
+        "text": "Ensemble",
+        "tooltip": "Ensemble: unread agent replies",
+        "command": "ensemble.refresh"
+      }
     ],
     "settings": [
+      {
+        "key": "mode",
+        "title": "Mode",
+        "description": "hub: a Persona hub with a device token. local: this computer's club server (personal-agent-club serve -web) driving web agents in Orca's own browser.",
+        "type": "string",
+        "default": "hub",
+        "enum": [
+          "hub",
+          "local"
+        ],
+        "enumLabels": [
+          "Persona Hub",
+          "Local Orca browser"
+        ]
+      },
       {
         "key": "hubUrl",
         "title": "Persona hub URL",
@@ -49,6 +97,42 @@
         "title": "Notify when an agent replies",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "localUrl",
+        "title": "Local club server URL",
+        "description": "Local mode: where `personal-agent-club serve -web` answers. Loopback http only (127.0.0.1, localhost, [::1]); started for you when it is not up.",
+        "type": "string",
+        "default": "http://127.0.0.1:7655",
+        "placeholder": "http://127.0.0.1:7655"
+      },
+      {
+        "key": "clubBinary",
+        "title": "club binary",
+        "description": "Local mode: the personal-agent-club executable, a name on PATH or an absolute path.",
+        "type": "string",
+        "default": "personal-agent-club"
+      },
+      {
+        "key": "orcaUserDataPath",
+        "title": "Orca user data folder",
+        "description": "Local mode: passed to club as ORCA_USER_DATA_PATH. Empty uses the platform default (~/.config/orca, ~/Library/Application Support/orca or %APPDATA%\\orca).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "localSpace",
+        "title": "Local club space",
+        "description": "Local mode: the club space whose accounts are shown.",
+        "type": "string",
+        "default": "default"
+      },
+      {
+        "key": "handoffAgent",
+        "title": "Coding agent for handoff",
+        "description": "The Orca agent a conversation is handed to, such as claude, codex or gemini.",
+        "type": "string",
+        "default": "claude"
       }
     ]
   }

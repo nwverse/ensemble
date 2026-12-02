@@ -4,10 +4,13 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/provider/browser"
 )
 
 func TestRegistryHasTheAPIProviders(t *testing.T) {
@@ -96,3 +99,59 @@ func TestRegistryUsesAHandedClient(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// PERSONAL_AGENT_CLUB_ORCA_BROWSER registers the browser providers on Orca's built-in browser; with ego-browser too
+// they share one MultiDriver that routes by the credential's backend, Orca first.
+func TestRegistryAddsOrcaBrowser(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		orca, ego string
+		file      bool
+		want      string // "" none, else the driver's name
+	}{
+		{"", "", false, ""},
+		{"0", "", false, ""},
+		{"1", "", false, browser.OrcaBackendName},
+		{"true", "", false, browser.OrcaBackendName},
+		{"auto", "", false, ""},
+		{"auto", "", true, browser.OrcaBackendName},
+		{"1", "1", false, "multi"},
+		{"", "1", false, "ego"},
+	} {
+		if tc.file {
+			if err := os.WriteFile(filepath.Join(dir, browser.OrcaRuntimeFile), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			_ = os.Remove(filepath.Join(dir, browser.OrcaRuntimeFile))
+		}
+		r, err := Registry(Config{OrcaBrowser: tc.orca, OrcaUserDataPath: dir, LocalEgo: tc.ego})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, ok := r.Get("gemini_tasks")
+		if tc.want == "" {
+			if ok || r.HasBrowser() {
+				t.Errorf("%+v: browser providers registered", tc)
+			}
+			continue
+		}
+		ba, isBrowser := a.(*browser.Adapter)
+		if !ok || !isBrowser || !r.HasBrowser() || ba.Driver().Name() != tc.want {
+			t.Errorf("%+v: gemini_tasks = %v %T", tc, ok, a)
+			continue
+		}
+		if m, isMulti := ba.Driver().(*browser.MultiDriver); isMulti && m.Default != browser.OrcaBackendName {
+			t.Errorf("%+v: default backend %q", tc, m.Default)
+		}
+		for _, name := range []string{"muse", "claude_duet", "dots"} {
+			if _, ok := r.Get(name); !ok {
+				t.Errorf("%+v: %s missing", tc, name)
+			}
+		}
+	}
+	t.Setenv(EnvOrcaBrowser, " auto ")
+	if c := FromEnv(); c.OrcaBrowser != "auto" {
+		t.Fatalf("FromEnv = %+v", c)
+	}
+}

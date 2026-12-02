@@ -97,7 +97,7 @@ func (r *Registry) Adapters() []Adapter {
 	return out
 }
 
-// HasBrowser says whether any registered adapter needs a browser (none in this version).
+// HasBrowser says whether any registered adapter is browser-driven (ConnectionBrowser).
 func (r *Registry) HasBrowser() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

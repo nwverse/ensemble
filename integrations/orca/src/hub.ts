@@ -93,14 +93,24 @@ export async function fetchOverview(cfg: HubConfig, now: number): Promise<Overvi
       kind: String(s.kind ?? ''),
       canSend: !!s.canSend,
       unreadCount: Number(s.unreadCount) || 0,
-      rankTimeMs: Number(s.rankTimeMs) || 0
+      rankTimeMs: Number(s.rankTimeMs) || 0,
+      ...sessionExtras(s)
     }))
     .sort((a: Session, b: Session) => b.rankTimeMs - a.rankTimeMs)
   return { accounts, sessions, fetchedAt: now }
 }
 
-function clip(s: string): string {
-  return s.length > MAX_TEXT ? s.slice(0, MAX_TEXT) + '…' : s
+/** The optional run state and confirmation-card fields of a session, when the source gives them. */
+export function sessionExtras(s: any): Pick<Session, 'status' | 'pendingActionSummary' | 'pendingActionFingerprint'> {
+  return {
+    ...(s?.status ? { status: String(s.status) } : {}),
+    ...(s?.pendingActionSummary ? { pendingActionSummary: String(s.pendingActionSummary) } : {}),
+    ...(s?.pendingActionFingerprint ? { pendingActionFingerprint: String(s.pendingActionFingerprint) } : {})
+  }
+}
+
+export function clip(s: string, max = MAX_TEXT): string {
+  return s.length > max ? s.slice(0, max) + '…' : s
 }
 
 export function messageText(blocks: any[]): string {

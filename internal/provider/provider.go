@@ -508,6 +508,12 @@ type BrowserOpener interface {
 	OpenForUser(ctx context.Context, credential string) error
 }
 
+// BrowserMachineLister is an optional capability of a browser-driven adapter: the computers its driver reaches
+// (club.browser.machines).
+type BrowserMachineLister interface {
+	BrowserMachines(ctx context.Context) ([]protocol.BrowserMachine, error)
+}
+
 // ResidentTab describes an open browser tab slot held by a browser-backed Adapter that is currently idle and eligible
 // for reclamation without losing profile cookies, origin localStorage, or in-flight work.
 type ResidentTab struct {

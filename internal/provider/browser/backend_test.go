@@ -1,0 +1,380 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// memBackend is an in-memory BrowserBackend: pages answer Evaluate from a function and record every action.
+type memBackend struct {
+	mu      sync.Mutex
+	open    map[string]int // slot\x00profile -> opens
+	closed  []string
+	actions []string
+	pages   int
+	eval    func(expr string) (any, error)
+	health  error
+}
+
+func newMemBackend() *memBackend { return &memBackend{open: map[string]int{}} }
+
+func (b *memBackend) Name() string                 { return "mem" }
+func (b *memBackend) Health(context.Context) error { return b.health }
+func (b *memBackend) OpenSlot(_ context.Context, slot, profile string) (SlotSession, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.open[slot+"\x00"+profile]++
+	return &memSession{b: b, key: slot + "\x00" + profile}, nil
+}
+func (b *memBackend) CloseSlot(_ context.Context, slot, profile string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = append(b.closed, slot+"\x00"+profile)
+	return nil
+}
+func (b *memBackend) note(s string) {
+	b.mu.Lock()
+	b.actions = append(b.actions, s)
+	b.mu.Unlock()
+}
+
+type memSession struct {
+	b      *memBackend
+	key    string
+	closed bool
+}
+
+func (s *memSession) Page(context.Context) (PageSession, error) {
+	return &memPage{b: s.b, name: "main", url: "about:blank"}, nil
+}
+func (s *memSession) NewPage(context.Context) (PageSession, error) {
+	s.b.mu.Lock()
+	s.b.pages++
+	n := s.b.pages
+	s.b.mu.Unlock()
+	return &memPage{b: s.b, name: fmt.Sprintf("new%d", n), url: "about:blank"}, nil
+}
+func (s *memSession) Finish(_ context.Context, keep bool) error {
+	s.b.note(fmt.Sprintf("finish keep=%v", keep))
+	s.closed = !keep
+	return nil
+}
+func (s *memSession) IsClosed() bool { return s.closed }
+
+type memPage struct {
+	b    *memBackend
+	name string
+	url  string
+}
+
+func (p *memPage) Goto(_ context.Context, u string) error {
+	p.url = u
+	p.b.note(p.name + " goto " + u)
+	return nil
+}
+func (p *memPage) WaitForLoadState(context.Context, string, time.Duration) error { return nil }
+func (p *memPage) URL(context.Context) (string, error)                           { return p.url, nil }
+func (p *memPage) Title(context.Context) (string, error)                         { return "T " + p.url, nil }
+func (p *memPage) Evaluate(_ context.Context, expr string) (json.RawMessage, error) {
+	p.b.note(p.name + " eval " + expr)
+	if p.b.eval == nil {
+		return json.RawMessage("null"), nil
+	}
+	v, err := p.b.eval(expr)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := json.Marshal(v)
+	return raw, nil
+}
+func (p *memPage) WaitForFunction(ctx context.Context, expr string, timeout, polling time.Duration) (json.RawMessage, error) {
+	return pollEvaluate(ctx, p, expr, timeout, polling, "function")
+}
+func (p *memPage) WaitForSelector(_ context.Context, sel, state string, _ time.Duration) error {
+	p.b.note(p.name + " wait " + StripLocatorPrefix(sel) + " " + normalizeSelectorState(state))
+	return nil
+}
+func (p *memPage) Click(_ context.Context, sel string, _ time.Duration) error {
+	if StripLocatorPrefix(sel) == "#missing" {
+		return errors.New("Element not found: #missing")
+	}
+	p.b.note(p.name + " click " + StripLocatorPrefix(sel))
+	return nil
+}
+func (p *memPage) Fill(_ context.Context, sel, v string, _ time.Duration) error {
+	p.b.note(p.name + " fill " + StripLocatorPrefix(sel) + "=" + v)
+	return nil
+}
+func (p *memPage) Press(_ context.Context, sel, key string, _ time.Duration) error {
+	p.b.note(p.name + " press " + StripLocatorPrefix(sel) + " " + key)
+	return nil
+}
+func (p *memPage) KeyboardPress(_ context.Context, key string) error {
+	p.b.note(p.name + " key " + key)
+	return nil
+}
+func (p *memPage) KeyboardInsertText(_ context.Context, text string) error {
+	p.b.note(p.name + " insert " + text)
+	return nil
+}
+func (p *memPage) BringToFront(context.Context) error { p.b.note(p.name + " front"); return nil }
+func (p *memPage) Close(context.Context) error        { p.b.note(p.name + " close"); return nil }
+
+func TestStripLocatorPrefix(t *testing.T) {
+	for in, want := range map[string]string{
+		`loc=css:button[aria-label="Send"]`: `button[aria-label="Send"]`,
+		` css=#a `:                          `#a`,
+		`div.x`:                             `div.x`,
+	} {
+		if got := StripLocatorPrefix(in); got != want {
+			t.Errorf("StripLocatorPrefix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBackendDriverRunsScriptsThroughTheBridge(t *testing.T) {
+	needNode(t)
+	b := newMemBackend()
+	b.eval = func(expr string) (any, error) {
+		switch {
+		case strings.Contains(expr, "a + b"):
+			return 5, nil
+		case strings.Contains(expr, "process"):
+			return nil, errors.New("ReferenceError: process is not defined")
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	d := &BackendDriver{Backend: b, MachineID: "m1", MachineName: "Mem"}
+	t.Setenv("PAC_TEST_SECRET", "s3cret")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	script := `
+await page.goto("https://example.test/");
+await page.waitForLoadState("domcontentloaded").catch(() => {});
+const sum = await page.evaluate(({ a, b }) => a + b, { a: 2, b: 3 });
+const hit = await page.waitForFunction(() => document.querySelector("x"), undefined, { timeout: 500 });
+await page.waitForSelector("loc=css:#c", { state: "visible", timeout: 100 });
+await page.fill("loc=css:#c", "hi");
+await page.click("loc=css:#send", { timeout: 100 });
+const missing = await page.click("loc=css:#missing").then(() => "clicked", (e) => String(e.message));
+await page.press("loc=css:#c", "Enter");
+await page.keyboard.press("Escape");
+await page.keyboard.insertText("yo");
+await page.bringToFront();
+const p2 = await task.newPage();
+await p2.goto("https://example.test/usage");
+await p2.close();
+let fsBlocked = "no";
+try { require("node:fs").readFileSync("/etc/hostname"); } catch (e) { fsBlocked = String(e.code || e.message); }
+return { sum, hit, missing, url: await page.url(), title: await page.title(), secret: process.env.PAC_TEST_SECRET || null, fsBlocked };
+`
+	res, err := d.Run(ctx, RunRequest{Slot: "pac-x", ProfileID: "work", Script: script, TimeoutMS: 30000})
+	if err != nil || res.Error != "" {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	var out struct {
+		Value struct {
+			Sum       int            `json:"sum"`
+			Hit       map[string]any `json:"hit"`
+			Missing   string         `json:"missing"`
+			URL       string         `json:"url"`
+			Title     string         `json:"title"`
+			Secret    *string        `json:"secret"`
+			FSBlocked string         `json:"fsBlocked"`
+		} `json:"value"`
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(res.Output), &out); err != nil {
+		t.Fatalf("output %q: %v", res.Output, err)
+	}
+	v := out.Value
+	if v.Sum != 5 || v.Hit["ok"] != true || !strings.Contains(v.Missing, "Element not found") ||
+		v.URL != "https://example.test/" || v.Title != "T https://example.test/" || out.URL != "https://example.test/" {
+		t.Fatalf("value = %+v (output %s)", v, res.Output)
+	}
+	if v.Secret != nil {
+		t.Fatalf("the interpreter saw the parent's environment: %q", *v.Secret)
+	}
+	if d.permissionFlag(ctx) != "" && v.FSBlocked == "no" {
+		t.Fatalf("permission model on (%s) but fs was readable", d.permissionFlag(ctx))
+	}
+	b.mu.Lock()
+	acts := strings.Join(b.actions, "\n")
+	opens := b.open["pac-x\x00work"]
+	b.mu.Unlock()
+	for _, want := range []string{"main goto https://example.test/", "main wait #c visible", "main fill #c=hi", "main click #send",
+		"main press #c Enter", "main key Escape", "main insert yo", "main front", "new1 goto https://example.test/usage", "new1 close"} {
+		if !strings.Contains(acts, want) {
+			t.Errorf("missing action %q in:\n%s", want, acts)
+		}
+	}
+	if opens != 1 {
+		t.Fatalf("slot opened %d times under profile work", opens)
+	}
+}
+
+func TestBackendDriverScriptErrorsAndFinish(t *testing.T) {
+	needNode(t)
+	b := newMemBackend()
+	d := &BackendDriver{Backend: b}
+	ctx := context.Background()
+	res, err := d.Run(ctx, RunRequest{Slot: "s", Script: `throw new Error("boom")`})
+	if err != nil || res.Error != "boom" {
+		t.Fatalf("throw = %+v, %v", res, err)
+	}
+	res, err = d.Run(ctx, RunRequest{Slot: "s", Script: `await task.finish({ keep: [] }); return { done: true };`})
+	if err != nil || res.Error != "" || !strings.Contains(res.Output, `"done":true`) || strings.Contains(res.Output, `"url"`) {
+		t.Fatalf("finish = %+v, %v", res, err)
+	}
+	res, err = d.Run(ctx, RunRequest{Slot: "s", Script: `await new Promise(r => setTimeout(r, 5000)); return {};`, TimeoutMS: 300})
+	if err != nil || res.Error == "" || !isBrowserTimeoutOrBusy(res.Error) {
+		t.Fatalf("timeout = %+v, %v", res, err)
+	}
+}
+
+func TestScriptBridgeRefusesWrongToken(t *testing.T) {
+	b := newMemBackend()
+	sess, _ := b.OpenSlot(context.Background(), "s", "")
+	br := &scriptBridge{sess: sess, pages: map[string]PageSession{}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { br.serve(ctx, ln, "good"); close(done) }()
+
+	bad, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bad.Write([]byte(`{"token":"bad"}` + "\n" + `{"id":1,"op":"goto","args":{"url":"https://evil/"}}` + "\n"))
+	buf := make([]byte, 64)
+	_ = bad.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, _ := bad.Read(buf); n != 0 {
+		t.Fatalf("wrong token answered: %q", buf[:n])
+	}
+	bad.Close()
+
+	good, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = good.Write([]byte(`{"token":"good"}` + "\n" + `{"id":7,"op":"url","args":{}}` + "\n"))
+	_ = good.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, _ := good.Read(buf)
+	if !strings.Contains(string(buf[:n]), `"id":7,"ok":true,"result":"about:blank"`) {
+		t.Fatalf("good token answer = %q", buf[:n])
+	}
+	// The token is one-time: once accepted, the listener is closed to everyone else.
+	if c, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second); err == nil {
+		c.Close()
+		t.Fatal("bridge still accepts connections after the token was used")
+	}
+	good.Close()
+	<-done
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, a := range b.actions {
+		if strings.Contains(a, "evil") {
+			t.Fatalf("unauthenticated request ran: %s", a)
+		}
+	}
+}
+
+func TestBackendDriverClosesIdleTabsWithoutNode(t *testing.T) {
+	b := newMemBackend()
+	d := &BackendDriver{Backend: b, NodeBin: "/definitely/not/node"}
+	res, err := d.Run(context.Background(), RunRequest{Slot: "pac-gemini-p1", ProfileID: "work", Script: closeIdleTabScript})
+	if err != nil || res.Error != "" || scriptValue(res.Output) != `{"tabClosed":true}` {
+		t.Fatalf("close = %+v, %v", res, err)
+	}
+	if len(b.closed) != 1 || b.closed[0] != "pac-gemini-p1\x00work" {
+		t.Fatalf("closed = %q", b.closed)
+	}
+	if len(b.open) != 0 {
+		t.Fatalf("closing opened a slot: %v", b.open)
+	}
+}
+
+type stubDriver struct {
+	name string
+	ms   []Machine
+	err  error
+	runs []RunRequest
+}
+
+func (s *stubDriver) Name() string { return s.name }
+func (s *stubDriver) Machines(context.Context) ([]Machine, error) {
+	return s.ms, s.err
+}
+func (s *stubDriver) Run(_ context.Context, r RunRequest) (RunResult, error) {
+	s.runs = append(s.runs, r)
+	return RunResult{Backend: s.name, Output: `{"value":{}}`}, nil
+}
+
+func TestMultiDriverRoutesByBackend(t *testing.T) {
+	orca := &stubDriver{name: OrcaBackendName, ms: []Machine{{MachineID: OrcaMachineID, Backend: OrcaBackendName, Ready: true}}}
+	ego := &stubDriver{name: "ego", err: errors.New("ego-browser missing")}
+	m := NewMultiDriver(orca, ego, nil)
+	if m.Default != OrcaBackendName || strings.Join(m.Backends(), ",") != "orca-browser,ego" {
+		t.Fatalf("default/backends = %q %v", m.Default, m.Backends())
+	}
+	ctx := context.Background()
+	for _, r := range []RunRequest{{Backend: "ego"}, {Backend: OrcaBackendName}, {Backend: ""}} {
+		if _, err := m.Run(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ego.runs) != 1 || len(orca.runs) != 2 {
+		t.Fatalf("routes: ego %d orca %d", len(ego.runs), len(orca.runs))
+	}
+	if _, err := m.Run(ctx, RunRequest{Backend: "cdp"}); err == nil || !isBrowserOfflineOrNetworkError(err.Error()) {
+		t.Fatalf("unknown backend = %v", err)
+	}
+	ms, err := m.Machines(ctx)
+	if err != nil || len(ms) != 1 || ms[0].MachineID != OrcaMachineID {
+		t.Fatalf("machines = %+v, %v", ms, err)
+	}
+	orca.err = errors.New("down")
+	if _, err := m.Machines(ctx); err == nil {
+		t.Fatal("all drivers failing must fail")
+	}
+}
+
+func TestSlotForIsolatesProfiles(t *testing.T) {
+	a := New(SiteGeminiTasks, nil)
+	base := a.slotFor(Credential{MachineID: "m"})
+	work := a.slotFor(Credential{MachineID: "m", ProfileID: "work"})
+	home := a.slotFor(Credential{MachineID: "m", ProfileID: "home"})
+	email := a.slotFor(Credential{MachineID: "m", ProfileID: "work", AccountEmail: "ada@example.com"})
+	if base != "pac-gemini" || work == base || work == home || !strings.HasPrefix(work, "pac-gemini-p") {
+		t.Fatalf("slots: base %q work %q home %q", base, work, home)
+	}
+	if len(slotWithGen(email, 99)) > 32 {
+		t.Fatalf("slot %q too long for Persona's 32-char limit", slotWithGen(email, 99))
+	}
+	c, err := ParseCredential(EncodeCredential(Credential{MachineID: OrcaMachineID, Backend: OrcaBackendName, ProfileID: " work "}))
+	if err != nil || c.ProfileID != "work" || c.Backend != OrcaBackendName {
+		t.Fatalf("round trip = %+v, %v", c, err)
+	}
+	// Older credentials (no profile_id) parse unchanged.
+	c, err = ParseCredential(`{"machine_id":"m1","backend":"ego"}`)
+	if err != nil || c.ProfileID != "" {
+		t.Fatalf("legacy = %+v, %v", c, err)
+	}
+	if strings.Contains(EncodeCredential(Credential{MachineID: "m"}), "profile_id") {
+		t.Fatal("empty profile_id must be omitted")
+	}
+	if b, _ := json.Marshal(RunRequest{MachineID: "m", Slot: "s"}); strings.Contains(string(b), "profile_id") {
+		t.Fatal("empty RunRequest.profile_id must be omitted on the hub wire")
+	}
+}

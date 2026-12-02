@@ -137,7 +137,7 @@ func (c *Club) Now() time.Time { return c.opts.Now() }
 // Info is club.info's answer.
 func (c *Club) Info() protocol.ClubInfo {
 	return protocol.ClubInfo{Version: c.opts.Version, ProtocolVersion: protocol.Version,
-		Providers: c.opts.Registry.List(), Browser: false}
+		Providers: c.opts.Registry.List(), Browser: c.opts.Registry.HasBrowser()}
 }
 
 // Space opens a space (once; later calls get the same one). Opening recovers its outbox: sends claimed before a
