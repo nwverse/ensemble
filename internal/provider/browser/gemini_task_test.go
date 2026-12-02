@@ -316,6 +316,26 @@ func TestGeminiStartTaskScriptWaitsForLateTaskAddress(t *testing.T) {
 	}
 }
 
+// The post-answer address re-check (the second 10-iteration poll after
+// waitIdle) must itself be covered: with NewIDAfterLooks=25 the address does
+// not appear during the first 20-iteration poll (the harness decrements its
+// reveal counter on every turn read), so binding the delayed id depends on the
+// re-check block. At NewIDAfterLooks=13 the id lands inside the first poll and
+// never exercises that block (review on #71, sweep 25/30 vs 13/21).
+func TestGeminiStartTaskScriptRechecksAddressAfterAnswerWait(t *testing.T) {
+	const task = "task_delayed_after_answer_1234"
+	r := runGeminiScript(t, geminiStartTaskScript("Delayed address after answer", "Check the build", 1795681464152), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true, AnswerLooks: 2,
+		NewID: task, NewIDAfterLooks: 25, Record: "r_new",
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != task || r.Value["id"] != "r_new" || r.called("sent ") != 1 {
+		t.Fatalf("post-answer re-check must bind the address that lands after the first poll: %+v", r.Value)
+	}
+	if !strings.Contains(r.Storage[geminiStartedKey], `"id":"`+task+`"`) {
+		t.Fatalf("new task was not kept after the re-check: %q", r.Storage[geminiStartedKey])
+	}
+}
+
 // The address-only identity fix holds on the multi-account /u/<n>/app shape too: when the new task id never
 // appears in the address, the start is unconfirmed and the account-scoped started key is left untouched (no
 // guessed id is kept), even though the page's record could name a turn for the same text. The positive /u/ path
