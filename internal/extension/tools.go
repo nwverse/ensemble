@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 
 	"github.com/nwverse/ensemble/internal/core"
+	"github.com/nwverse/ensemble/internal/drive"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
@@ -268,16 +269,18 @@ type readArgs struct {
 }
 
 type sendArgs struct {
-	SessionKey string `json:"session_key"`
-	Text       string `json:"text"`
-	Model      string `json:"model"`
+	SessionKey string      `json:"session_key"`
+	Text       string      `json:"text"`
+	Model      string      `json:"model"`
+	DriveRefs  []drive.Ref `json:"drive_refs"`
 }
 
 type startArgs struct {
-	AccountID string `json:"account_id"`
-	Text      string `json:"text"`
-	Title     string `json:"title"`
-	Model     string `json:"model"`
+	AccountID string      `json:"account_id"`
+	Text      string      `json:"text"`
+	Title     string      `json:"title"`
+	Model     string      `json:"model"`
+	DriveRefs []drive.Ref `json:"drive_refs"`
 }
 
 type interruptArgs struct {
@@ -313,6 +316,8 @@ func (t *tools) call(ctx context.Context, p wire.ConnectorCallParams) (wire.Conn
 		return t.repoList(ctx, p.Args)
 	case toolActionInspect:
 		return t.actionInspect(ctx, p.Args)
+	case toolDriveList:
+		return t.driveList(ctx, p.Args)
 	}
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }
@@ -648,6 +653,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		return t.actionResolveDescribe(ctx, p)
 	case toolActionApproveSafe:
 		return t.actionApproveSafeDescribe(ctx, p)
+	case toolDriveBind, toolDriveIn, toolDriveOut:
+		return t.driveDescribe(ctx, p)
 	case toolSend:
 		var a sendArgs
 		if err := args(p.Args, &a); err != nil {
@@ -668,6 +675,11 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err := checkSessionGuards(ctx, space, sess, level, unattended, toolSend, core.OpSend); err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		text, err := t.withDriveRefs(ctx, space, sess.AccountID, a.Text, a.DriveRefs)
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
+		a.Text = text
 		actionName := "以你的身份发给 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
 		if effModel := cmp.Or(explicitModel, space.AccountDefaultModel(ctx, sess.AccountID)); effModel != "" && space.SupportsModels(sess.Provider) {
 			actionName += "（模型：" + effModel + "）"
@@ -736,6 +748,11 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			})
 			return wire.ConnectorDescribeResult{}, burstRateLimitError(waitMs)
 		}
+		text, err := t.withDriveRefs(ctx, space, acct.AccountID, a.Text, a.DriveRefs)
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
+		a.Text = text
 		effModel := cmp.Or(explicitModel, acct.DefaultModel)
 		actionName := "以你的身份在 " + accountName(acct) + " 新开会话"
 		if acct.Provider == providerGemini {
@@ -972,10 +989,21 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		return t.actionResolveDo(ctx, p)
 	case toolActionApproveSafe:
 		return t.actionApproveSafeDo(ctx, p)
+	case toolDriveBind, toolDriveIn, toolDriveOut:
+		return t.driveDo(ctx, p)
 	case toolSend:
 		var a sendArgs
 		if err := args(p.Args, &a); err != nil {
 			return wire.ConnectorCallResult{}, err
+		}
+		if len(a.DriveRefs) > 0 {
+			space, sess, _, err := t.session(ctx, a.SessionKey, core.OpSend)
+			if err != nil {
+				return wire.ConnectorCallResult{}, err
+			}
+			if a.Text, err = t.withDriveRefs(ctx, space, sess.AccountID, a.Text, a.DriveRefs); err != nil {
+				return wire.ConnectorCallResult{}, err
+			}
 		}
 		return t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend)
 	case toolStart:
@@ -997,6 +1025,9 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		if explicitModel != "" && !space.SupportsModels(acct.Provider) {
 			return wire.ConnectorCallResult{}, protocol.Unsupported(providerName("zh", acct.Provider) + " 不支持指定模型，请去掉 model 参数再试。").
 				Because(provider.CodeModelUnavailable)
+		}
+		if a.Text, err = t.withDriveRefs(ctx, space, acct.AccountID, a.Text, a.DriveRefs); err != nil {
+			return wire.ConnectorCallResult{}, err
 		}
 		if err := exhausted(acct.Quota, t.club.Now().UnixMilli()); err != nil {
 			space.RecordAudit(core.AuditEntry{

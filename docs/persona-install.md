@@ -25,6 +25,19 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.21 adds
+
+- **Workspace / Drive Bridge (Phase 1 MVP)**: hand a local project to a Gemini Task through Google Drive, and bring
+  its results back, without either side reading the other's disk. See [drive-bridge.md](drive-bridge.md).
+  - New tools: `club_drive_list` (read), `club_drive_bind`, `club_drive_sync_in`, `club_drive_pull_out` (writes, all
+    in `confirm_always`; the card shows the dry run: file count, total size, exclusions by reason).
+  - `club_agent_start` / `club_agent_send` take `drive_refs` (`[{binding_id, snapshot}]`), refused unless the
+    binding's Google account is the target account's.
+  - Standalone: `personal-agent-club drive bind|list|sync-in|pull-out|unbind` (writes need `-yes`).
+  - rclone is an external CLI (`rclone` on `PATH`, or `$PERSONAL_AGENT_CLUB_RCLONE`); nothing new is linked in.
+- New network permissions: `www.googleapis.com`, `oauth2.googleapis.com` (rclone's Drive API and token refresh).
+  No new configuration fields.
+
 ## What 0.7.20 adds
 
 - **Gemini Tasks in-page confirmation cards (`Run Command`: Allow / Don't allow), session run-status propagation, and remote approval.**

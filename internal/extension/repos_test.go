@@ -217,7 +217,7 @@ func TestRepoToolsAreGated(t *testing.T) {
 		t.Fatalf("reads %v writes %v", reads, writes)
 	}
 	for _, w := range writes.Tools {
-		if !strings.HasPrefix(w.Name, "club_agent_") {
+		if !strings.HasPrefix(w.Name, "club_agent_") && !strings.HasPrefix(w.Name, "club_drive_") {
 			t.Errorf("write %s is not under confirm_always", w.Name)
 		}
 	}
