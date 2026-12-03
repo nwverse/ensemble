@@ -25,7 +25,9 @@ const Name = "echo"
 // Markers in a message's text that steer the demo.
 const (
 	MarkUnconfirmed = "#unconfirmed"
-	MarkFail        = "#fail"
+	// MarkLost: the send is unconfirmed and never shows in the chat (as a message lost on the way).
+	MarkLost = "#lost"
+	MarkFail = "#fail"
 )
 
 // Provider is the echo provider.
@@ -165,6 +167,9 @@ func (p *Provider) Send(_ context.Context, credential string, ref provider.Sessi
 		return provider.SendResult{}, &provider.Error{Code: "ECHO_REFUSED", HTTPStatus: 400}
 	}
 	p.sends[msg.ClientID]++
+	if strings.Contains(msg.Text, MarkLost) {
+		return provider.SendResult{Status: provider.Unconfirmed, Error: "ECHO_UNCONFIRMED"}, nil
+	}
 	id := p.append(s, protocol.RoleUser, msg.Text)
 	if strings.Contains(msg.Text, MarkUnconfirmed) {
 		return provider.SendResult{Status: provider.Unconfirmed, Error: "ECHO_UNCONFIRMED"}, nil

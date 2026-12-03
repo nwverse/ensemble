@@ -217,12 +217,17 @@ await page.waitForFunction(() => {
 %s
   return !!document.querySelector('[data-testid="hatch-thread-row"]') || !__museSignedIn();
 }, undefined, { timeout: 3000 }).catch(() => {});
+await page.waitForFunction(() => !!document.querySelector('[role="log"][data-hatch-chat-column] [data-message-item]'), undefined, { timeout: 3000 }).catch(() => {});
 return await page.evaluate((ARGS) => {
 %s
 %s
 %s
 %s
+%s
   if (!__museSignedIn()) return { error: %s };
+  // A card waiting on the owner in the main chat (the page opens on it): the main session is waiting.
+  let mainCard = null;
+  try { if (__museOn("")) { const f = __museCard("main"); mainCard = f ? f.card : null; } } catch (e) {}
   // An id that more than one row resolves to is not any one row's: every row with it is left out.
   const rows = [...document.querySelectorAll('[data-testid="hatch-thread-row"]')].map(row => ({ row, t: __museRowThread(row) }));
   const count = new Map();
@@ -242,12 +247,13 @@ return await page.evaluate((ARGS) => {
     threads.push({ id: t.id, title, when });
     if (threads.length >= ARGS.max) break;
   }
-  return { threads };
+  return { threads, mainCard };
 }, ARGS);
-`, challengeJS, museAuthJS, challengeJS, museAuthJS, sitePrelude, challengeJS, museAuthJS, museThreadJS, museSignedOutJS))
+`, challengeJS, museAuthJS, challengeJS, museAuthJS, sitePrelude, challengeJS, museAuthJS, museThreadJS, museCardHelpers, museSignedOutJS))
 	var r struct {
-		Error   string `json:"error"`
-		Threads []struct {
+		Error    string       `json:"error"`
+		MainCard *museRawCard `json:"mainCard"`
+		Threads  []struct {
 			ID    string `json:"id"`
 			Title string `json:"title"`
 			When  string `json:"when"`
@@ -262,12 +268,18 @@ return await page.evaluate((ARGS) => {
 	now := time.Now()
 	// The main chat's row carries no date: its LastActivityMs is 0, so a sync never ranks it by the time of the
 	// read (that put it on top of the list at every sync); its messages, first seen or sent, move it.
+	mainRef := map[string]string{"url": a.site.AppURL}
+	if card := museCardOf(r.MainCard, "main"); card != nil {
+		mainRef["status"] = "waiting"
+		mainRef["pending_action_summary"] = card.Summary
+		mainRef["pending_action_fingerprint"] = card.Fingerprint
+	}
 	out := []provider.RemoteSession{{
 		ExternalID: "main",
 		Title:      a.site.Label,
 		Kind:       protocol.KindMain,
 		CanSend:    true,
-		Ref:        map[string]string{"url": a.site.AppURL},
+		Ref:        mainRef,
 	}}
 	for _, t := range r.Threads {
 		id := strings.ToLower(strings.TrimSpace(t.ID))

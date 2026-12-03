@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nwverse/ensemble/internal/protocol"
@@ -365,21 +367,46 @@ func SupportsModels(a Adapter) bool {
 const (
 	ActionKindRunCommand    = "run_command"
 	ActionKindConfirmAction = "confirm_action"
+	// ActionKindChoice: a card (or a reply) that offers choices as buttons; resolved with ActionDecisionOption.
+	ActionKindChoice = "choice"
 
 	ActionDecisionAllow = "allow"
 	ActionDecisionDeny  = "deny"
+	// ActionDecisionOption prefixes a choice's 1-based number: "option:2" picks a choice card's second option.
+	ActionDecisionOption = "option:"
 )
+
+// ParseActionDecision normalizes decision: "allow", "deny", or "option:N" (N from 1 to max(options, 1)); ok is false
+// for anything else. option is N for an option decision, else 0.
+func ParseActionDecision(decision string) (norm string, option int, ok bool) {
+	d := strings.ToLower(strings.TrimSpace(decision))
+	switch d {
+	case ActionDecisionAllow, ActionDecisionDeny:
+		return d, 0, true
+	}
+	rest, found := strings.CutPrefix(d, ActionDecisionOption)
+	if !found {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(rest))
+	if err != nil || n < 1 || n > 20 {
+		return "", 0, false
+	}
+	return ActionDecisionOption + strconv.Itoa(n), n, true
+}
 
 // PendingAction describes one in-page confirmation/permission card currently waiting for user action.
 type PendingAction struct {
-	SessionID   string
-	Kind        string // ActionKindRunCommand | ActionKindConfirmAction
-	Title       string
-	Command     string
-	Prompt      string
-	Summary     string
-	AllowLabel  string
-	DenyLabel   string
+	SessionID  string
+	Kind       string // ActionKindRunCommand | ActionKindConfirmAction
+	Title      string
+	Command    string
+	Prompt     string
+	Summary    string
+	AllowLabel string
+	DenyLabel  string
+	// Options are a choice card's buttons, in order (ActionKindChoice only).
+	Options     []string
 	Fingerprint string
 }
 

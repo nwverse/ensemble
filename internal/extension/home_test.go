@@ -773,16 +773,25 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 
 	// Advance clock past burst window and trigger LocalUnconfirmed via echo.MarkUnconfirmed ("#unconfirmed").
 	nowMs.Add(2 * 60_000)
-	outUnconf, err := doTrack(toolSend, "main", "req-unconf-1", map[string]any{"session_key": mainKey, "text": "ping " + echo.MarkUnconfirmed})
+	outUnconf, err := doTrack(toolSend, "main", "req-unconf-1", map[string]any{"session_key": mainKey, "text": "ping " + echo.MarkLost})
 	if err != nil || !strings.Contains(outUnconf, "没有得到确认") {
 		t.Fatalf("expected unconfirmed send result, got %q %v", outUnconf, err)
 	}
 	// Next send on the same session must be blocked by LocalUnconfirmed guard!
-	if _, err := describeTrack(toolSend, "main", map[string]any{"session_key": mainKey, "text": "blind-follow-up"}); err == nil || !strings.Contains(err.Error(), "尚未确认是否送达") {
+	if _, err := describeTrack(toolSend, "main", map[string]any{"session_key": mainKey, "text": "blind-follow-up"}); err == nil || !strings.Contains(err.Error(), "local_status=unconfirmed") {
 		t.Fatalf("expected LocalUnconfirmed guard to block describe, got %v", err)
 	}
-	if _, err := doTrack(toolSend, "main", "req-unconf-2", map[string]any{"session_key": mainKey, "text": "blind-follow-up"}); err == nil || !strings.Contains(err.Error(), "尚未确认是否送达") {
+	if _, err := doTrack(toolSend, "main", "req-unconf-2", map[string]any{"session_key": mainKey, "text": "blind-follow-up"}); err == nil || !strings.Contains(err.Error(), "local_status=unconfirmed") {
 		t.Fatalf("expected LocalUnconfirmed guard to block do, got %v", err)
+	}
+	// Once the unconfirmed send is older than the settle window, the next write syncs, closes it and goes out: no
+	// manual "Sync now". The same text as the unconfirmed one stays blocked (that is the duplicate the guard is for).
+	nowMs.Add(core.UnconfirmedSettleAfterMs + 1000)
+	if _, err := doTrack(toolSend, "main", "req-unconf-3", map[string]any{"session_key": mainKey, "text": "ping " + echo.MarkLost}); err == nil || !strings.Contains(err.Error(), "内容相同") {
+		t.Fatalf("expected same-text guard, got %v", err)
+	}
+	if out, err := doTrack(toolSend, "main", "req-unconf-4", map[string]any{"session_key": mainKey, "text": "after-settle"}); err != nil {
+		t.Fatalf("send after the unconfirmed send settled: %q %v", out, err)
 	}
 
 	// Unattended background write under ControlAuto is always denied.

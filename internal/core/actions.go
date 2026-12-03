@@ -23,9 +23,11 @@ type PendingActionSnapshot struct {
 	Summary      string `json:"summary"`
 	AllowLabel   string `json:"allow_label,omitempty"`
 	DenyLabel    string `json:"deny_label,omitempty"`
-	Fingerprint  string `json:"card_fingerprint"`
-	SafeEligible bool   `json:"safe_eligible"`
-	SafeReason   string `json:"safe_reason"`
+	// Options are a choice card's buttons in order: pick one with decision "option:N" (1-based).
+	Options      []string `json:"options,omitempty"`
+	Fingerprint  string   `json:"card_fingerprint"`
+	SafeEligible bool     `json:"safe_eligible"`
+	SafeReason   string   `json:"safe_reason"`
 }
 
 // SupportsPendingActions reports whether providerName supports inspecting and resolving in-page confirmation cards.
@@ -103,6 +105,7 @@ func (s *Space) ReadPendingAction(ctx context.Context, sessionKey string) (*Pend
 		Summary:      card.Summary,
 		AllowLabel:   card.AllowLabel,
 		DenyLabel:    card.DenyLabel,
+		Options:      card.Options,
 		Fingerprint:  card.Fingerprint,
 		SafeEligible: verdict.Eligible,
 		SafeReason:   verdict.Reason,
@@ -113,9 +116,9 @@ func (s *Space) ReadPendingAction(ctx context.Context, sessionKey string) (*Pend
 // fingerprint matches expectedFingerprint identically (anti-TOCTOU). On success it clears cached pending action
 // metadata, updates the session's cached status, notifies subscribers, and schedules follow-up syncs.
 func (s *Space) ResolvePendingAction(ctx context.Context, sessionKey, decision, expectedFingerprint string) (provider.ResolveActionResult, error) {
-	decision = strings.ToLower(strings.TrimSpace(decision))
-	if decision != provider.ActionDecisionAllow && decision != provider.ActionDecisionDeny {
-		return provider.ResolveActionResult{}, badInput("decision must be allow or deny")
+	decision, _, ok := provider.ParseActionDecision(decision)
+	if !ok {
+		return provider.ResolveActionResult{}, badInput("decision must be allow, deny or option:N")
 	}
 	expectedFingerprint = strings.TrimSpace(expectedFingerprint)
 	if expectedFingerprint == "" {
@@ -193,4 +196,26 @@ func (s *Space) cachePendingAction(ctx context.Context, sessionKey string, card 
 	if n, err := s.store.UpsertSessions(ctx, []store.Session{cur}, s.now()); err == nil && n > 0 {
 		s.notify([]string{sessionKey})
 	}
+}
+
+// actionProber is an adapter that remembers what a card read saw when it recognized no card.
+type actionProber interface {
+	LastActionProbe(externalID string) any
+}
+
+// PendingActionProbe is what the last card read of sessionKey saw as buttons when it recognized no card (nil when
+// the provider keeps none): diagnostics only, never a card.
+func (s *Space) PendingActionProbe(ctx context.Context, sessionKey string) any {
+	sess, ok, err := s.store.Session(ctx, sessionKey)
+	if err != nil || !ok {
+		return nil
+	}
+	adapter, err := s.adapter(sess.Provider)
+	if err != nil {
+		return nil
+	}
+	if p, ok := adapter.(actionProber); ok {
+		return p.LastActionProbe(sess.ExternalID)
+	}
+	return nil
 }

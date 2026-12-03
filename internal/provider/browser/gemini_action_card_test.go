@@ -14,10 +14,10 @@ import (
 )
 
 func TestGeminiPendingActionCapability(t *testing.T) {
-	if !New(SiteGeminiTasks, nil).SupportsPendingActions() || !provider.SupportsPendingActions(New(SiteGeminiTasks, nil)) {
-		t.Fatal("Gemini Tasks should support pending actions")
+	if !New(SiteGeminiTasks, nil).SupportsPendingActions() || !provider.SupportsPendingActions(New(SiteGeminiTasks, nil)) || !New(SiteMuse, nil).SupportsPendingActions() {
+		t.Fatal("Gemini Tasks and Muse should support pending actions")
 	}
-	for _, site := range []Site{SiteMuse, SiteClaudeDuet, SiteDots} {
+	for _, site := range []Site{SiteClaudeDuet, SiteDots} {
 		a := New(site, nil)
 		if a.SupportsPendingActions() || provider.SupportsPendingActions(a) {
 			t.Errorf("%s should not support pending actions", site.Provider)

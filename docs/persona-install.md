@@ -25,6 +25,29 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.24 adds
+
+- **Ensemble work on Persona's to-do panel.** Work the Persona assistant hands an account (`club_agent_start`,
+  `club_agent_send`) is one run on a to-do, reported through the hub's generic external-run binding
+  (`PUT /api/v1/todos/{id}/external-run`, nwverse/persona#16160): 启动中 / 工作中（its latest line）/ 等你确认 / 启动失败 /
+  已停止（额度用尽、登录过期、电脑离线、账号已暂停…）/ 完成. Both tools take an optional `todo_id` to put the run on
+  the assistant's own task; otherwise one to-do per session is made and reused while it is open. A terminal run is
+  final; the next dispatch to the session links a new run. Needs the hub's `todos_v2`; without it (or without the
+  scope) the panel turns itself off. New setting `task_panel` (default on); runs are kept in `task-panel.json` in the
+  extension's data directory.
+  - **New permission `todos.write`**: an upgrade asks for consent again.
+- **An old unconfirmed send no longer blocks its chat.** Before a write to a session with an unconfirmed send,
+  Ensemble syncs that session at once, asks the provider when it can confirm, and looks for the message (whitespace
+  folded) among the chat's own messages: found, it is sent; still not found after 2 minutes, it is closed as failed
+  (`UNCONFIRMED_SETTLED`, never sent again) and the new message goes out. Only a new message with the same text as an
+  unconfirmed one stays blocked (the duplicate the guard is for). No more "Sync now" on the account page.
+- **Muse's cards, like Gemini's.** Permission cards (approve a Google sign-in, …: an allow / deny pair) and choice
+  cards (text buttons after the owner's last message) are read with `club_agent_action_inspect`, returned by
+  `club_agent_read` whenever Muse spoke last, and resolved with `club_agent_action_resolve` (`allow`, `deny`, or
+  `option:N` for a choice card; fingerprint re-checked right before the click; phone confirmation as before). A card
+  in Muse's main chat marks the session `waiting` at every sync, so the to-do panel shows 等你确认. When no card is
+  recognized, `club_agent_action_inspect` lists the buttons it saw (`page_buttons`) for diagnosis.
+
 ## What 0.7.23 adds
 
 Fixes three defects a polling loop over Gemini Tasks hit.

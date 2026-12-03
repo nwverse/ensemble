@@ -46,6 +46,7 @@ type Config struct {
 	// switched off (as the manifest's default says): nothing is reached until an account is paired on a computer.
 	BrowserProviders *bool `json:"browser_providers"`
 	AssistantRuntime *bool `json:"assistant_runtime"`
+	TaskPanel        *bool `json:"task_panel"`
 	// Muse2APIURL is the address of the owner's muse2api server; set, the muse2api provider is added. The manifest's
 	// "config:muse2api_url:http" lets the egress proxy through to that address only.
 	Muse2APIURL   string `json:"muse2api_url"`
@@ -62,6 +63,10 @@ type Config struct {
 
 func (c Config) browserProvidersEnabled() bool {
 	return c.BrowserProviders == nil || *c.BrowserProviders
+}
+
+func (c Config) taskPanelEnabled() bool {
+	return c.TaskPanel == nil || *c.TaskPanel
 }
 
 func (c Config) assistantRuntimeEnabled() bool {
@@ -101,7 +106,12 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	note := newNotifier(in, hubPtr.Load, push)
 	note.onRound = onRound
 	page := accountsPage(club, &hubPtr, driver, &runtimeOn, inboxCfg)
-	tool := toolsHandler(club, driver)
+	var hubCreds atomic.Pointer[hubAPI]
+	hubCreds.Store(&hubAPI{})
+	var hubScopes atomic.Pointer[[]string]
+	hubScopes.Store(&[]string{})
+	panel := newTaskPanel(club, driver, hubTodoAPI(func() hubAPI { return *hubCreds.Load() }, func() []string { return *hubScopes.Load() }), "")
+	tool := toolsHandler(club, driver, panel)
 	return ext.Program{
 		ID:       ID,
 		Version:  version,
@@ -116,6 +126,15 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			cfgPtr.Store(&cfg)
 			if slices.Contains(init.Hub.Scopes, "notify") { // only when the owner granted it
 				hubAPIPtr.Store(&hubAPI{URL: init.Hub.URL, Token: init.Hub.Token})
+			}
+			hubCreds.Store(&hubAPI{URL: init.Hub.URL, Token: init.Hub.Token})
+			scopes := slices.Clone(init.Hub.Scopes)
+			hubScopes.Store(&scopes)
+			var panelDone chan struct{}
+			if cfg.taskPanelEnabled() {
+				panel.setPath(panelStatePath(cmp.Or(init.Info().DataDir, ext.Env().Data)))
+				panelDone = make(chan struct{})
+				go panel.run(ctx, panelDone)
 			}
 			if cfg.browserProvidersEnabled() {
 				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
@@ -171,7 +190,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			sub := club.Subscribe(core.DefaultSpace)
 			note.seed(ctx) // the log of alerts starts now: what waits already is remembered, not alerted
 			go note.run(ctx)
-			go forward(ctx, sub, hub, club, bridgeDone, note)
+			go forward(ctx, sub, hub, club, bridgeDone, note, panel, panelDone)
 			// The connector as the manifest has it: the hub wants the program to say it has it.
 			var m struct {
 				Contributes struct {
@@ -218,7 +237,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 
 // forward sends the space's changes to the hub until the program ends, then closes the club. A change also redraws
 // the extension's pages where they are on screen (the hub coalesces these).
-func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *core.Club, bridgeDone <-chan struct{}, note *notifier) {
+func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *core.Club, bridgeDone <-chan struct{}, note *notifier, panel *taskPanel, panelDone <-chan struct{}) {
 	defer club.Close()
 	defer sub.Close()
 	for {
@@ -228,6 +247,9 @@ func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *co
 				<-bridgeDone
 			}
 			<-note.done // the alerts stop before the club closes under them
+			if panelDone != nil {
+				<-panelDone // and the task panel's runs are no longer looked at
+			}
 			return
 		case <-sub.Ready():
 			for _, e := range sub.Take() {
@@ -237,6 +259,7 @@ func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *co
 				_ = hub.Invalidate(ui)
 			}
 			note.poke(ctx)
+			panel.poke()
 		}
 	}
 }

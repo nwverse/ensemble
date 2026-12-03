@@ -58,10 +58,11 @@ const (
 type tools struct {
 	club    *core.Club
 	browser browser.Driver
+	panel   *taskPanel // nil: work handed out is not shown on Persona's to-do list
 }
 
-func toolsHandler(club *core.Club, drv browser.Driver) ext.Handler {
-	t := &tools{club: club, browser: drv}
+func toolsHandler(club *core.Club, drv browser.Driver, panel *taskPanel) ext.Handler {
+	t := &tools{club: club, browser: drv, panel: panel}
 	return ext.Methods{
 		"status":           ext.Method(t.status),
 		"tools.list":       ext.Method(func(context.Context, wire.ConnectorParams) (wire.ConnectorTools, error) { return readTools, nil }),
@@ -83,9 +84,9 @@ var readTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 
 var writeTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 	{Name: toolSend, Description: "以用户的身份给一个个人 Agent 会话发一条消息（追问也用它），排在 Agent 当前这一轮之后。每次都要用户在手机上确认。支持模型选择的账号（如 Gemini）可传 model 在发送前切换模型；目标模型不可用时会直接拒绝，不会静默改用别的模型。结果不确定时不要重发，先用 club_agent_read 看是否已送达。",
-		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"text":{"type":"string"},"model":{"type":"string","description":"可选：发送前切换到的模型名（如 Carbon、Hydrogen 等；仅支持模型选择的账号生效；留空则沿用账号默认模型或页面当前模型）"}},"required":["session_key","text"]}`)},
+		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"text":{"type":"string"},"model":{"type":"string","description":"可选：发送前切换到的模型名（如 Carbon、Hydrogen 等；仅支持模型选择的账号生效；留空则沿用账号默认模型或页面当前模型）"},"todo_id":{"type":"string","description":"可选：这次派活属于的 Persona 待办/任务 id。给了就把这次派活的状态（启动中/工作中/等确认/失败/停止/完成）挂到该任务的进行中面板上；不给则为这个会话单独建一个待办来显示"}},"required":["session_key","text"]}`)},
 	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key，之后用 club_agent_send 续聊、club_agent_read 读回复。只有 club_agents_list 里 can_start 为 true 的账号支持。Gemini（gemini_tasks）新开的是任务模式（Task mode）的任务，带远程计算机终端（Debian 12），要它跑命令、写代码就用这个，不要发到它的普通主聊天里；可传 model 指定模型（如 Carbon），留空则用账号默认模型或页面当前模型，模型不可用时会直接拒绝，绝不静默用错模型。",
-		InputSchema: schema(`{"type":"object","properties":{"account_id":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"},"model":{"type":"string","description":"可选：这次任务使用的模型名（如 Carbon、Hydrogen 等；留空则沿用账号默认模型或页面当前模型；不可用时会拒绝发送）"}},"required":["account_id","text"]}`)},
+		InputSchema: schema(`{"type":"object","properties":{"account_id":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"},"model":{"type":"string","description":"可选：这次任务使用的模型名（如 Carbon、Hydrogen 等；留空则沿用账号默认模型或页面当前模型；不可用时会拒绝发送）"},"todo_id":{"type":"string","description":"可选：这次派活属于的 Persona 待办/任务 id。给了就把这次派活的状态（启动中/工作中/等确认/失败/停止/完成）挂到该任务的进行中面板上；不给则为这个会话单独建一个待办来显示"}},"required":["account_id","text"]}`)},
 	{Name: toolInterrupt, Description: "停掉 Agent 当前这一轮，会话保留；带 then 时紧接着发新指令。不支持打断的 Agent 会如实说明。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"then":{"type":"string"}},"required":["session_key"]}`)},
 }}
@@ -299,6 +300,7 @@ type readArgs struct {
 
 type sendArgs struct {
 	SessionKey string      `json:"session_key"`
+	TodoID     string      `json:"todo_id"`
 	Text       string      `json:"text"`
 	Model      string      `json:"model"`
 	DriveRefs  []drive.Ref `json:"drive_refs"`
@@ -307,6 +309,7 @@ type sendArgs struct {
 
 type startArgs struct {
 	AccountID string      `json:"account_id"`
+	TodoID    string      `json:"todo_id"`
 	Text      string      `json:"text"`
 	Title     string      `json:"title"`
 	Model     string      `json:"model"`
@@ -814,6 +817,11 @@ func (t *tools) read(ctx context.Context, a readArgs) (wire.ConnectorCallResult,
 		HasMoreText: hasMoreText,
 		Messages:    msgs,
 	}
+	// Muse draws its cards (choices, a sign-in to approve) beside its answer without saying so in the text: look
+	// whenever its latest message is its own.
+	if sess.Provider == browser.SiteMuse.Provider && len(listed) > 0 && listed[len(listed)-1].Role == protocol.RoleAssistant {
+		hasActionCardHint = true
+	}
 	if space.SupportsPendingActions(sess.Provider) && (a.IncludePendingAction || status == protocol.SessionStatusWaiting || hasActionCardHint) {
 		rctx, cancel := context.WithTimeout(ctx, actionInspectTimeout)
 		snap, perr := space.ReadPendingAction(rctx, sess.SessionKey)
@@ -907,7 +915,7 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			return wire.ConnectorDescribeResult{}, protocol.Unsupported(providerName("zh", sess.Provider) + " 不支持指定模型，请去掉 model 参数再试。").
 				Because(provider.CodeModelUnavailable)
 		}
-		if err := checkSessionGuards(ctx, space, sess, level, unattended, toolSend, core.OpSend); err != nil {
+		if err := checkSessionGuards(ctx, space, sess, level, unattended, toolSend, core.OpSend, a.Text); err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
 		text, err := t.withDriveRefs(ctx, space, sess.AccountID, a.Text, a.DriveRefs)
@@ -1057,7 +1065,7 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 				return wire.ConnectorDescribeResult{}, err
 			}
 		}
-		if err := checkSessionGuards(ctx, space, sess, level, unattended, toolInterrupt, op); err != nil {
+		if err := checkSessionGuards(ctx, space, sess, level, unattended, toolInterrupt, op, a.Then); err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
 		name := "打断 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
@@ -1086,14 +1094,39 @@ func burstRateLimitError(waitMs int64) error {
 		core.BurstWindowMs/1000, core.BurstMaxWrites, secs)).Because(protocol.ReasonRateLimited)
 }
 
-func unconfirmedSendError() error {
-	return protocol.Conflict("这个会话上一条消息尚未确认是否送达（local_status=unconfirmed），为避免重复自动发送已拦截。请先用 club_agent_read 检查会话最新消息，或在账号页点「立即同步」确认状态后再试。").
+func unconfirmedSendError(row store.Outbox, now int64, next string) error {
+	if strings.TrimSpace(next) != "" && strings.Join(strings.Fields(next), " ") == strings.Join(strings.Fields(row.Text), " ") {
+		return protocol.Conflict("这个会话上一条内容相同的消息已同步核对过，仍未确认是否送达（local_status=unconfirmed）。为避免重复发送同一条消息已拦截：请先用 club_agent_read 看会话最新消息，确认没发出去再换个说法发送。").
+			Because(protocol.ReasonSendUnconfirmed)
+	}
+	wait := max(1, (row.CreatedAt+core.UnconfirmedSettleAfterMs-now+999)/1000)
+	return protocol.Conflict(fmt.Sprintf("这个会话上一条消息刚发出，已同步核对但还没确认送达（local_status=unconfirmed）。为避免重复发送暂时拦截；约 %d 秒后再发，届时会自动核对并收口，不需要去账号页点「立即同步」。", wait)).
 		Because(protocol.ReasonSendUnconfirmed)
 }
 
+// settleUnconfirmed runs before a write to sess when it has an unconfirmed send: it syncs and checks the session now
+// (core.SettleUnconfirmed), so an old unconfirmed send is closed instead of blocking the session; it returns the send
+// that still blocks next, if any.
+func settleUnconfirmed(ctx context.Context, space *core.Space, sess protocol.Session, next string) (store.Outbox, bool, error) {
+	row, unconfirmed, err := space.HasUnconfirmedSend(ctx, sess.SessionKey)
+	if err != nil || !unconfirmed {
+		return row, unconfirmed, err
+	}
+	sctx, cancel := context.WithTimeout(ctx, settleTimeout)
+	defer cancel()
+	res, err := space.SettleUnconfirmed(sctx, sess.SessionKey, next)
+	if err != nil {
+		return row, true, nil // keep the guard: nothing was settled
+	}
+	return res.Blocking, res.Remaining, nil
+}
+
+// settleTimeout bounds the sync a write runs to settle an unconfirmed send.
+var settleTimeout = 90 * time.Second
+
 // checkSessionGuards enforces LocalUnconfirmed protection and per-session burst rate-limit pre-check before a write.
-func checkSessionGuards(ctx context.Context, space *core.Space, sess protocol.Session, level core.Control, unattended bool, toolName string, op core.Operation) error {
-	if row, unconfirmed, err := space.HasUnconfirmedSend(ctx, sess.SessionKey); err != nil {
+func checkSessionGuards(ctx context.Context, space *core.Space, sess protocol.Session, level core.Control, unattended bool, toolName string, op core.Operation, next string) error {
+	if row, unconfirmed, err := settleUnconfirmed(ctx, space, sess, next); err != nil {
 		return err
 	} else if unconfirmed {
 		space.RecordAudit(core.AuditEntry{
@@ -1107,7 +1140,7 @@ func checkSessionGuards(ctx context.Context, space *core.Space, sess protocol.Se
 			Guard:      "local_unconfirmed",
 			Reason:     row.ClientID,
 		})
-		return unconfirmedSendError()
+		return unconfirmedSendError(row, space.Now(), next)
 	}
 	if ok, waitMs := space.CheckBurstLimit(sess.SessionKey); !ok {
 		space.RecordAudit(core.AuditEntry{
@@ -1259,7 +1292,11 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 				return wire.ConnectorCallResult{}, err
 			}
 		}
-		return t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend)
+		res, err := t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend)
+		if err == nil {
+			t.panel.dispatch(ctx, a.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
+		}
+		return res, err
 	case toolStart:
 		var a startArgs
 		if err := args(p.Args, &a); err != nil {
@@ -1335,6 +1372,12 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			}
 			return wire.ConnectorCallResult{}, t.explained(ctx, a.AccountID, err)
 		}
+		var started struct {
+			SessionKey string `json:"sessionKey"`
+		}
+		if json.Unmarshal(res, &started) == nil && started.SessionKey != "" {
+			t.panel.dispatch(ctx, started.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
+		}
 		return wire.ConnectorCallResult{Text: "已新开会话：" + string(res)}, nil
 	case toolInterrupt:
 		var a interruptArgs
@@ -1355,7 +1398,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		if err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
-		if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpInterrupt, unattended, p.RequestID, toolInterrupt); err != nil {
+		if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpInterrupt, unattended, p.RequestID, toolInterrupt, a.Then); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
 		if err := call(ctx, t.club, protocol.MethodClubSessionsInterrupt, map[string]any{"session_key": a.SessionKey}, nil); err != nil {
@@ -1369,14 +1412,14 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }
 
-func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.Space, sess protocol.Session, level core.Control, op core.Operation, unattended bool, requestID, toolName string) error {
+func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.Space, sess protocol.Session, level core.Control, op core.Operation, unattended bool, requestID, toolName, next string) error {
 	// If this requestID was already enqueued in outbox, allow idempotent replay without re-checking unconfirmed or burst guards.
 	if requestID != "" {
 		if existing, ok, err := space.Store().Outbox(ctx, clientID(requestID)); err == nil && ok && existing.SessionKey == sess.SessionKey {
 			return nil
 		}
 	}
-	if row, unconfirmed, err := space.HasUnconfirmedSend(ctx, sess.SessionKey); err != nil {
+	if row, unconfirmed, err := settleUnconfirmed(ctx, space, sess, next); err != nil {
 		return err
 	} else if unconfirmed {
 		space.RecordAudit(core.AuditEntry{
@@ -1390,7 +1433,7 @@ func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.S
 			Guard:      "local_unconfirmed",
 			Reason:     row.ClientID,
 		})
-		return unconfirmedSendError()
+		return unconfirmedSendError(row, space.Now(), next)
 	}
 	if ok, waitMs := space.RecordBurstWrite(sess.SessionKey, requestID); !ok {
 		space.RecordAudit(core.AuditEntry{
@@ -1501,7 +1544,7 @@ func (t *tools) sendWithModel(ctx context.Context, key, text, model, requestID, 
 		return wire.ConnectorCallResult{}, protocol.Unsupported(providerName("zh", sess.Provider) + " 不支持指定模型，请去掉 model 参数再试。").
 			Because(provider.CodeModelUnavailable)
 	}
-	if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, unattended, requestID, toolName); err != nil {
+	if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, unattended, requestID, toolName, text); err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
 	return t.sendAuthorizedWithModel(ctx, space, sess, text, explicitModel, requestID, before)
@@ -1561,6 +1604,9 @@ func clientID(requestID string) string {
 
 // problemWords is a failed send's code in words, for the assistant to tell the user ("" codes are not passed in).
 func (t *tools) problemWords(ctx context.Context, space *core.Space, accountID, code string) string {
+	if code == core.CodeUnconfirmedSettled {
+		return "发出后一直无法确认是否送达，同步核对后会话里也没看到它，已不再等待（不会重发）。"
+	}
 	acct, err := space.Account(ctx, accountID)
 	if err != nil {
 		acct = protocol.Account{AccountID: accountID}
