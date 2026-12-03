@@ -289,11 +289,88 @@ func TestGeminiStartTaskScriptFailingBeforeTypingDidNotSend(t *testing.T) {
 // The address not showing the new task, an older task's turn with the same text is not taken for it: the start is
 // unconfirmed rather than attached to the wrong task.
 func TestGeminiStartTaskScriptDoesNotTakeAnOlderTask(t *testing.T) {
-	r := runGeminiScript(t, geminiStartTaskScript("t", "跑 df -h", 1795681464152), geminiPage{
-		Href: "https://gemini.google.com/app", ClickTakes: true, Record: "r_old",
+	const at = 1795681464152
+	const previous = "task_previous_1234"
+	const stored = `[{"id":"task_previous_1234","at":1795681449152,"title":"Earlier task"}]`
+	r := runGeminiScript(t, geminiStartTaskScript("New task", "Check the build", at), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true,
+		RecentID: previous, Record: "r_old", RecordAt: at - 15000,
+		Storage: map[string]string{geminiStartedKey: stored},
 	})
-	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Storage[geminiStartedKey] != "" {
+	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Storage[geminiStartedKey] != stored || r.called("sent ") != 1 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestGeminiStartTaskScriptWaitsForLateTaskAddress(t *testing.T) {
+	const task = "task_delayed_1234"
+	r := runGeminiScript(t, geminiStartTaskScript("Delayed address", "Check the build", 1795681464152), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true, AnswerLooks: 2,
+		NewID: task, NewIDAfterLooks: 13, Record: "r_new",
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != task || r.Value["id"] != "r_new" || r.called("sent ") != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.Contains(r.Storage[geminiStartedKey], `"id":"`+task+`"`) {
+		t.Fatalf("new task was not kept: %q", r.Storage[geminiStartedKey])
+	}
+}
+
+// The post-answer address re-check (the second 10-iteration poll after
+// waitIdle) must itself be covered: with NewIDAfterLooks=25 the address does
+// not appear during the first 20-iteration poll (the harness decrements its
+// reveal counter on every turn read), so binding the delayed id depends on the
+// re-check block. At NewIDAfterLooks=13 the id lands inside the first poll and
+// never exercises that block (review on #71, sweep 25/30 vs 13/21).
+func TestGeminiStartTaskScriptRechecksAddressAfterAnswerWait(t *testing.T) {
+	const task = "task_delayed_after_answer_1234"
+	r := runGeminiScript(t, geminiStartTaskScript("Delayed address after answer", "Check the build", 1795681464152), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true, AnswerLooks: 2,
+		NewID: task, NewIDAfterLooks: 25, Record: "r_new",
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != task || r.Value["id"] != "r_new" || r.called("sent ") != 1 {
+		t.Fatalf("post-answer re-check must bind the address that lands after the first poll: %+v", r.Value)
+	}
+	if !strings.Contains(r.Storage[geminiStartedKey], `"id":"`+task+`"`) {
+		t.Fatalf("new task was not kept after the re-check: %q", r.Storage[geminiStartedKey])
+	}
+}
+
+// The address-only identity fix holds on the multi-account /u/<n>/app shape too: when the new task id never
+// appears in the address, the start is unconfirmed and the account-scoped started key is left untouched (no
+// guessed id is kept), even though the page's record could name a turn for the same text. The positive /u/ path
+// (id captured after the /u/<n> prefix, scoped key written, model/authUser returned) is covered by
+// TestGeminiStartTaskWithModelMultiAccountAndDrift.
+func TestGeminiStartTaskScriptDoesNotAttachToRecentTaskOnUPath(t *testing.T) {
+	a := New(SiteGeminiTasks, nil)
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "work@company.com", AuthUser: intPtr(1)})
+	target := a.geminiTarget(cred)
+	stored := `[{"id":"task_previous_1234","at":1795681449152,"title":"Earlier task"}]`
+	r := runMultiGeminiScript(t, geminiStartTaskScriptFor(target, "New task", "Check the build", 1795681464152), multiGeminiEnv{
+		Accounts:   map[int]multiGeminiAccount{1: {Email: "work@company.com", Name: "Work"}},
+		BounceTo:   0,
+		Href:       "https://gemini.google.com/u/1/app",
+		ClickTakes: true,
+		Turns:      []string{"Check the build"},
+		RecentID:   "task_previous_1234",
+		Record:     "r_old",
+		RecordAt:   1795681464152 - 15000,
+		Storage:    map[string]string{target.startedKey: stored},
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Value["id"] != "" || r.Value["model"] != nil {
+		t.Fatalf("address-less /u/ start must be unconfirmed with no identity: %+v", r.Value)
+	}
+	if r.Storage[target.startedKey] != stored {
+		t.Fatalf("scoped started key must not be rewritten with a guessed id: %q", r.Storage[target.startedKey])
+	}
+	sends := 0
+	for _, c := range r.Calls {
+		if strings.HasPrefix(c, "sent ") {
+			sends++
+		}
+	}
+	if sends != 1 {
+		t.Fatalf("the message must be sent exactly once: %v", r.Calls)
 	}
 }
 
@@ -493,7 +570,10 @@ func TestGeminiStartTaskStaleRouteRecoveryAndSidebarPlainChatFallback(t *testing
 		t.Fatalf("stale route recovery failed: val=%+v menuExpanded=%v calls=%v", staleRes.Value, staleRes.MenuExpanded, staleRes.Calls)
 	}
 
-	// 2. URL does not update after send (NewID="") and sidebar temporarily lists the new task under [1] (plain chats).
+	// 2. URL does not update after send (NewID="") even though the sidebar temporarily lists the new task under
+	// [1] (plain chats). Under the #75/#71 address-only binding (per review on #71: no __allTasks/__tasks([1])
+	// same-text/sidebar fallback, which could bind an older identical task), the start stays unconfirmed with an
+	// empty conversation rather than guessing the sidebar id; the hub's account sync discovers the task later.
 	atMs := int64(1796000060000)
 	chatFallback := runGeminiModelHarness(t, geminiStartTaskScriptWithModelFor(target, "Lagged URL task", "deploy check", "Carbon", atMs), geminiModelEnv{
 		Slots:        map[int]geminiModelSlot{0: {Email: "owner@example.com", SignedIn: true}},
@@ -514,7 +594,29 @@ func TestGeminiStartTaskStaleRouteRecoveryAndSidebarPlainChatFallback(t *testing
 			geminiMainKey: "main_chat_000001",
 		},
 	})
-	if chatFallback.Value["sent"] != true || chatFallback.Value["conversation"] != "new_task_in_chat1" || chatFallback.Value["id"] != "r_lag1" {
-		t.Fatalf("sidebar [1] fallback failed: val=%+v calls=%v", chatFallback.Value, chatFallback.Calls)
+	if chatFallback.Value["sent"] != true || chatFallback.Value["conversation"] != "" || chatFallback.Value["id"] != "" {
+		t.Fatalf("address-only binding must stay unconfirmed when the URL never resolves despite sidebar [1]: val=%+v calls=%v", chatFallback.Value, chatFallback.Calls)
+	}
+}
+
+// Review #71 variant: an older same-text computer/task exists but is NOT in this machine's started-key storage
+// (started in the Gemini web UI or another machine on the account). The address-only script must not bind it via
+// the recent-task list and must leave the stored started key untouched.
+func TestGeminiStartTaskScriptDoesNotTakeOlderTaskNotInStartedKey(t *testing.T) {
+	const at = 1795681464152
+	const previous = "task_previous_1234"
+	r := runGeminiScript(t, geminiStartTaskScript("New task", "Check the build", at), geminiPage{
+		Href: "https://gemini.google.com/app", ClickTakes: true,
+		RecentID: previous, Record: "r_old", RecordAt: at - 15000,
+		// No geminiStartedKey storage: the older task was never recorded on this machine.
+	})
+	if r.Value["sent"] != true || r.Value["conversation"] != "" || r.Value["id"] != "" {
+		t.Fatalf("older same-text task outside the started key must not be bound: %+v", r.Value)
+	}
+	if r.Storage[geminiStartedKey] != "" {
+		t.Fatalf("started key must not be rewritten with a guessed id: %q", r.Storage[geminiStartedKey])
+	}
+	if r.called("sent ") != 1 {
+		t.Fatalf("the command must be sent exactly once: %v", r.Calls)
 	}
 }
