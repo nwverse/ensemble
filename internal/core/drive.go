@@ -68,3 +68,10 @@ func (d driveVault) Delete(ctx context.Context, key string) error {
 	}
 	return d.v.Delete(ctx, key)
 }
+
+func (d driveVault) CompareAndPut(ctx context.Context, key, old, cred string) (bool, error) {
+	if !strings.HasPrefix(key, driveVaultPrefix) {
+		return false, errDriveKey
+	}
+	return d.v.CompareAndPut(ctx, key, old, cred)
+}

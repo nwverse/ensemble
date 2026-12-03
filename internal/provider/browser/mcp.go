@@ -100,7 +100,7 @@ func (a *Adapter) OpenMCPSettings(ctx context.Context, credential string) error 
 		return a.openURLForUser(ctx, credential, u)
 	}
 	target := a.geminiTarget(credential)
-	emailJSON, _ := json.Marshal(target.email)
+	emailJSON, _ := json.Marshal(target.wantEmail())
 	out, err := a.openScriptForUser(ctx, credential, fmt.Sprintf(`
 %s
 const __busyNow = await page.evaluate((stop) => location.hostname === "gemini.google.com" && !!document.querySelector(stop), %q).catch(() => false);
@@ -224,7 +224,7 @@ func (a *Adapter) mcpReadScript(credential string, r siteMCPReader) string {
 	helpers := ""
 	if gemini {
 		target := a.geminiTarget(credential)
-		args["targetEmail"], args["authUser"] = target.email, target.authUser
+		args["targetEmail"], args["authUser"] = target.wantEmail(), target.authUser
 		helpers = geminiEnsureAccountHelpersJS()
 		open = `
     const acct = await __ensureGeminiAccount(qp, ARGS.targetEmail, ARGS.authUser, ARGS.path, false);

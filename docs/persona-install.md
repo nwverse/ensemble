@@ -25,6 +25,33 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.23 adds
+
+Fixes three defects a polling loop over Gemini Tasks hit.
+
+- **`club_agent_read` no longer loses a long answer silently.** The Gemini page used to cut the newest oversized answer
+  to 10000 UTF-16 units with no flag (and drop older answers that did not fit) while `has_more` stayed `false`.
+  - The page now reads oversized answers in byte-bounded parts (at most 8 extra runs per sync, resuming on the next
+    sync from what is already stored; a stored partial is checked against the live text before it is continued).
+    Dots and the other sites mark a cut message `truncated` instead of slicing it silently.
+  - Each message carries `id`, `chars` and, when not whole, `truncated`, `total_chars`, `next_offset`; a message
+    still incomplete at the source says `incomplete_at_source`. New optional params `max_chars`, `message_id`,
+    `offset`; the result says `has_more_text` when some message can be continued with `message_id` +
+    `offset=next_offset`. `has_more` keeps its meaning (older turns).
+  - The store never replaces a full message with a later truncated capture. The runtime relay marks a cut tool result
+    with `[truncated]`.
+- **Two Gemini accounts no longer cross.** Legacy (unscoped) Gemini credentials are pinned on first sync to the Google
+  account they were paired as (`pinned_email`, written with an atomic vault compare-and-put); every Gemini script path
+  (list, read, send, start, pending actions, computer, quota, models, MCP settings) fails closed with an account
+  mismatch instead of reading another signed-in account, and a legacy tab no longer stays on `/u/1+`. Pairing a Gemini
+  account without discovering it first is refused. Note: each account has its own `main` session titled «Gemini»;
+  compare sessions by `session_key`.
+- **`club_agents_list` is lighter and precise.** `title` and the follow lease's `session_title` are capped at 120 字
+  (`title_truncated: true`); Gemini sidebar titles longer than 80 字 (a first message, not a name) show the started
+  task's title or the first line cut to 40 字. New optional `session_keys` (up to 200, exact, combined with `provider`
+  and `query`) answers only those sessions and lists keys not in your view under `missing_session_keys`.
+- No new permissions or configuration fields.
+
 ## What 0.7.22 adds
 
 - **Remote MCP connectors, GitHub's official remote MCP first** (`https://api.githubcopilot.com/mcp/`): let a cloud
@@ -529,6 +556,11 @@ The connector `club` (**让 Persona 助手使用 Ensemble** in Settings › Conn
 - Starting a new session and interrupting a turn depend on the provider; where they are not available the tool says
   so before anything is asked. `club_agents_list` says `can_start` per account; Gemini Tasks starts a task in its
   Task mode (with its remote computer), never a plain chat.
+- `club_agents_list` takes `session_keys` to answer only those sessions (keys you cannot see come back in
+  `missing_session_keys`); titles are capped at 120 字 with `title_truncated`.
+- `club_agent_read` returns each message whole by default; with `max_chars` it cuts each message and gives
+  `next_offset`, and `message_id` + `offset` continue one message. `has_more_text` says something can be continued;
+  `incomplete_at_source` says the source has not captured the whole message yet (read again later).
 - The repository writes need *可代发* like a message. `club_agent_repo_bind` only mounts repositories the Claude GitHub
   App was granted; `club_agent_repo_authorize` also adds the missing ones on GitHub (only those). Either answers
   `needs_github` with the direct link and the repositories to tick when GitHub needs the user.

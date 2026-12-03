@@ -347,29 +347,21 @@ type dotMessage struct {
 	CreatedAt string `json:"created_at"`
 	Owner     bool   `json:"owner"`
 	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"`  // the text is the beginning of a longer one (fitJS)
+	FullChars int    `json:"full_chars"` // the whole text's length in UTF-16 code units
 }
 
 // dotsMessagesJS reads the room's latest ARGS.limit messages into {messages: [dotMessage]}; s and room are in scope.
-const dotsMessagesJS = `
+const dotsMessagesJS = fitJS + `
     const page = await __api(s, "/backend-api/messaging/rooms/" + encodeURIComponent(room) + "/messages?limit=" + ARGS.limit);
     const me = s.user.id;
     const all = (page.items || []).filter(m => !m.deleted_at).map(m => {
       const who = String(m.account_user_id || "");
       return { id: m.id, created_at: m.created_at || "", owner: who === me || who.startsWith(me + "__") || who.startsWith("user-"), text: (m.content && m.content.text) || "" };
     });
-    // Newest first within a byte budget: browser.run answers at most 60000 bytes, so older messages are left out.
-    const enc = new TextEncoder();
-    let budget = ARGS.budget || 40000;
-    const messages = [];
-    for (let i = all.length - 1; i >= 0; i--) {
-      const n = enc.encode(JSON.stringify(all[i])).length;
-      if (n > budget) {
-        if (messages.length === 0) { all[i].text = all[i].text.slice(0, Math.floor(budget / 4)); messages.unshift(all[i]); }
-        break;
-      }
-      budget -= n;
-      messages.unshift(all[i]);
-    }
+    // Newest first within a byte budget: browser.run answers at most 60000 bytes, so older messages are left out
+    // and a newest message too long for it is marked truncated.
+    const { messages } = __fitBudget(all, ARGS.budget || 40000);
 `
 
 // dotsRoomJS finds the room of ARGS.dot: from ARGS.room, or by reading the Dot.
@@ -423,7 +415,7 @@ func (dotsSite) listMessages(ctx context.Context, a *Adapter, credential string,
 		out = append(out, provider.RemoteMessage{
 			ExternalID:   m.ID,
 			Role:         role,
-			Blocks:       []protocol.Block{{Type: "text", Text: m.Text}},
+			Blocks:       []protocol.Block{{Type: "text", Text: m.Text, Truncated: m.Truncated, FullChars: m.FullChars}},
 			CreateTimeMs: ms,
 			Position:     ms,
 		})

@@ -15,6 +15,10 @@ type Vault interface {
 	// Get is the account's credential; ok is false when there is none.
 	Get(ctx context.Context, accountID string) (credential string, ok bool, err error)
 	Delete(ctx context.Context, accountID string) error
+	// CompareAndPut stores credential only while the account's credential is still old, atomically with respect
+	// to every other write to the vault: stored is false, with nothing written, when the credential was replaced or
+	// deleted meanwhile (a deleted entry is never recreated).
+	CompareAndPut(ctx context.Context, accountID, old, credential string) (stored bool, err error)
 }
 
 // Memory is a Vault in memory. It formats without its contents, so logging it never leaks a credential.
@@ -45,6 +49,16 @@ func (m *Memory) Delete(_ context.Context, accountID string) error {
 	defer m.mu.Unlock()
 	delete(m.creds, accountID)
 	return nil
+}
+
+func (m *Memory) CompareAndPut(_ context.Context, accountID, old, credential string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.creds[accountID]; !ok || c != old {
+		return false, nil
+	}
+	m.creds[accountID] = credential
+	return true, nil
 }
 
 func (m *Memory) String() string {

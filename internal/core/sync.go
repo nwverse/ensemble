@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
@@ -302,6 +303,18 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 	if err != nil || !ok || !found {
 		return err
 	}
+	// A credential that does not yet say which remote account it was paired as is bound to it (best effort and
+	// idempotent: a failed write keeps the old credential and is retried by the next sync). The pinned copy is only
+	// stored while the account may still be synced, and by a compare-and-put that holds only while the vault still
+	// has the credential it was made from, so a credential replaced meanwhile (a new sign-in, a re-pairing) is never
+	// overwritten with the old one and one deleted with its account is never recreated.
+	if p, ok := adapter.(provider.CredentialPinner); ok {
+		if fresh, changed := p.PinCredential(cred, acct.ExternalAccountID); changed && s.syncable(ctx, id) {
+			if stored, err := s.vault.CompareAndPut(ctx, id, cred, fresh); err == nil && stored {
+				cred = fresh
+			}
+		}
+	}
 	before, err := s.store.AccountSessions(ctx, id)
 	if err != nil {
 		return err
@@ -321,6 +334,12 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 						return verr
 					}); err != nil {
 						return err
+					}
+					// The credential now reaches another remote account than the one paired: refuse it. Only adapters
+					// that want history get here; Gemini does not, and its drift to another Google account is refused
+					// by its own scripts (the pinned or scoped e-mail checked on every read), as AUTH_FAILED.
+					if remoteAcct.ExternalAccountID != "" && acct.ExternalAccountID != "" && remoteAcct.ExternalAccountID != acct.ExternalAccountID {
+						return &provider.Error{Code: protocol.ReasonAccountMismatch}
 					}
 					if len(remoteAcct.Quota) > 0 {
 						s.noteQuota(id, remoteAcct.Quota)
@@ -402,11 +421,12 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		succeeded := 0
 		var firstSessionErr error
 		for _, x := range due {
+			known, partial := s.storedHints(ctx, adapter, x.SessionKey)
+			opts := provider.ListOptions{Limit: messagePage, Known: known, Partial: partial}
 			var page provider.RemotePage
 			err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
 				var lerr error
-				page, lerr = adapter.ListMessages(ctx, cred, provider.SessionRef{ExternalID: x.ExternalID, Ref: x.Ref},
-					provider.ListOptions{Limit: messagePage})
+				page, lerr = adapter.ListMessages(ctx, cred, provider.SessionRef{ExternalID: x.ExternalID, Ref: x.Ref}, opts)
 				return lerr
 			})
 			if err != nil {
@@ -505,7 +525,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		// A human check, like a refused credential, waits for the user: the account is in error, so polling backs
 		// off to every 15 minutes instead of knocking on the blocked site each round; the next sync that gets
 		// through clears it.
-		if auth || code == provider.CodeHumanCheck {
+		if auth || code == provider.CodeHumanCheck || code == protocol.ReasonAccountMismatch {
 			st := protocol.AccountError
 			patch.Status = &st
 		}
@@ -684,6 +704,55 @@ func (s *Space) neverRead(ctx context.Context, key string) (bool, error) {
 	}
 	page, _, err := s.store.Messages(ctx, key, 1, nil)
 	return len(page) == 0, err
+}
+
+// storedWindow is how many of a session's newest stored messages a sync tells the provider about (storedTexts): a
+// little more than one read of the only provider that asks (Gemini Tasks reads its newest 20 turns, 40 messages), so
+// what one read can return is covered without decoding a long session's whole history each sync.
+const storedWindow = 64
+
+// storedHints is storedTexts for a provider that asks for it (provider.StoredTextsWanter), nil for the others. What
+// the store cannot tell is only a hint lost: the sync goes on without it.
+func (s *Space) storedHints(ctx context.Context, a provider.Adapter, key string) (known map[string]int, partial map[string]string) {
+	if w, ok := a.(provider.StoredTextsWanter); !ok || !w.WantsStoredTexts() {
+		return nil, nil
+	}
+	known, partial, err := s.storedTexts(ctx, key)
+	if err != nil {
+		s.log().Warn("stored texts unread", "space", s.name, "session", key, "err", err)
+		return nil, nil
+	}
+	return known, partial
+}
+
+// storedTexts is what the store already keeps of the session's newest storedWindow messages, for
+// provider.ListOptions: the UTF-16 length of each message kept in full (Known) and the text of each kept only in part,
+// a block flagged truncated (Partial). A provider that reads long messages in extra requests skips or resumes them.
+func (s *Space) storedTexts(ctx context.Context, key string) (known map[string]int, partial map[string]string, err error) {
+	page, _, err := s.store.Messages(ctx, key, storedWindow, nil)
+	if err != nil || len(page) == 0 {
+		return nil, nil, err
+	}
+	known = make(map[string]int, len(page))
+	for _, m := range page {
+		if m.ExternalID == "" {
+			continue
+		}
+		text := m.Text()
+		if slices.ContainsFunc(m.Blocks, func(b protocol.Block) bool { return b.Truncated }) {
+			if partial == nil {
+				partial = map[string]string{}
+			}
+			partial[m.ExternalID] = text
+			continue
+		}
+		n := 0
+		for _, r := range text {
+			n += utf16.RuneLen(r)
+		}
+		known[m.ExternalID] = n
+	}
+	return known, partial, nil
 }
 
 // firstSeenEstimate is the time a message without a time of its own is recorded at when a sync first sees it (0: the

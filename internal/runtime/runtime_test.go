@@ -327,6 +327,32 @@ func (p *scriptedAsyncProvider) addAssistantReply(text string, running bool) {
 	p.running = running
 }
 
+func TestFitMaxTextMarksCut(t *testing.T) {
+	body := strings.Repeat("长", 25000)
+	got := FitMaxText("", body)
+	if len16(got) > protocol.MaxText || !strings.HasSuffix(got, "\n[truncated]") || !strings.HasPrefix(body, strings.TrimSuffix(got, "\n[truncated]")) {
+		t.Fatalf("len16=%d suffix=%q", len16(got), got[max(0, len(got)-20):])
+	}
+	if got := FitMaxText("note", body); len16(got) > protocol.MaxText || !strings.HasSuffix(got, "[truncated]") {
+		t.Fatalf("with a prefix: len16=%d", len16(got))
+	}
+	short := strings.Repeat("长", protocol.MaxText)
+	if got := FitMaxText("", short); got != short {
+		t.Fatalf("a text within the limit changed: len16=%d", len16(got))
+	}
+	if got := FitMaxText("", "a 😀"); got != "a 😀" {
+		t.Fatalf("%q", got)
+	}
+	// A surrogate pair right at the cut is not split.
+	const notice = "\n[truncated]"
+	pairs := strings.Repeat("x", protocol.MaxText-len(notice)-1) + strings.Repeat("😀", 10)
+	got = FitMaxText("", pairs)
+	head := strings.TrimSuffix(got, notice)
+	if len16(got) > protocol.MaxText || !strings.HasSuffix(got, notice) || strings.Contains(head, "\uFFFD") || strings.Contains(head, "😀") {
+		t.Fatalf("len16=%d tail=%q", len16(got), got[max(0, len(got)-20):])
+	}
+}
+
 func TestHelpersContextAndPaging(t *testing.T) {
 	in := "<persona-context>\nmachine: machine-b\n</persona-context>\n\n<persona-tools>\n- foo\n</persona-tools>\n\nHello <persona-context attr=\"1\">keep</persona-context> world"
 	if got := StripPersonaContext(in); got != `Hello <persona-context attr="1">keep</persona-context> world` {

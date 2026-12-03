@@ -2025,6 +2025,12 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		if st.Provider == providerGemini && (len(st.Discovered) > 0 || strings.TrimSpace(r.Values[fieldGeminiAccounts]) != "") {
 			return a.pairGeminiSelection(ctx, r, l, st)
 		}
+		if st.Provider == providerGemini {
+			// A Gemini account is only added as one of the discovered Google accounts: an unscoped pairing would
+			// read whichever Google account the tab happens to show.
+			return refuse(l.t("请先点「查找已登录的 Google 账号」，在找到的账号里勾选要添加的再试",
+				"First tap \"Find signed-in Google accounts\", then select the accounts to add"))
+		}
 		if parseMachineChoice(r.Values[fieldMachine]).MachineID == "" {
 			return refuse(l.t("还没选电脑：在「用哪台电脑」里选一台，再点「检查登录并添加」", "No computer chosen: choose one, then try again"))
 		}

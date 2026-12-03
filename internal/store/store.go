@@ -107,6 +107,42 @@ func firstSeen(estimate, now int64) int64 {
 	return now
 }
 
+// anyTruncated says some block's text is flagged truncated (protocol.Block.Truncated).
+func anyTruncated(blocks []protocol.Block) bool {
+	for _, b := range blocks {
+		if b.Truncated {
+			return true
+		}
+	}
+	return false
+}
+
+// keepStored says the stored blocks must not be replaced by the incoming ones: the incoming text is flagged
+// truncated and the stored text is at least as long and not itself truncated (or longer still when it is). Only a
+// flagged incoming text keeps the stored one, so an upstream edit that shortens a message is still applied.
+func keepStored(stored, incoming []protocol.Block) bool {
+	if !anyTruncated(incoming) || len(stored) == 0 {
+		return false
+	}
+	have, got := len16(BlocksText(stored)), len16(BlocksText(incoming))
+	if anyTruncated(stored) {
+		return have > got
+	}
+	return have >= got
+}
+
+// len16 is s's length in UTF-16 code units, as protocol.Block.FullChars counts it.
+func len16(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r >= 0x10000 {
+			n++
+		}
+	}
+	return n
+}
+
 // Text is the message's searchable text (search_text).
 func (m Message) Text() string { return BlocksText(m.Blocks) }
 

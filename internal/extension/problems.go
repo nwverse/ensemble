@@ -152,6 +152,20 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 		if pairing {
 			p.Do = l.t("请检查后重新填写，再点"+recheck+"。", "Check it, enter it again and tap "+recheck+".")
 		}
+	case code == protocol.ReasonAccountMismatch:
+		// The credential still works, but for another remote account than the one paired (another Google account
+		// signed in in that browser, a key of someone else's account): nothing is read or sent until it is fixed.
+		p.NeedsUser, p.Recheck = true, w.Browser
+		p.Short = l.t("登录的是另一个账号", "signed in as another account")
+		p.What = l.t(label+" 的凭据现在登录的是另一个账号，需要重新登录或重新配对。",
+			label+"'s credential is now signed in as another account; sign in again or pair it again.")
+		if w.Browser {
+			p.Do = l.t("请到"+machine+"上，在 "+browserFirst+"里打开 "+site.host+"，用配对时的那个账号重新登录，再点"+recheck+"；要改用现在这个账号，就把这个账号移除后重新配对。",
+				"Go to "+machine+", open "+site.host+" in "+browserFirst+" and sign in with the account it was paired as, then tap "+recheck+"; to use the account signed in now, remove this account and pair it again.")
+		} else {
+			p.Do = l.t("请用原来的账号重新登录；要改用另一个账号，就把这个账号移除后重新添加。",
+				"Sign in again with the original account; to use another account, remove this one and add it again.")
+		}
 	case code == provider.CodeBrowserBusy && w.Browser:
 		p.Recheck = true
 		if w.Offline {
@@ -296,7 +310,7 @@ func providerCode(code string) bool {
 	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNotFound, provider.CodeUnavailable,
 		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError,
 		provider.CodeRequestFailed, provider.CodeHumanCheck, provider.CodeModelUnavailable,
-		provider.CodeNoPendingAction, provider.CodeFingerprintMismatch:
+		provider.CodeNoPendingAction, provider.CodeFingerprintMismatch, protocol.ReasonAccountMismatch:
 		return true
 	}
 	return false

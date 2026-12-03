@@ -270,6 +270,20 @@ func (s *Space) Sessions(ctx context.Context) (protocol.SessionsResult, error) {
 	return out, nil
 }
 
+// Session is one session as Sessions lists it, looked up by its key with no listing limit: one of a listed account,
+// not hidden. ok is false when there is no such session.
+func (s *Space) Session(ctx context.Context, key string) (protocol.Session, bool, error) {
+	r, ok, err := s.store.Session(ctx, key)
+	if err != nil || !ok || r.IsHidden {
+		return protocol.Session{}, false, err
+	}
+	v := sessionView(r)
+	if a, ok, err := s.store.Account(ctx, r.AccountID); err == nil && ok {
+		v.Quota = s.quotaView(a, s.now())
+	}
+	return v, true, nil
+}
+
 // NormalizeSessionStatus maps a provider's raw session status (such as Gemini MaZiqc's "running", "waiting", "ready")
 // to the canonical protocol run status ("running", "waiting", "idle", or "" when unknown).
 func NormalizeSessionStatus(raw string) string {

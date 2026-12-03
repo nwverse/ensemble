@@ -270,6 +270,21 @@ func (f *File) Delete(_ context.Context, accountID string) error {
 	return f.update(func(m map[string]string) { delete(m, accountID) })
 }
 
+func (f *File) CompareAndPut(_ context.Context, accountID, old, credential string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur, err := f.readLocked()
+	if err != nil {
+		return false, err
+	}
+	if c, ok := cur[accountID]; !ok || c != old {
+		return false, nil
+	}
+	next := maps.Clone(cur)
+	next[accountID] = credential
+	return true, f.writeLocked(next)
+}
+
 func (f *File) String() string { return fmt.Sprintf("vault.File(space %s)", f.space) }
 
 func (f *File) GoString() string { return f.String() }

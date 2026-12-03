@@ -17,23 +17,11 @@ import (
 // from the page or the site's own API; otherwise it is unconfirmed, as Dots does.
 
 // sitePrelude defines helpers inside the page: __norm(text) and __fit(messages, budget), which keeps the newest
-// messages within a byte budget (browser.run answers at most 60000 bytes).
-const sitePrelude = `
+// messages within a byte budget (browser.run answers at most 60000 bytes), marking a newest message too long for it
+// truncated (fitJS).
+const sitePrelude = fitJS + `
 const __norm = t => String(t || "").replace(/\s+/g, " ").trim();
-const __fit = (all, budget) => {
-  const enc = new TextEncoder();
-  const out = [];
-  for (let i = all.length - 1; i >= 0; i--) {
-    const n = enc.encode(JSON.stringify(all[i])).length;
-    if (n > budget) {
-      if (out.length === 0) { all[i].text = all[i].text.slice(0, Math.floor(budget / 4)); out.unshift(all[i]); }
-      break;
-    }
-    budget -= n;
-    out.unshift(all[i]);
-  }
-  return out;
-};
+const __fit = (all, budget) => __fitBudget(all, budget).messages;
 `
 
 // siteMessage is one message a site script read.
@@ -42,6 +30,8 @@ type siteMessage struct {
 	Role      string `json:"role"` // user | assistant
 	Text      string `json:"text"`
 	CreatedAt string `json:"created_at,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`  // the text is the beginning of a longer one (fitJS)
+	FullChars int    `json:"full_chars,omitempty"` // the whole text's length in UTF-16 code units
 }
 
 // siteMessagesPage converts a site script's messages, oldest first, to a RemotePage.
@@ -63,7 +53,7 @@ func siteMessagesPage(msgs []siteMessage) provider.RemotePage {
 		out = append(out, provider.RemoteMessage{
 			ExternalID:   m.ID,
 			Role:         role,
-			Blocks:       []protocol.Block{{Type: "text", Text: m.Text}},
+			Blocks:       []protocol.Block{{Type: "text", Text: m.Text, Truncated: m.Truncated, FullChars: m.FullChars}},
 			CreateTimeMs: ms,
 			Position:     pos,
 		})

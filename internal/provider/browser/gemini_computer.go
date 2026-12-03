@@ -291,7 +291,7 @@ func geminiComputerRunScriptFor(target geminiAccountTarget, text string) string 
 		"text":         text,
 		"answerWaitMs": geminiAnswerWaitMs,
 		"budgetMs":     int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
-		"targetEmail":  target.email,
+		"targetEmail":  target.wantEmail(),
 		"authUser":     target.authUser,
 		"scoped":       target.hasExplicitAccount(),
 	})

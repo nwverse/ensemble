@@ -538,6 +538,16 @@ func (c *countingVault) Delete(_ context.Context, k string) error {
 	return nil
 }
 
+func (c *countingVault) CompareAndPut(_ context.Context, k, old, v string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok := c.m[k]; !ok || cur != old {
+		return false, nil
+	}
+	c.m[k] = v
+	return true, nil
+}
+
 func (c *countingVault) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

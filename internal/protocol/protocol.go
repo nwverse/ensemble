@@ -315,7 +315,11 @@ type Block struct {
 	Input   json.RawMessage `json:"input,omitempty"`
 	Kind    string          `json:"kind,omitempty"`
 	URL     string          `json:"url,omitempty"`
-	Raw     json.RawMessage `json:"-"`
+	// Truncated says the text is the beginning of a longer one the source could not read in full; FullChars is the
+	// whole text's length in UTF-16 code units when known.
+	Truncated bool            `json:"truncated,omitempty"`
+	FullChars int             `json:"full_chars,omitempty"`
+	Raw       json.RawMessage `json:"-"`
 }
 
 func (b *Block) UnmarshalJSON(data []byte) error {

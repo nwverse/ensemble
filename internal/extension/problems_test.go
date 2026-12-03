@@ -79,7 +79,10 @@ func startGeminiHub(t *testing.T) *geminiHub {
 
 func (g *geminiHub) pair(t *testing.T) *wire.ActionResult {
 	t.Helper()
-	return act(t, g.h, pageState{Page: pageBrowserPair, Provider: "gemini_tasks"}, actBrowserPair, map[string]string{fieldMachine: "mac-7f3a|ego"})
+	// A Gemini account is only added as one of the discovered Google accounts.
+	st := pageState{Page: pageBrowserPair, Provider: "gemini_tasks", Machine: "mac-7f3a|ego",
+		Discovered: encodeDiscovered([]discoveredGoogle{{Email: "ada@example.com", Name: "Ada"}})}
+	return act(t, g.h, st, actBrowserPair, map[string]string{fieldMachine: "mac-7f3a|ego", fieldGeminiAccounts: "ada@example.com"})
 }
 
 func (g *geminiHub) space(t *testing.T) *core.Space {
@@ -200,7 +203,7 @@ func TestGeminiHumanCheckAtPairing(t *testing.T) {
 	res := g.pair(t)
 	t.Logf("pairing result: %s", res.Toast)
 	for _, want := range []string{"Google 怀疑是机器人在访问", "「" + humanMachine + "」", "打开 Persona 控制的那个浏览器（ego lite）",
-		"gemini.google.com", "「我不是机器人」", "「检查登录并添加」"} {
+		"gemini.google.com", "「我不是机器人」", "「添加所选账号」"} {
 		if !strings.Contains(res.Toast, want) {
 			t.Errorf("pairing result misses %q: %s", want, res.Toast)
 		}
@@ -210,12 +213,12 @@ func TestGeminiHumanCheckAtPairing(t *testing.T) {
 	}
 	g.mode = "429"
 	if res := g.pair(t); !strings.Contains(res.Toast, "限流") || strings.Contains(res.Toast, "机器人") ||
-		!strings.Contains(res.Toast, "过一会儿再点「检查登录并添加」试一次") || strings.Contains(res.Toast, "不用处理") {
+		!strings.Contains(res.Toast, "过一会儿再点「添加所选账号」试一次") || strings.Contains(res.Toast, "不用处理") {
 		t.Errorf("a real 429 at pairing: %s", res.Toast)
 	}
 	g.mode = "auth"
-	// Signed out at pairing keeps the pairing page's own words.
-	if res := g.pair(t); !strings.Contains(res.Toast, "还没登录好") || !strings.Contains(res.Toast, "「检查登录并添加」") {
+	// Signed out at pairing says so and points back at the pairing button.
+	if res := g.pair(t); !strings.Contains(res.Toast, "没有登录") || !strings.Contains(res.Toast, "「添加所选账号」") {
 		t.Errorf("signed out at pairing: %s", res.Toast)
 	}
 	t.Logf("pairing result, signed out: %s", g.pair(t).Toast)
@@ -730,4 +733,28 @@ func TestBrowserBusyOnlineWordingAndRecheckTimeout(t *testing.T) {
 		t.Errorf("recheck timeout overwrote existing HUMAN_CHECK Live Screen guidance: %s", text(res.View))
 	}
 	unblock()
+}
+
+// An account whose credential now reaches another remote account (sync's ACCOUNT_MISMATCH) waits for the user and
+// says so, instead of falling to the unknown code's "nothing to do".
+func TestAccountMismatchWords(t *testing.T) {
+	if !providerCode(protocol.ReasonAccountMismatch) {
+		t.Fatal("ACCOUNT_MISMATCH is not a provider code")
+	}
+	for _, w := range []place{{Provider: "gemini_tasks", Browser: true, Machine: "Mac"}, {Provider: "groq"}} {
+		p, ok := problemOf("zh", protocol.ReasonAccountMismatch, w)
+		t.Logf("%s: %s", w.Provider, p.Text("zh"))
+		if !ok || !p.NeedsUser || p.Recheck != w.Browser || !strings.Contains(p.What, "凭据现在登录的是另一个账号，需要重新登录或重新配对") ||
+			strings.Contains(p.Text("zh"), "不用处理") {
+			t.Errorf("%s: %+v", w.Provider, p)
+		}
+		en, _ := problemOf("en", protocol.ReasonAccountMismatch, w)
+		if !en.NeedsUser || !strings.Contains(en.What, "another account") {
+			t.Errorf("%s en: %+v", w.Provider, en)
+		}
+	}
+	err := explain("zh", protocol.Conflict("the credential belongs to another account").Because(protocol.ReasonAccountMismatch), place{Provider: "groq"})
+	if pe, ok := asProblem(err); !ok || pe.p.Code != protocol.ReasonAccountMismatch || !strings.Contains(pe.text, "需要重新登录或重新配对") {
+		t.Errorf("explain: %v", err)
+	}
 }

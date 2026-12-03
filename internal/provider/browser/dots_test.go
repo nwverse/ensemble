@@ -222,3 +222,45 @@ func TestPictureCacheDropsTheOldest(t *testing.T) {
 		t.Errorf("an empty key or picture was kept: %v", c.keys())
 	}
 }
+
+func TestDotsMarksTruncatedMessage(t *testing.T) {
+	// In the page: the newest message alone over the budget is cut to fit and marked, not sliced silently.
+	got := runPageJS(t, `
+const ARGS = { limit: 50, budget: 40000 };
+const s = { user: { id: "me" } };
+const room = "d029";
+const __api = async () => ({ items: [
+  { id: "m1", created_at: "2026-11-26T04:01:54Z", account_user_id: "me", content: { text: "写报告" } },
+  { id: "m2", created_at: "2026-11-26T04:01:58Z", account_user_id: "dot", content: { text: "长".repeat(20000) } },
+] });
+`, map[string]any{"url": "https://chatgpt.com/"}, `(async () => {
+`+dotsMessagesJS+`
+  return { messages, bytes: messages.reduce((n, m) => n + new TextEncoder().encode(JSON.stringify(m)).length, 0) };
+})()`)
+	var r struct {
+		Messages []dotMessage `json:"messages"`
+		Bytes    int          `json:"bytes"`
+	}
+	if err := json.Unmarshal([]byte(got), &r); err != nil {
+		t.Fatalf("parse: %v\n%.300s", err, got)
+	}
+	if len(r.Messages) != 1 || r.Messages[0].ID != "m2" || !r.Messages[0].Truncated || r.Messages[0].FullChars != 20000 ||
+		r.Bytes > 40000 || !strings.HasPrefix(strings.Repeat("长", 20000), r.Messages[0].Text) || len([]rune(r.Messages[0].Text)) <= 10000 {
+		t.Fatalf("bytes=%d %d messages, first truncated=%v", r.Bytes, len(r.Messages), len(r.Messages) > 0 && r.Messages[0].Truncated)
+	}
+
+	// The flag reaches the message's block.
+	fd := &fakeDriver{name: "ego", answer: func(req RunRequest) (RunResult, error) {
+		return hubOutput(t, map[string]any{"messages": []map[string]any{
+			{"id": "m2", "created_at": "2026-11-26T04:01:58Z", "owner": false, "text": "长长", "truncated": true, "full_chars": 20000},
+		}}), nil
+	}}
+	pg, err := New(SiteDots, fd).ListMessages(context.Background(), EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"}),
+		provider.SessionRef{ExternalID: "4f33~6abe", Ref: map[string]string{"room": "d029"}}, provider.ListOptions{Limit: 10})
+	if err != nil || len(pg.Messages) != 1 {
+		t.Fatalf("ListMessages = %+v, %v", pg, err)
+	}
+	if b := pg.Messages[0].Blocks[0]; !b.Truncated || b.FullChars != 20000 || b.Text != "长长" {
+		t.Fatalf("block = %+v", b)
+	}
+}

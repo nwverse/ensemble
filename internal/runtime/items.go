@@ -193,15 +193,16 @@ func clipUTF8Bytes(s string, maxBytes int) string {
 	return s[:end]
 }
 
-// FitMaxText combines prefix and body so the combined UTF-16 code unit count never exceeds protocol.MaxText.
+// FitMaxText combines prefix and body so the combined UTF-16 code unit count never exceeds protocol.MaxText. A text
+// that has to be cut ends with "\n[truncated]" (within the limit), as CapBootstrap marks its cut.
 func FitMaxText(prefix, body string) string {
 	prefix = strings.TrimSpace(prefix)
 	body = strings.TrimSpace(body)
 	if prefix == "" {
-		return prefix16Units(body, protocol.MaxText)
+		return fit16Marked(body, protocol.MaxText)
 	}
 	if body == "" {
-		return prefix16Units(prefix, protocol.MaxText)
+		return fit16Marked(prefix, protocol.MaxText)
 	}
 	combined := prefix + "\n\n" + body
 	if len16(combined) <= protocol.MaxText {
@@ -210,7 +211,7 @@ func FitMaxText(prefix, body string) string {
 	bodyLen := len16(body)
 	const sep = 2 // "\n\n"
 	if bodyLen+sep >= protocol.MaxText {
-		return prefix16Units(body, protocol.MaxText)
+		return fit16Marked(body, protocol.MaxText)
 	}
 	avail := protocol.MaxText - bodyLen - sep
 	trimmed := strings.TrimSpace(prefix16Units(prefix, avail))
@@ -221,6 +222,19 @@ func FitMaxText(prefix, body string) string {
 }
 
 func len16(s string) int { return len(utf16.Encode([]rune(s))) }
+
+// fit16Marked is s when it has at most n UTF-16 code units, else its beginning marked "\n[truncated]", n units in
+// all, so a reader can tell a cut text from a whole one.
+func fit16Marked(s string, n int) string {
+	if len(s) <= n || len16(s) <= n {
+		return s
+	}
+	const notice = "\n[truncated]"
+	if n <= len(notice) {
+		return prefix16Units(s, n)
+	}
+	return strings.TrimRight(prefix16Units(s, n-len(notice)), " \t\n") + notice
+}
 
 func prefix16Units(s string, n int) string {
 	if n <= 0 || s == "" {

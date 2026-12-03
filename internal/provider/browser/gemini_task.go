@@ -38,6 +38,9 @@ const (
 	geminiTaskTitle = "Gemini 任务"
 	// geminiTitleRunes is the most runes of the first message a started task is titled with before Gemini names it.
 	geminiTitleRunes = 40
+	// geminiSidebarTitleRunes is the longest sidebar title taken as a name: a longer one is the first message, not a
+	// name.
+	geminiSidebarTitleRunes = 80
 )
 
 // geminiStarted is one task Ensemble started, as the page keeps it.
@@ -61,6 +64,22 @@ func geminiStartTitle(title, text string) string {
 		return geminiTaskTitle
 	}
 	return line
+}
+
+// geminiListedTitle is a listed conversation's title: the sidebar's, unless it is empty (then the started task's or
+// fallback) or so long it is the first message rather than a name (then cut as a started task's is).
+func geminiListedTitle(sidebar, started, fallback string) string {
+	sidebar = strings.TrimSpace(sidebar)
+	switch {
+	case sidebar == "":
+		if t := strings.TrimSpace(started); t != "" {
+			return t
+		}
+		return fallback
+	case utf8.RuneCountInString(sidebar) > geminiSidebarTitleRunes:
+		return geminiStartTitle(started, sidebar)
+	}
+	return sidebar
 }
 
 // createSession opens a new Gemini task with text as its first message, optionally switching to opts.Model before
@@ -188,7 +207,7 @@ func geminiStartTaskScriptWithModelFor(target geminiAccountTarget, title, text, 
 		"max":          geminiStartedMax,
 		"answerWaitMs": geminiAnswerWaitMs,
 		"budgetMs":     int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
-		"targetEmail":  target.email,
+		"targetEmail":  target.wantEmail(),
 		"authUser":     target.authUser,
 		"scoped":       target.hasExplicitAccount(),
 	})
@@ -840,7 +859,7 @@ func geminiReadPendingActionScriptFor(target geminiAccountTarget, id string) str
 	args, _ := json.Marshal(map[string]any{
 		"id":          id,
 		"waitMs":      geminiActionCardWaitMs,
-		"targetEmail": target.email,
+		"targetEmail": target.wantEmail(),
 		"authUser":    target.authUser,
 		"scoped":      target.hasExplicitAccount(),
 	})
@@ -929,7 +948,7 @@ func geminiResolvePendingActionScriptFor(target geminiAccountTarget, id, decisio
 		"expectedFingerprint": expectedFingerprint,
 		"waitMs":              geminiActionCardWaitMs,
 		"settleMs":            geminiActionSettleWaitMs,
-		"targetEmail":         target.email,
+		"targetEmail":         target.wantEmail(),
 		"authUser":            target.authUser,
 		"scoped":              target.hasExplicitAccount(),
 	})

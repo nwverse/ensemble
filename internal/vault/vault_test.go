@@ -117,3 +117,71 @@ func TestFileVault(t *testing.T) {
 		t.Fatal("a raw key file was rewritten")
 	}
 }
+
+// compareAndPutCases checks CompareAndPut on v: it stores only over the expected credential and never recreates a
+// deleted entry.
+func compareAndPutCases(t *testing.T, v Vault) {
+	t.Helper()
+	ctx := context.Background()
+	const id = "a000000000001"
+	if ok, err := v.CompareAndPut(ctx, id, "", "secret-value-1"); ok || err != nil {
+		t.Fatalf("missing entry: stored %v, %v", ok, err)
+	}
+	if _, found, _ := v.Get(ctx, id); found {
+		t.Fatal("CompareAndPut created a missing entry")
+	}
+	if err := v.Put(ctx, id, "secret-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := v.CompareAndPut(ctx, id, "secret-value-other", "secret-value-2"); ok || err != nil {
+		t.Fatalf("mismatch: stored %v, %v", ok, err)
+	}
+	if c, _, _ := v.Get(ctx, id); c != "secret-value-1" {
+		t.Fatalf("mismatch overwrote: %q", c)
+	}
+	if ok, err := v.CompareAndPut(ctx, id, "secret-value-1", "secret-value-2"); !ok || err != nil {
+		t.Fatalf("match: stored %v, %v", ok, err)
+	}
+	if c, _, _ := v.Get(ctx, id); c != "secret-value-2" {
+		t.Fatalf("match stored %q", c)
+	}
+	if err := v.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := v.CompareAndPut(ctx, id, "secret-value-2", "secret-value-3"); ok || err != nil {
+		t.Fatalf("deleted entry: stored %v, %v", ok, err)
+	}
+	if _, found, _ := v.Get(ctx, id); found {
+		t.Fatal("CompareAndPut recreated a deleted entry")
+	}
+}
+
+func TestMemoryCompareAndPut(t *testing.T) { compareAndPutCases(t, NewMemory()) }
+
+func TestFileCompareAndPut(t *testing.T) {
+	dir := t.TempDir()
+	key, err := LoadKey(filepath.Join(dir, "key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "credentials.enc")
+	v, err := OpenFile(path, key, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareAndPutCases(t, v)
+	// What it stored is on disk, not only in the cache.
+	if err := v.Put(context.Background(), "a000000000002", "secret-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := v.CompareAndPut(context.Background(), "a000000000002", "secret-value-1", "secret-value-2"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	fresh, err := OpenFile(path, key, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := fresh.Get(context.Background(), "a000000000002"); c != "secret-value-2" {
+		t.Fatalf("reopened vault holds %q", c)
+	}
+}

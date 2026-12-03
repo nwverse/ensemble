@@ -578,7 +578,7 @@ const __selectGeminiModel = async (p, targetModel, leftFn) => {
 // streaming conversation tab is never disturbed; otherwise it checks that the main page is idle before reading.
 func geminiListModelsScriptFor(target geminiAccountTarget) string {
 	args, _ := json.Marshal(map[string]any{
-		"targetEmail": target.email,
+		"targetEmail": target.wantEmail(),
 		"authUser":    target.authUser,
 		"scoped":      target.hasExplicitAccount(),
 	})
@@ -602,7 +602,10 @@ let out = { error: "model unavailable" };
 try {
   let resolvedAuthUser = null;
   const curURL = String(await Promise.resolve().then(() => mp.url()).catch(() => ""));
-  const onApp = /^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app(?:\/|$|\?)/.test(curURL);
+  const onApp = MARGS.scoped
+    ? /^https:\/\/gemini\.google\.com(?:\/u\/\d+)?\/app(?:\/|$|\?)/.test(curURL)
+    // A legacy tab is read only on the default account's /app (never another account's /u/<n>, n > 0).
+    : /^https:\/\/gemini\.google\.com(?:\/u\/0)?\/app(?:\/|$|\?)/.test(curURL);
   const forceReload = typeof __pacReload !== "undefined" && __pacReload;
   if (MARGS.scoped) {
     const acct = await __ensureGeminiAccount(mp, MARGS.targetEmail, MARGS.authUser, "/app", !tempPage && onApp);
@@ -629,6 +632,9 @@ try {
       out = { error: "human check" };
     } else if (!st || !st.signedIn) {
       out = { error: "auth" };
+    } else if (MARGS.targetEmail && st.email !== String(MARGS.targetEmail).trim().toLowerCase()) {
+      // A legacy credential pinned to its paired account never reads another account's models.
+      out = { error: "account mismatch" };
     } else {
       const read = await __openAndReadGeminiModels(mp, __mLeft);
       if (!read.error) await __closeGeminiModelMenu(mp);

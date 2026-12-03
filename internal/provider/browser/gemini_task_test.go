@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
@@ -37,6 +38,23 @@ func TestGeminiStartTitle(t *testing.T) {
 	} {
 		if got := geminiStartTitle(tc.title, tc.text); got != tc.want {
 			t.Errorf("geminiStartTitle(%q, %q) = %q, want %q", tc.title, tc.text, got, tc.want)
+		}
+	}
+}
+
+// A sidebar title is the conversation's name unless it is empty or so long it is the first message.
+func TestGeminiListedTitle(t *testing.T) {
+	long := strings.Repeat("提", 300) + "\n" + strings.Repeat("示", 199)
+	for _, tc := range []struct{ sidebar, started, fallback, want string }{
+		{"", "", "fallback", "fallback"},
+		{"  ", "巡检", "fallback", "巡检"},
+		{" 旅行计划 ", "巡检", "fallback", "旅行计划"},
+		{strings.Repeat("长", geminiSidebarTitleRunes+1), "巡检", "fallback", "巡检"},
+		{long, "", "fallback", strings.Repeat("提", geminiTitleRunes) + "…"},
+		{strings.Repeat("整", geminiSidebarTitleRunes), "", "fallback", strings.Repeat("整", geminiSidebarTitleRunes)},
+	} {
+		if got := geminiListedTitle(tc.sidebar, tc.started, tc.fallback); got != tc.want {
+			t.Errorf("geminiListedTitle(%q, %q, %q) = %q, want %q", tc.sidebar, tc.started, tc.fallback, got, tc.want)
 		}
 	}
 }
@@ -262,6 +280,51 @@ func TestGeminiListSessionsKnowsStartedTasks(t *testing.T) {
 	sc := fd.gotReqs[0].Script
 	if !strings.Contains(sc, `"startedKey":"ensemble.gemini.tasks"`) || !strings.Contains(sc, `"computerKey":"ensemble.gemini.computer"`) {
 		t.Fatalf("list script does not read the started tasks")
+	}
+}
+
+// A sidebar title so long it is the first message (Gemini names some tasks and chats with the whole prompt) is cut as a
+// started task's is, the started task's own title winning; a name stays as it is.
+func TestGeminiListSessionsCutsLongSidebarTitles(t *testing.T) {
+	now := time.Now().UnixMilli()
+	prompt := strings.Repeat("请在终端里跑巡检并汇报结果", 50) // 650 runes: the whole first message
+	fd := &fakeDriver{answer: func(RunRequest) (RunResult, error) {
+		return hubOutput(t, map[string]any{
+			"main": "c0ffee",
+			"started": []map[string]any{
+				{"id": "task_started_long", "at": now - 1000, "title": "巡检"},
+			},
+			"chats": []map[string]any{
+				{"id": "c0ffee", "title": "kept", "at": 10},
+				{"id": "aa11", "title": "旅行", "at": 40},
+				{"id": "bb22", "title": prompt + "\n第二行", "at": 41},
+			},
+			"tasks": []map[string]any{
+				{"id": "8857", "title": "旧金山实时天气查询", "at": 50, "status": "ready"},
+				{"id": "7777", "title": prompt, "at": 60, "status": "running"},
+				{"id": "task_started_long", "title": prompt, "at": 70, "status": "running"},
+			},
+		}), nil
+	}}
+	ss, err := New(SiteGeminiTasks, fd).ListSessions(context.Background(), EncodeCredential(Credential{MachineID: "mac-1"}))
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	got := map[string]string{}
+	for _, s := range ss {
+		got[s.ExternalID] = s.Title
+	}
+	for _, id := range []string{"7777", "bb22"} {
+		title := got[id]
+		if utf8.RuneCountInString(title) > geminiTitleRunes+1 || !strings.HasSuffix(title, "…") {
+			t.Errorf("%s title = %q (%d runes), want at most %d ending in …", id, title, utf8.RuneCountInString(title), geminiTitleRunes+1)
+		}
+	}
+	if got["task_started_long"] != "巡检" {
+		t.Errorf("a started task's long sidebar title = %q, want the started title", got["task_started_long"])
+	}
+	if got["aa11"] != "旅行" || got["8857"] != "旧金山实时天气查询" {
+		t.Errorf("names changed: %v", got)
 	}
 }
 

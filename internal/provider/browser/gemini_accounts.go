@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,6 +35,7 @@ type DiscoveredAccount struct {
 type geminiAccountTarget struct {
 	cred        Credential
 	email       string // normalized target Google email; "" for legacy single-account credentials
+	pinnedEmail string // the Google email a legacy credential was paired as (Credential.PinnedEmail); "" when unknown
 	authUser    int    // preferred /u/<n> index; -1 for legacy single-account credentials
 	mainKey     string
 	startedKey  string
@@ -45,6 +47,10 @@ type geminiAccountTarget struct {
 func (t geminiAccountTarget) hasExplicitAccount() bool {
 	return t.email != "" || t.authUser >= 0
 }
+
+// wantEmail is the Google account the scripts must find on the page: the explicit one, or the pinned one of a legacy
+// credential.
+func (t geminiAccountTarget) wantEmail() string { return cmp.Or(t.email, t.pinnedEmail) }
 
 // effectivePrefix returns "/u/<n>" for multi-account targets (preferring a runtime-resolved index when given), or ""
 // for legacy single-account targets.
@@ -110,14 +116,41 @@ func (a *Adapter) geminiTarget(rawCred string) geminiAccountTarget {
 		authUser = 0
 	}
 	mainKey, startedKey, compKey := geminiStorageKeys(email, authUser)
+	pinned := ""
+	if email == "" {
+		pinned = normalizeEmail(cred.PinnedEmail)
+	}
 	return geminiAccountTarget{
 		cred:        cred,
 		email:       email,
+		pinnedEmail: pinned,
 		authUser:    authUser,
 		mainKey:     mainKey,
 		startedKey:  startedKey,
 		computerKey: compKey,
 	}
+}
+
+var _ provider.CredentialPinner = (*Adapter)(nil)
+
+// PinCredential binds a legacy (unscoped) Gemini credential to the Google account it was paired as
+// (externalAccountID "gemini:<email>"), so its scripts refuse a tab that drifted to another signed-in account. It
+// keeps the credential's slot and storage keys; scoped, already pinned and non-Gemini credentials are left alone.
+func (a *Adapter) PinCredential(credential, externalAccountID string) (string, bool) {
+	if a.site.Provider != SiteGeminiTasks.Provider {
+		return credential, false
+	}
+	cred, err := ParseCredential(credential)
+	if err != nil || cred.AccountEmail != "" || cred.AuthUser != nil || cred.PinnedEmail != "" {
+		return credential, false
+	}
+	email, ok := strings.CutPrefix(strings.TrimSpace(externalAccountID), "gemini:")
+	email = normalizeEmail(email)
+	if !ok || !strings.Contains(email, "@") {
+		return credential, false
+	}
+	cred.PinnedEmail = email
+	return EncodeCredential(cred), true
 }
 
 func geminiLegacyTarget() geminiAccountTarget {
@@ -165,7 +198,7 @@ const __accountInfo = () => {
   const pickLabel = (sel) => [...document.querySelectorAll(sel)]
     .map(e => (typeof e.getAttribute === "function" ? e.getAttribute("aria-label") : "") || "")
     .find(l => l.includes("@")) || "";
-  const label = pickLabel('a[href*="SignOutOptions"]') || pickLabel('[aria-label*="@"]');
+  const label = pickLabel('a[href*="SignOutOptions"]') || pickLabel('header [aria-label*="@"], [data-ogsr-up] [aria-label*="@"]');
   const m = label.match(/[:：]\s*([^()]*?)\s*\(([^()\s]+@[^()\s]+)\)/);
   const bare = !m ? label.match(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/) : null;
   const email = String(w.oPEP7c || (m && m[2]) || (bare && bare[1]) || "").trim().toLowerCase();

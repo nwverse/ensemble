@@ -790,3 +790,94 @@ func TestFollowLeasesLifecycleAndConcurrentConsume(t *testing.T) {
 		}
 	})
 }
+
+func TestUpsertKeepsFullTextOverTruncatedRescrape(t *testing.T) {
+	each(t, func(t *testing.T, s Store) {
+		seed(t, s)
+		full := strings.Repeat("长", 20000)
+		cut := Message{ExternalID: "long", Role: "assistant", CreateTimeMs: now - 1000,
+			Blocks: []protocol.Block{{Type: "text", Text: full[:len("长")*10000], Truncated: true, FullChars: 20000}}}
+		stored := func() protocol.Block {
+			t.Helper()
+			page, _, err := s.Messages(ctx, key, 1, nil)
+			must(t, err)
+			if len(page) != 1 || len(page[0].Blocks) != 1 {
+				t.Fatalf("%+v", page)
+			}
+			return page[0].Blocks[0]
+		}
+		must2(t, s, key, []Message{text("long", "assistant", full, now-1000)}, now)
+		n, err := s.UpsertMessages(ctx, key, []Message{cut}, now+1)
+		must(t, err)
+		if b := stored(); n != 0 || b.Text != full || b.Truncated {
+			t.Fatalf("a truncated re-read replaced the full text: changed=%d len=%d truncated=%v", n, len(b.Text), b.Truncated)
+		}
+
+		// The other way round, the full text replaces the truncated one.
+		cut.ExternalID, cut.CreateTimeMs = "long2", now-500
+		must2(t, s, key, []Message{cut}, now+2)
+		n, err = s.UpsertMessages(ctx, key, []Message{text("long2", "assistant", full, now-500)}, now+3)
+		must(t, err)
+		if b := stored(); n != 1 || b.Text != full || b.Truncated || b.FullChars != 0 {
+			t.Fatalf("the full text did not replace the truncated one: changed=%d len=%d truncated=%v", n, len(b.Text), b.Truncated)
+		}
+
+		// Only the flag changes: still a change.
+		flagged := Message{ExternalID: "short", Role: "assistant", CreateTimeMs: now - 100,
+			Blocks: []protocol.Block{{Type: "text", Text: "同一段", Truncated: true, FullChars: 9}}}
+		must2(t, s, key, []Message{flagged}, now+4)
+		n, err = s.UpsertMessages(ctx, key, []Message{text("short", "assistant", "同一段", now-100)}, now+5)
+		must(t, err)
+		if b := stored(); n != 1 || b.Text != "同一段" || b.Truncated || b.FullChars != 0 {
+			t.Fatalf("clearing the flag was not a change: changed=%d %+v", n, b)
+		}
+
+		// A legitimate edit that shortens an unflagged message is applied.
+		n, err = s.UpsertMessages(ctx, key, []Message{text("short", "assistant", "短", now-100)}, now+6)
+		must(t, err)
+		if b := stored(); n != 1 || b.Text != "短" {
+			t.Fatalf("a shorter edit was not applied: changed=%d %+v", n, b)
+		}
+	})
+}
+
+// A truncated re-read that keeps the fuller stored text still applies its other fields (position, role, time) and
+// reports the change; with none of them changed it is no change.
+func TestUpsertKeepsFullTextButAppliesScalarsOfTruncatedRescrape(t *testing.T) {
+	each(t, func(t *testing.T, s Store) {
+		seed(t, s)
+		full := strings.Repeat("长", 20000)
+		find := func() Message {
+			t.Helper()
+			page, _, err := s.Messages(ctx, key, 100, nil)
+			must(t, err)
+			for _, m := range page {
+				if m.ExternalID == "kept" {
+					return m
+				}
+			}
+			t.Fatalf("no message kept in %+v", page)
+			return Message{}
+		}
+		stored := text("kept", "assistant", full, now-1000)
+		stored.Position = 3
+		must2(t, s, key, []Message{stored}, now)
+		cut := Message{ExternalID: "kept", Role: "assistant", Position: 3, CreateTimeMs: now - 1000,
+			Blocks: []protocol.Block{{Type: "text", Text: full[:len("长")*10000], Truncated: true, FullChars: 20000}}}
+		n, err := s.UpsertMessages(ctx, key, []Message{cut}, now+1)
+		must(t, err)
+		if n != 0 {
+			t.Fatalf("an unchanged truncated re-read was a change: %d", n)
+		}
+		cut.Position, cut.Role, cut.CreateTimeMs = 7, "user", now-900
+		n, err = s.UpsertMessages(ctx, key, []Message{cut}, now+2)
+		must(t, err)
+		got := find()
+		if n != 1 || got.Position != 7 || got.Role != "user" || got.CreateTimeMs != now-900 {
+			t.Fatalf("the re-read's fields were not applied: changed=%d %+v", n, got)
+		}
+		if len(got.Blocks) != 1 || got.Blocks[0].Text != full || got.Blocks[0].Truncated {
+			t.Fatalf("the fuller text was not kept: len=%d", len(got.Blocks[0].Text))
+		}
+	})
+}

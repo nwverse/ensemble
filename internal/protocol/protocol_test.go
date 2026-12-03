@@ -13,6 +13,27 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 
 func ptr[T any](v T) *T { return &v }
 
+func TestBlockTruncatedRoundTrip(t *testing.T) {
+	b, err := json.Marshal(Block{Type: "text", Text: "x", Truncated: true, FullChars: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"truncated":true`)) || !bytes.Contains(b, []byte(`"full_chars":9`)) {
+		t.Fatalf("%s", b)
+	}
+	var back Block
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.Truncated || back.FullChars != 9 || back.Text != "x" {
+		t.Fatalf("%+v", back)
+	}
+	plain, _ := json.Marshal(Block{Type: "text", Text: "x"})
+	if string(plain) != `{"type":"text","text":"x"}` {
+		t.Fatalf("an unflagged block changed: %s", plain)
+	}
+}
+
 // The goldens pin the JSON field names (and which ones are omitted when empty) against the Persona hub's
 // server/internal/agents/wire.go and the agentsrc parameters in docs/extensions/extensions.md. A failing golden is a
 // wire change: check it against Persona before running with -update.

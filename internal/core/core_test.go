@@ -25,6 +25,10 @@ type fake struct {
 	confirmFn func(clientID string) provider.Confirmation
 	messages  []provider.RemoteMessage
 	confirms  int
+	// listed are the options of each read of the main session.
+	listed []provider.ListOptions
+	// storedTexts makes it a provider.StoredTextsWanter that wants them.
+	storedTexts bool
 }
 
 func newFake() *fake {
@@ -33,7 +37,12 @@ func newFake() *fake {
 	}}
 }
 
-func (f *fake) Name() string       { return "fake" }
+func (f *fake) Name() string { return "fake" }
+func (f *fake) WantsStoredTexts() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.storedTexts
+}
 func (f *fake) Connection() string { return protocol.ConnectionServer }
 func (f *fake) Verify(_ context.Context, cred string) (provider.RemoteAccount, error) {
 	if cred == "bad-credential" {
@@ -47,12 +56,13 @@ func (f *fake) ListSessions(context.Context, string) ([]provider.RemoteSession, 
 		{ExternalID: "task:1", Title: "Sub task", Kind: protocol.KindTask, ParentExternalID: "main", LastActivityMs: 500},
 	}, nil
 }
-func (f *fake) ListMessages(_ context.Context, _ string, ref provider.SessionRef, _ provider.ListOptions) (provider.RemotePage, error) {
+func (f *fake) ListMessages(_ context.Context, _ string, ref provider.SessionRef, o provider.ListOptions) (provider.RemotePage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if ref.ExternalID != "main" {
 		return provider.RemotePage{}, nil
 	}
+	f.listed = append(f.listed, o)
 	return provider.RemotePage{Messages: append([]provider.RemoteMessage(nil), f.messages...)}, nil
 }
 func (f *fake) Send(_ context.Context, _ string, _ provider.SessionRef, msg provider.Outgoing, _ provider.SendContext) (provider.SendResult, error) {

@@ -580,6 +580,19 @@ func putMessage(ctx context.Context, q querier, key string, m Message, now int64
 	if exists && oldRole == m.Role && oldCreated == m.CreateTimeMs && oldPos == m.Position && oldBlocksJSON == bJSON {
 		return false, nil
 	}
+	// A truncated re-read never replaces a fuller copy's blocks, though its other fields (position, role, time)
+	// still apply; decoding the stored blocks only then keeps the hot path allocation-free.
+	if exists && anyTruncated(m.Blocks) {
+		var old []protocol.Block
+		if json.Unmarshal([]byte(oldBlocksJSON), &old) == nil && keepStored(old, m.Blocks) {
+			if oldRole == m.Role && oldCreated == m.CreateTimeMs && oldPos == m.Position {
+				return false, nil
+			}
+			_, err = q.ExecContext(ctx, `UPDATE agent_messages SET position = ?, role = ?, create_time_ms = ?
+				WHERE session_key = ? AND external_id = ?`, m.Position, m.Role, m.CreateTimeMs, key, m.ExternalID)
+			return err == nil, err
+		}
+	}
 	text := BlocksText(m.Blocks)
 	_, err = q.ExecContext(ctx, `INSERT INTO agent_messages (session_key, external_id, position, role, blocks_json,
 		create_time_ms, search_text, cjk_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?)

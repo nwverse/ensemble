@@ -71,7 +71,17 @@ type RemoteMessage struct {
 }
 
 // ListOptions bound ListMessages.
-type ListOptions struct{ Limit int }
+type ListOptions struct {
+	Limit int
+	// Known is what the caller already keeps in full, by ExternalID: the stored text's length in UTF-16 code units
+	// (as protocol.Block.FullChars counts it) for messages none of whose blocks is flagged truncated. A provider that
+	// reads long messages in extra requests may skip one already kept this long; others ignore it. nil knows nothing.
+	// Only a StoredTextsWanter is told.
+	Known map[string]int
+	// Partial is the stored text of the messages the caller keeps only the beginning of (a block flagged truncated),
+	// by ExternalID, so a provider can resume reading one from where the stored text ends; others ignore it.
+	Partial map[string]string
+}
 
 // RemotePage is one read of a session's messages.
 type RemotePage struct {
@@ -422,10 +432,22 @@ type HistoryWanter interface {
 	WantsHistory() bool
 }
 
+// StoredTextsWanter is a provider that reads long messages in extra requests and wants ListOptions.Known and
+// ListOptions.Partial filled in; for the others the caller does not read the store for them.
+type StoredTextsWanter interface {
+	WantsStoredTexts() bool
+}
+
 // CredentialRefresher swaps a refused credential for a fresh one ("" when it cannot be refreshed). An error means
 // the provider refused the refresh.
 type CredentialRefresher interface {
 	RefreshCredential(ctx context.Context, credential string) (string, error)
+}
+
+// CredentialPinner binds a credential to the account it was paired as when it does not yet say so; changed is
+// false when nothing had to be done.
+type CredentialPinner interface {
+	PinCredential(credential, externalAccountID string) (pinned string, changed bool)
 }
 
 // WatchEvent is what a watch reports about a session.

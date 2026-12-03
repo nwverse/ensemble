@@ -3,10 +3,12 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/ensemble/internal/provider"
 )
@@ -472,5 +474,170 @@ const __rpc = async (id) => {
 	}
 	if strings.Contains(msgs[3].Text, "googleusercontent.com/action_card_content") || !strings.Contains(msgs[3].Text, "[待确认操作卡片]") || !strings.Contains(msgs[3].Text, "Run Command") {
 		t.Fatalf("action card turn not annotated cleanly: %q", msgs[3].Text)
+	}
+}
+
+// geminiTurnsOut is what runGeminiTurns prints: geminiTurnsJS's results and the bytes of each message's JSON summed.
+type geminiTurnsOut struct {
+	Messages []geminiMessage `json:"messages"`
+	Omitted  []geminiOmitted `json:"omitted"`
+	Part     *geminiPart     `json:"part"`
+	Bytes    int             `json:"bytes"`
+}
+
+// runGeminiTurns runs geminiTurnsJS in node with ARGS args (JS) against hNvQHb answering turns (a JS expression of
+// its turns, newest first; long texts are built there with repeat so the script stays small).
+func runGeminiTurns(t *testing.T, args, turns string) geminiTurnsOut {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node")
+	}
+	src := `
+const ARGS = ` + args + `;
+const __mainID = () => "";
+const __ms = t => Array.isArray(t) ? t[0] * 1000 : 0;
+const __tasks = async () => [];
+const __rpc = async (id) => id === "hNvQHb" ? [[` + turns + `]] : null;
+(async () => {
+  const run = async () => {
+` + geminiTurnsJS + `
+    const enc = new TextEncoder();
+    return { messages, omitted, part, bytes: messages.reduce((n, m) => n + enc.encode(JSON.stringify(m)).length, 0) };
+  };
+  console.log(JSON.stringify(await run()));
+})();
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, "-e", src).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	var r geminiTurnsOut
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatalf("parse: %v\n%.500s", err, out)
+	}
+	return r
+}
+
+// geminiLongTurn is one hNvQHb turn (JS) whose answer is answer (a JS expression).
+func geminiLongTurn(n int, user, answer string) string {
+	return fmt.Sprintf(`[["c_task_1", "r_%d"], null, [[%q]], [[["rc_%d", [%s]]]], [%d, 0]]`, n, user, n, answer, 100*n)
+}
+
+func TestGeminiTurnsJSMarksOversizedNewestAnswer(t *testing.T) {
+	full := strings.Repeat("长", 14000)
+	r := runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000 }`, geminiLongTurn(1, "写报告", `"长".repeat(14000)`))
+	if len(r.Messages) != 1 || len(r.Omitted) != 1 || r.Omitted[0].ID != "r_1:u" {
+		t.Fatalf("messages=%d omitted=%+v", len(r.Messages), r.Omitted)
+	}
+	m := r.Messages[0]
+	if m.ID != "rc_1" || !m.Truncated || m.FullChars != 14000 || !strings.HasPrefix(full, m.Text) || len([]rune(m.Text)) >= 14000 {
+		t.Fatalf("id=%s truncated=%v full_chars=%d len=%d", m.ID, m.Truncated, m.FullChars, len([]rune(m.Text)))
+	}
+	if r.Bytes > 40000 {
+		t.Fatalf("page is %d bytes", r.Bytes)
+	}
+	n := 0
+	for _, m := range r.Messages {
+		b, _ := json.Marshal(m)
+		n += len(b)
+	}
+	if n > 40000 || !utf8.ValidString(m.Text) || strings.ContainsRune(m.Text, utf8.RuneError) {
+		t.Fatalf("%d bytes, valid=%v", n, utf8.ValidString(m.Text))
+	}
+	// Within the 40000-byte budget the old cut kept exactly 10000 units; the byte fit keeps all that fits.
+	if len([]rune(m.Text)) <= 10000 {
+		t.Fatalf("kept only %d chars", len([]rune(m.Text)))
+	}
+}
+
+func TestGeminiTurnsJSReadsAPart(t *testing.T) {
+	full := []rune(strings.Repeat("长", 14000))
+	r := runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000, part: { id: "rc_1", offset: 10000 } }`,
+		geminiLongTurn(1, "写报告", `"长".repeat(14000)`))
+	if len(r.Messages) != 0 || r.Part == nil {
+		t.Fatalf("%+v", r)
+	}
+	if p := r.Part; p.ID != "rc_1" || p.Offset != 10000 || p.Text != string(full[10000:]) || p.TotalChars != 14000 || !p.Done {
+		t.Fatalf("part id=%s offset=%d len=%d total=%d done=%v", p.ID, p.Offset, len([]rune(p.Text)), p.TotalChars, p.Done)
+	}
+
+	r = runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000, part: { id: "rc_1", offset: 0 } }`,
+		geminiLongTurn(1, "写报告", `"长".repeat(30000)`))
+	if p := r.Part; p == nil || p.Done || p.TotalChars != 30000 || len([]rune(p.Text)) >= 30000 || len([]rune(p.Text)) == 0 ||
+		!strings.HasPrefix(strings.Repeat("长", 30000), p.Text) {
+		t.Fatalf("part = %+v", r.Part)
+	}
+	if b, _ := json.Marshal(r.Part); len(b) > 40000 {
+		t.Fatalf("part is %d bytes", len(b))
+	}
+
+	r = runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000, part: { id: "rc_9", offset: 0 } }`,
+		geminiLongTurn(1, "写报告", `"短"`))
+	if r.Part != nil {
+		t.Fatalf("a message not on the page answers a part: %+v", r.Part)
+	}
+}
+
+func TestGeminiTurnsJSReportsOmittedOlderAnswer(t *testing.T) {
+	r := runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000 }`,
+		`[["c_task_1", "r_2"], null, [["好"]], null, [200, 0]], `+geminiLongTurn(1, "写报告", `"长".repeat(30000)`))
+	if len(r.Messages) != 1 || r.Messages[0].ID != "r_2:u" || r.Messages[0].Truncated {
+		t.Fatalf("messages = %+v", r.Messages)
+	}
+	if len(r.Omitted) != 2 || r.Omitted[0] != (geminiOmitted{ID: "rc_1", Chars: 30000, At: 100001}) ||
+		r.Omitted[1] != (geminiOmitted{ID: "r_1:u", Chars: 3, At: 100000, Owner: true}) {
+		t.Fatalf("omitted = %+v", r.Omitted)
+	}
+}
+
+func TestGeminiTurnsJSPartChecksTail(t *testing.T) {
+	turn := geminiLongTurn(1, "写报告", `"长".repeat(10000) + "文".repeat(4000)`)
+	// The text before offset is what the caller has: the part goes on from it.
+	r := runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000, part: { id: "rc_1", offset: 10000, tail: "长长长" } }`, turn)
+	if p := r.Part; p == nil || p.Mismatch || p.Offset != 10000 || p.Text != strings.Repeat("文", 4000) || !p.Done {
+		t.Fatalf("matching tail: %+v", r.Part)
+	}
+	// The message changed before offset, or is shorter than offset now: a mismatch, no text.
+	for _, part := range []string{`{ id: "rc_1", offset: 10002, tail: "长长长" }`, `{ id: "rc_1", offset: 14001, tail: "文" }`, `{ id: "rc_1", offset: 14001 }`} {
+		r = runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000, part: `+part+` }`, turn)
+		if p := r.Part; p == nil || !p.Mismatch || p.Text != "" || p.Done {
+			t.Fatalf("%s: %+v", part, r.Part)
+		}
+	}
+}
+
+func TestGeminiTurnsJSLeavesBlankOmittedOut(t *testing.T) {
+	r := runGeminiTurns(t, `{ task: "task_1", turns: 10, checkRunning: false, budget: 40000 }`,
+		`[["c_task_1", "r_2"], null, [["好"]], null, [200, 0]], `+geminiLongTurn(1, "  \n ", `"长".repeat(30000)`))
+	if len(r.Omitted) != 1 || r.Omitted[0].ID != "rc_1" {
+		t.Fatalf("omitted = %+v", r.Omitted)
+	}
+}
+
+func TestGeminiTurnsJSNeverSplitsSurrogate(t *testing.T) {
+	// Each emoji is a surrogate pair; across these budgets the longest fitting cut falls inside a pair for some.
+	for budget := 40000; budget < 40004; budget++ {
+		for _, part := range []string{"", `, part: { id: "rc_1", offset: 2 }`} {
+			r := runGeminiTurns(t, fmt.Sprintf(`{ task: "task_1", turns: 10, checkRunning: false, budget: %d%s }`, budget, part),
+				geminiLongTurn(1, "写报告", `"😀".repeat(12000)`))
+			text := ""
+			if part == "" {
+				if len(r.Messages) != 1 || !r.Messages[0].Truncated || r.Messages[0].FullChars != 24000 {
+					t.Fatalf("budget %d: %+v", budget, r.Omitted)
+				}
+				text = r.Messages[0].Text
+			} else {
+				if r.Part == nil || r.Part.Done || r.Part.Offset != 2 {
+					t.Fatalf("budget %d: part %+v", budget, r.Part)
+				}
+				text = r.Part.Text
+			}
+			if text == "" || strings.ContainsRune(text, utf8.RuneError) || strings.Trim(text, "😀") != "" {
+				t.Fatalf("budget %d%s: a surrogate pair was split (%d runes)", budget, part, len([]rune(text)))
+			}
+		}
 	}
 }

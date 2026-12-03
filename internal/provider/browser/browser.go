@@ -70,6 +70,9 @@ type Credential struct {
 	// ProfileID binds the account to an isolated browser profile (an Orca browser profile id or label) so two
 	// accounts of one service keep separate cookies on one computer; "" is the browser's default profile.
 	ProfileID string `json:"profile_id,omitempty"`
+	// PinnedEmail is the Google account a legacy (unscoped) credential was paired as. It changes neither the slot
+	// nor the storage keys; it only makes the scripts refuse a page signed in as anyone else.
+	PinnedEmail string `json:"pinned_email,omitempty"`
 }
 
 // EncodeCredential formats a Credential for the vault.
@@ -78,6 +81,7 @@ func EncodeCredential(c Credential) string {
 	c.Backend = strings.TrimSpace(c.Backend)
 	c.AccountEmail = normalizeEmail(c.AccountEmail)
 	c.ProfileID = strings.TrimSpace(c.ProfileID)
+	c.PinnedEmail = normalizeEmail(c.PinnedEmail)
 	b, _ := json.Marshal(c)
 	return string(b)
 }
@@ -102,6 +106,7 @@ func ParseCredential(raw string) (Credential, error) {
 		c.Backend = strings.TrimSpace(c.Backend)
 		c.AccountEmail = normalizeEmail(c.AccountEmail)
 		c.ProfileID = strings.TrimSpace(c.ProfileID)
+		c.PinnedEmail = normalizeEmail(c.PinnedEmail)
 		if c.MachineID == "" {
 			return Credential{}, &provider.Error{Code: provider.CodeAuthFailed}
 		}
@@ -319,7 +324,12 @@ var (
 	_ provider.SessionCreator       = (*Adapter)(nil)
 	_ provider.StartSupporter       = (*Adapter)(nil)
 	_ provider.PendingActionHandler = (*Adapter)(nil)
+	_ provider.StoredTextsWanter    = (*Adapter)(nil)
 )
+
+// WantsStoredTexts reports whether the site reads long messages in parts and so wants to know what is stored of them
+// (provider.ListOptions.Known and Partial): Gemini Tasks only.
+func (a *Adapter) WantsStoredTexts() bool { return a.site.Provider == SiteGeminiTasks.Provider }
 
 // SupportsPendingActions reports whether this site supports reading and resolving in-page confirmation cards.
 func (a *Adapter) SupportsPendingActions() bool {

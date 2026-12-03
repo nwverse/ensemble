@@ -223,6 +223,10 @@ func (m *Memory) putMessage(key string, msg Message, now int64) bool {
 			msg.CreateTimeMs = old.CreateTimeMs
 		}
 	}
+	// A truncated re-read keeps the fuller stored blocks, but its other fields (position, role, time) still apply.
+	if ok && keepStored(old.Blocks, msg.Blocks) {
+		msg.Blocks = old.Blocks
+	}
 	if ok && sameMessage(old, msg) {
 		return false
 	}
@@ -240,7 +244,8 @@ func sameBlocks(a, b []protocol.Block) bool {
 			return blocksJSON(a) == blocksJSON(b)
 		}
 		if x.Type != y.Type || x.Text != y.Text || x.Name != y.Name || x.Status != y.Status ||
-			x.Summary != y.Summary || x.Kind != y.Kind || x.URL != y.URL || string(x.Input) != string(y.Input) {
+			x.Summary != y.Summary || x.Kind != y.Kind || x.URL != y.URL || string(x.Input) != string(y.Input) ||
+			x.Truncated != y.Truncated || x.FullChars != y.FullChars {
 			return false
 		}
 	}

@@ -20,6 +20,8 @@ type multiGeminiAccount struct {
 	UsageCur    float64 `json:"usageCur"`
 	UsageWeekly float64 `json:"usageWeekly"`
 	NoUsageInfo bool    `json:"noUsageInfo"`
+	// Tasks is what this account's MaZiqc answers (Gemini's raw rows), so a test can tell whose list was read.
+	Tasks []any `json:"tasks,omitempty"`
 }
 
 // multiGeminiEnv simulates a multi-login Chrome/ego-lite browser where /u/0, /u/1, ... map to different Google
@@ -131,14 +133,15 @@ const makePageState = (initialHref) => {
   const withEnv = async (fn, arg) => {
     const u = new URL(st.href);
     const acct = (st.signedIn && ENV.accounts) ? ENV.accounts[String(st.acctIdx)] : null;
-    window.WIZ_global_data = (st.signedIn && acct) ? { SNlM0e: "tok-" + st.acctIdx, oPEP7c: acct.email } : {};
+    const isUsage = /\/usage\b/.test(u.pathname);
+    // noUsageInfo: the /usage page says nowhere whose it is (no WIZ e-mail, no account button).
+    window.WIZ_global_data = (st.signedIn && acct) ? (isUsage && acct.noUsageInfo ? { SNlM0e: "tok-" + st.acctIdx } : { SNlM0e: "tok-" + st.acctIdx, oPEP7c: acct.email }) : {};
     Object.defineProperty(globalThis, "location", {
       configurable: true,
       get: () => ({ href: st.href, origin: u.origin, hostname: u.hostname, pathname: u.pathname, search: u.search }),
     });
     const composer = { focus() {}, get innerText() { return st.draft || "\n"; } };
     const taskButton = { getAttribute: a => a === "aria-pressed" ? String(st.mode === 40) : null };
-    const isUsage = /\/usage\b/.test(u.pathname);
     const bodyText = isUsage && acct
       ? ("Usage limits\nCurrent usage\n" + acct.usageCur + "% used\nResets at 3:00 PM\nWeekly limit\n" + acct.usageWeekly + "% used\nResets on Dec 2 at 8:00 AM\n")
       : "";
@@ -180,6 +183,8 @@ const makePageState = (initialHref) => {
         const cands = ENV.answer ? [[["rc_1", [ENV.answer]]]] : [];
         const txt = st.turns[st.turns.length - 1] || "hello";
         payload = ENV.record ? [[[["c_x", ENV.record], null, [[txt]], cands, [1, 0]]]] : [];
+      } else if (acct && acct.tasks) {
+        payload = [null, null, acct.tasks];
       }
       const text = ")]}'\n" + JSON.stringify([["wrb.fr", rpcId, JSON.stringify(payload)]]);
       return { status: 200, ok: true, url: String(url), text: async () => text };
