@@ -2082,14 +2082,14 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		if err != nil {
 			return failed(err, "")
 		}
-		return done(l.t("已把接入说明发给它（电脑编号 "+mid+"）。连上后，请到 Persona 的「机器」页点「这是我的电脑」确认",
-			"Instructions sent ("+mid+"); once it connects, confirm it on the Machines page"))
+		return done(l.t("已把配对指令发给这个助手（电脑编号 "+mid+"）。它连上后，请到 Persona 的「机器」页点「这是我的电脑」完成确认",
+			"Pairing command sent ("+mid+"). Once it connects, confirm \"This is my computer\" on the Machines page."))
 	case actWake:
 		mid, err := a.runWake(ctx, st.Account)
 		if err != nil {
 			return failed(err, "")
 		}
-		return done(l.t("已让它把电脑重新连上（电脑编号 "+mid+"）", "Asked it to reconnect its computer ("+mid+")"))
+		return done(l.t("已向这个助手发送唤醒消息，让云端电脑重新上线（电脑编号 "+mid+"）", "Wake message sent to reconnect the cloud computer ("+mid+")."))
 	case actTermSaveSSH, actTermClearSSH, actTermProbe, actTermStage, actTermPreset, actTermExec, actTermCancel, actTermChatStage, actTermChatSend,
 		actTermComputerRefresh, actTermComputerStage, actTermComputerPreset, actTermComputerRun:
 		return a.handleTerminalAction(ctx, r, l, st, done, refuse, failed)
