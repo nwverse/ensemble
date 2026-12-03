@@ -273,6 +273,7 @@ type sendArgs struct {
 	Text       string      `json:"text"`
 	Model      string      `json:"model"`
 	DriveRefs  []drive.Ref `json:"drive_refs"`
+	mcpRefs
 }
 
 type startArgs struct {
@@ -281,6 +282,7 @@ type startArgs struct {
 	Title     string      `json:"title"`
 	Model     string      `json:"model"`
 	DriveRefs []drive.Ref `json:"drive_refs"`
+	mcpRefs
 }
 
 type interruptArgs struct {
@@ -318,6 +320,8 @@ func (t *tools) call(ctx context.Context, p wire.ConnectorCallParams) (wire.Conn
 		return t.actionInspect(ctx, p.Args)
 	case toolDriveList:
 		return t.driveList(ctx, p.Args)
+	case toolMCPList:
+		return t.mcpList(ctx, p.Args)
 	}
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }
@@ -655,6 +659,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		return t.actionApproveSafeDescribe(ctx, p)
 	case toolDriveBind, toolDriveIn, toolDriveOut:
 		return t.driveDescribe(ctx, p)
+	case toolMCPConnect:
+		return t.mcpDescribe(ctx, p)
 	case toolSend:
 		var a sendArgs
 		if err := args(p.Args, &a); err != nil {
@@ -679,8 +685,15 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		text, mcpWarn, err := t.withMCPRefs(ctx, space, sess.AccountID, sess.Provider, text, a.mcpRefs)
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		a.Text = text
 		actionName := "以你的身份发给 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
+		if a.mcpRefs.used() {
+			actionName += "（附远端 MCP 仓库上下文）" + mcpWarn
+		}
 		if effModel := cmp.Or(explicitModel, space.AccountDefaultModel(ctx, sess.AccountID)); effModel != "" && space.SupportsModels(sess.Provider) {
 			actionName += "（模型：" + effModel + "）"
 		}
@@ -752,6 +765,10 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		text, mcpWarn, err := t.withMCPRefs(ctx, space, acct.AccountID, acct.Provider, text, a.mcpRefs)
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		a.Text = text
 		effModel := cmp.Or(explicitModel, acct.DefaultModel)
 		actionName := "以你的身份在 " + accountName(acct) + " 新开会话"
@@ -763,6 +780,9 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			}
 		} else if effModel != "" {
 			actionName += "（模型：" + effModel + "）"
+		}
+		if a.mcpRefs.used() {
+			actionName += "（附远端 MCP 仓库上下文）" + mcpWarn
 		}
 		if acct.Quota != nil && acct.Quota.State == protocol.QuotaLow {
 			if acct.Quota.Percent != nil {
@@ -991,17 +1011,22 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		return t.actionApproveSafeDo(ctx, p)
 	case toolDriveBind, toolDriveIn, toolDriveOut:
 		return t.driveDo(ctx, p)
+	case toolMCPConnect:
+		return t.mcpDo(ctx, p)
 	case toolSend:
 		var a sendArgs
 		if err := args(p.Args, &a); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
-		if len(a.DriveRefs) > 0 {
+		if len(a.DriveRefs) > 0 || a.mcpRefs.used() {
 			space, sess, _, err := t.session(ctx, a.SessionKey, core.OpSend)
 			if err != nil {
 				return wire.ConnectorCallResult{}, err
 			}
 			if a.Text, err = t.withDriveRefs(ctx, space, sess.AccountID, a.Text, a.DriveRefs); err != nil {
+				return wire.ConnectorCallResult{}, err
+			}
+			if a.Text, _, err = t.withMCPRefs(ctx, space, sess.AccountID, sess.Provider, a.Text, a.mcpRefs); err != nil {
 				return wire.ConnectorCallResult{}, err
 			}
 		}
@@ -1027,6 +1052,9 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 				Because(provider.CodeModelUnavailable)
 		}
 		if a.Text, err = t.withDriveRefs(ctx, space, acct.AccountID, a.Text, a.DriveRefs); err != nil {
+			return wire.ConnectorCallResult{}, err
+		}
+		if a.Text, _, err = t.withMCPRefs(ctx, space, acct.AccountID, acct.Provider, a.Text, a.mcpRefs); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
 		if err := exhausted(acct.Quota, t.club.Now().UnixMilli()); err != nil {

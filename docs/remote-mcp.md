@@ -1,0 +1,105 @@
+# Remote MCP connectors (GitHub remote MCP first)
+
+A cloud agent that has GitHub's official remote MCP server (`https://api.githubcopilot.com/mcp/`) connected in its
+own settings reads and writes the owner's repositories live, with no code packed and carried to it (compare the
+[Drive bridge](drive-bridge.md)). Ensemble does not connect anything itself: the owner adds the connector and signs
+in to GitHub (OAuth) on the agent's own settings page, in their own browser. Ensemble tells which agents can take
+one, reads (read-only) whether it is connected, opens the settings page for the owner, and hands work to the agent
+with the repositories to use and a line that makes it wake the connector before starting.
+
+**Ensemble never asks for, reads, stores or prints a token, a password, an OAuth code or a client secret.** A server
+URL with a user name, a password or a credential-like query parameter is refused. Agents whose only way to reach a
+remote MCP server is a token in a request header that Ensemble would have to hold (the Groq API, the xAI API) are
+unsupported for that reason.
+
+## Provider × Remote MCP matrix (researched 2026-12-03)
+
+| Provider | ID | Level | Where | OAuth to GitHub's remote MCP | Ensemble probe | Notes / limits |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude (Claude Duet) | `claude_duet` | **supported** | `https://claude.ai/customize/connectors` › Add › Add custom connector (Team/Enterprise: Owner at `/admin-settings/connectors`) | Base URL works with a client Anthropic pre-registered with GitHub — no own app; `/readonly`, `/x/<toolset>` need your own GitHub App | Settings page read in the paired browser | Free: 1 custom connector. Per chat: `+` › Connectors toggle. Claude refreshes tokens on 401 and 5 min before expiry. |
+| Gemini | `gemini_tasks` | **partial** | Settings › Connected Apps › Custom apps › Add a custom app (`https://gemini.google.com/u/<n>/apps`; some UIs: `/customize/connectors`) | GitHub has no DCR/CIMD: register your own GitHub OAuth App, paste Client ID/Secret under Advanced features › Show more | Settings page read on the account's `/u/<n>` | US, 18+, personal Google account, English, activity on, desktop web only. Usable in chats **and tasks**. |
+| ChatGPT (Dots) | `dots` | **partial** | `https://chatgpt.com/plugins` › + › Add custom MCP server (workspaces: Settings › Apps › Create) | Own GitHub OAuth App (callback `https://chatgpt.com/connector_platform_oauth_redirect`); `offline_access` for refresh | Settings page read (also reports developer mode when shown) | Business/Enterprise/Edu full read+write; Pro read/fetch only; Plus/Free unlisted. Whether a Dot agent calls custom plugins is not documented. |
+| Grok Bot | `grok_bot` | **partial** | Grok Bot desktop app › Connect apps › Add a custom connector › Remote HTTPS | Pre-registered client id/secret or DCR (GitHub: own OAuth App); headers can be set in Grok Bot's own UI | None (Grok Bot's protocol has no connector list): state is `unknown` | grok.com's `https://grok.com/connectors` is a separate setting. |
+| Cue (Manus) | `cue` | **partial** | Manus › Connectors › Create › Add MCP by URL (or the built-in GitHub connector) | Credentials stay in Manus (OAuth / header on Manus's page) | `GET /v2/connector.list` with the account's existing Manus API key | A task's connectors are fixed when the task is created: enable it as a default connector or in the task. |
+| Groq | `groq` | unsupported | — | API only takes a static `Authorization: Bearer` header per request | — | Would need Ensemble to hold a GitHub token. |
+| Muse (Meta) | `muse` | unsupported | — | — | — | Only directory connectors and Muse-written custom connectors; remote MCP is only in Muse Code (CLI). |
+| Muse relay | `muse2api` | unsupported | — | — | — | An OpenAI-compatible relay; no MCP. |
+
+States an account reports for a server: `connected`, `needs_oauth` (added, not signed in or lapsed), `not_configured`
+(the page lists none), `disabled`, `unknown` (the page was not read or not recognized — never taken for connected),
+`unsupported`.
+
+### Long idle connectors
+
+GitHub does not document session lifetime or idle behaviour for `api.githubcopilot.com/mcp/`; hosts' token refresh
+differs (Claude refreshes on 401 and before expiry; ChatGPT needs `offline_access`; Gemini, Grok and Manus say
+nothing). Every message Ensemble sends with `mcp_repos` therefore ends with an explicit instruction: first call a
+read-only GitHub MCP tool (`get_me`, or `get_file_contents` on the target repository's README) so a connector left
+idle reconnects, and if that fails stop and answer "GitHub MCP 需要重新连接" instead of guessing repository content.
+
+## Tools
+
+- `club_agent_mcp_list` (read): the matrix; every account's level and state. With `account_id` (or `probe: true`) it
+  reads the account's connector settings page now, read-only (nothing clicked or typed). `server` picks the GitHub
+  preset (default) or `{preset: "custom", name, url}`.
+- `club_agent_mcp_connect` (write, in `confirm_always`, denied in unattended tracks): probes first and answers
+  `connected` when it is; otherwise opens the agent's settings page in the account's own browser (browser agents) and
+  answers `state=needs_oauth` with the page and the steps. It never signs in, never fills a field, never bypasses
+  GitHub's sign-in, 2FA or human checks. Unsupported agents get `state=unsupported` and why.
+- `club_agent_start` / `club_agent_send` take `mcp_repos` (up to 10 repositories, `owner/name` or GitHub URLs) and
+  `mcp_server`. The confirmation card says the message carries remote MCP context (and warns when the last probe said
+  the connector is not connected); the message ends with the connector, the repositories and the wake-up line. They are
+  refused for agents without remote MCP, for a bad repository, and for repositories on a non-GitHub server.
+
+## Sources
+
+- Gemini: [Connect & manage custom apps for Gemini Apps](https://support.google.com/gemini/answer/17209137);
+  [Import a GitHub repository](https://support.google.com/gemini/answer/16176929);
+  [GDE: custom MCP connectors with live GitHub access](https://dev.to/gde/supercharging-the-gemini-app-with-custom-mcp-connectors-skills-and-live-github-access-5ccn).
+- ChatGPT: [Developer mode and MCP apps in ChatGPT](https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt);
+  [Custom MCP server guide](https://developers.openai.com/api/docs/guides/custom-mcp-server);
+  [Connecting GitHub to ChatGPT](https://help.openai.com/en/articles/11145903-connecting-github-to-chatgpt);
+  [community gist: GitHub MCP in ChatGPT with an own OAuth app](https://gist.github.com/jpeletier/50f7b4ce159dcf19ad27edd64520be03).
+- Claude: [Custom connectors using remote MCP](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp);
+  [Remote MCP custom connectors](https://claude.com/docs/connectors/custom/remote-mcp);
+  [Use connectors](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities);
+  [Lazy authentication](https://claude.com/docs/connectors/building/lazy-authentication).
+- Grok: [Grok Bot MCP](https://docs.grok.com/grok-bot/mcp); [Grok Bot](https://docs.grok.com/grok-bot);
+  [Grok connectors](https://docs.grok.com/grok/connectors); [xAI remote MCP tools](https://docs.grok.com/developers/tools/remote-mcp).
+- Groq: [Remote MCP](https://console.groq.com/docs/tool-use/remote-mcp); [MCP connectors](https://console.groq.com/docs/tool-use/remote-mcp/connectors).
+- Manus: [Connectors](https://manus.im/features/connectors); [Custom MCP servers](https://manus.im/docs/integrations/custom-mcp.md);
+  [API v2 task.create](https://open.manus.ai/docs/v2/task.create); [API v2 connector.list](https://open.manus.ai/docs/v2/connector.list);
+  [API v2 connectors](https://open.manus.ai/docs/v2/connectors).
+- Muse: [Introducing Muse](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/);
+  [How Muse works with Connectors](https://www.meta.com/help/artificial-intelligence/1687253048996149/);
+  [Muse Code: extending](https://dev.meta.ai/docs/muse-code/extending).
+- GitHub remote MCP: [remote-server.md](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md);
+  [README](https://github.com/github/github-mcp-server/blob/main/README.md);
+  [Set up the GitHub MCP server](https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server);
+  [#549 (no DCR)](https://github.com/github/github-mcp-server/issues/549); [#1081](https://github.com/github/github-mcp-server/issues/1081);
+  [#3129](https://github.com/github/github-mcp-server/issues/3129); [#702](https://github.com/github/github-mcp-server/issues/702);
+  [copilot-cli #3257 (idle connections)](https://github.com/github/copilot-cli/issues/3257).
+
+---
+
+# 远端 MCP 连接器（中文说明）
+
+让云端 Agent 在它自己的设置里接上 **GitHub 官方远端 MCP**（`https://api.githubcopilot.com/mcp/`）并完成 GitHub OAuth
+授权后，它就能直接实时读写你的仓库，不用再通过 Google Drive 打包同步代码。Ensemble 不替你连接：连接器由你在 Agent
+自己的设置页里添加、在 GitHub 页面里授权；Ensemble 负责说明哪些 Agent 支持、只读检测连没连上、在你电脑的浏览器里打开设置页，
+以及派活时附上目标仓库和「先显式调用一次 GitHub MCP 工具唤醒连接、连不上就停下」的说明。
+
+**Ensemble 绝不索要、读取、保存或打印任何令牌、密码、OAuth code 或 Client Secret。** 带用户名、密码或令牌参数的服务器地址会被拒绝；
+只能靠 Ensemble 持有令牌才能接远端 MCP 的服务（Groq API、xAI API）因此不接入。
+
+| 提供方 | 支持程度 | 在哪里配置 | 说明 |
+| --- | --- | --- | --- |
+| Claude Duet（`claude_duet`） | 支持 | `claude.ai/customize/connectors` › Add custom connector | GitHub 基础地址可直接用 Anthropic 预注册的客户端授权；能只读检测 |
+| Gemini（`gemini_tasks`） | 部分支持 | Settings › Connected Apps › Custom apps | 限美国、18+、个人账号、英文；GitHub 要自建 OAuth App；任务模式可用；能只读检测 |
+| ChatGPT Dots（`dots`） | 部分支持 | `chatgpt.com/plugins` › Add custom MCP server | Business/Enterprise 完整读写，Pro 只读；GitHub 要自建 OAuth App；能只读检测 |
+| Grok Bot（`grok_bot`） | 部分支持 | 桌面客户端 Connect apps › Add a custom connector | 无法检测状态（unknown），只引导和附上下文 |
+| Cue / Manus（`cue`） | 部分支持 | Manus › Connectors › Add MCP by URL（或自带 GitHub 连接器） | 用已有 Manus API Key 只读列出已安装连接器 |
+| Groq / Muse / muse2api | 不支持 | — | 见上表原因 |
+
+工具：`club_agent_mcp_list`（只读）、`club_agent_mcp_connect`（每次手机确认，返回 `state=needs_oauth` 与步骤）、
+`club_agent_start` / `club_agent_send` 的 `mcp_repos` / `mcp_server` 参数。

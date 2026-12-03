@@ -25,6 +25,22 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.22 adds
+
+- **Remote MCP connectors, GitHub's official remote MCP first** (`https://api.githubcopilot.com/mcp/`): let a cloud
+  agent read and write the owner's repositories live instead of carrying a snapshot through Drive. See
+  [remote-mcp.md](remote-mcp.md) for the Provider × Remote MCP matrix and its sources.
+  - New tools: `club_agent_mcp_list` (read: matrix, per-account level and state; with `account_id` a read-only probe of
+    the agent's connector settings page) and `club_agent_mcp_connect` (write, in `confirm_always`, denied unattended:
+    opens the settings page in the account's browser and answers `state=needs_oauth` with the steps; never signs in,
+    never fills or asks for a token, password or client secret).
+  - `club_agent_start` / `club_agent_send` take `mcp_repos` and `mcp_server`: the message ends with the connector,
+    the repositories and an explicit "call a GitHub MCP tool first, stop if it is not connected" line for connectors
+    left idle. Refused (`state=unsupported`) for agents without remote MCP.
+  - Probes: Claude Duet (`claude.ai/customize/connectors`), Gemini (`/u/<n>/apps`), ChatGPT Dots (`chatgpt.com/plugins`)
+    in the paired browser; Cue through Manus's `GET /v2/connector.list` with its existing key. Grok Bot is guided only.
+- No new permissions or configuration fields (the probes use hosts already allowed).
+
 ## What 0.7.21 adds
 
 - **Workspace / Drive Bridge (Phase 1 MVP)**: hand a local project to a Gemini Task through Google Drive, and bring

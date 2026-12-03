@@ -131,6 +131,12 @@ func TestAllGeneratedGeminiAndBrowserScriptsPassNodeCheck(t *testing.T) {
 		{"dots_verify", SiteDots, legacyCred, func(a *Adapter) { _, _ = a.Verify(ctx, legacyCred) }},
 		{"claude_duet_verify", SiteClaudeDuet, legacyCred, func(a *Adapter) { _, _ = a.Verify(ctx, legacyCred) }},
 		{"muse_verify", SiteMuse, legacyCred, func(a *Adapter) { _, _ = a.Verify(ctx, legacyCred) }},
+		{"claude_duet_remote_mcp", SiteClaudeDuet, legacyCred, func(a *Adapter) { _, _ = a.RemoteMCPConnectors(ctx, legacyCred) }},
+		{"claude_duet_open_mcp_settings", SiteClaudeDuet, legacyCred, func(a *Adapter) { _ = a.OpenMCPSettings(ctx, legacyCred) }},
+		{"dots_remote_mcp", SiteDots, legacyCred, func(a *Adapter) { _, _ = a.RemoteMCPConnectors(ctx, legacyCred) }},
+		{"gemini_legacy_remote_mcp", SiteGeminiTasks, legacyCred, func(a *Adapter) { _, _ = a.RemoteMCPConnectors(ctx, legacyCred) }},
+		{"gemini_multi_remote_mcp", SiteGeminiTasks, multiCred, func(a *Adapter) { _, _ = a.RemoteMCPConnectors(ctx, multiCred) }},
+		{"gemini_multi_open_mcp_settings", SiteGeminiTasks, multiCred, func(a *Adapter) { _ = a.OpenMCPSettings(ctx, multiCred) }},
 	}
 	for _, tc := range cases {
 		slot, script := capture(tc.site, tc.cred, tc.run)

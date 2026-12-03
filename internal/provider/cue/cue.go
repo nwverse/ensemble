@@ -374,3 +374,31 @@ func parseRateHeaders(h http.Header, now time.Time) []provider.QuotaReading {
 	}
 	return out
 }
+
+// Remote MCP connectors (provider/mcp.go). A Manus account's connectors are installed (and signed in to) in the Manus
+// web app; GET /v2/connector.list answers the installed ones ({id, name, type: builtin | byok | mcp, …}), read with the
+// account's own API key, which already is the credential. Nothing is installed or changed here.
+
+var _ provider.MCPConnectorReader = (*Adapter)(nil)
+
+// RemoteMCP is the matrix's row for Cue.
+func (a *Adapter) RemoteMCP() provider.MCPSupport { return provider.MCPSupportFor(Name) }
+
+// RemoteMCPConnectors lists the account's installed connectors: every one listed is installed and signed in.
+func (a *Adapter) RemoteMCPConnectors(ctx context.Context, key string) (provider.MCPInventory, error) {
+	body, err := a.get(ctx, key, "connector.list")
+	if err != nil {
+		return provider.MCPInventory{}, err
+	}
+	inv := provider.MCPInventory{Read: true, SignedIn: true, SettingsURL: provider.MCPSupportFor(Name).SettingsURL,
+		Connectors: []provider.MCPConnector{}}
+	for _, c := range web.Records(body["data"]) {
+		name := strings.TrimSpace(web.Text(c["name"]))
+		if name == "" || len(inv.Connectors) >= 100 {
+			continue
+		}
+		inv.Connectors = append(inv.Connectors, provider.MCPConnector{Name: name, State: provider.MCPConnected,
+			Custom: web.Text(c["type"]) == "mcp"})
+	}
+	return inv, nil
+}

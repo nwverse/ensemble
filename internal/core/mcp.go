@@ -1,0 +1,131 @@
+package core
+
+import (
+	"context"
+
+	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/provider"
+)
+
+// Remote MCP connectors (provider/mcp.go): what each agent's service offers, what an account's settings page says
+// now (read-only), and opening that page for the owner. Club never signs in to a connector and never handles a token.
+
+// RemoteMCPSupport is what providerName's service offers for remote MCP servers.
+func (s *Space) RemoteMCPSupport(providerName string) provider.MCPSupport {
+	adapter, err := s.adapter(providerName)
+	if err != nil {
+		return provider.MCPSupportFor(providerName)
+	}
+	return provider.RemoteMCPOf(adapter)
+}
+
+// AccountRemoteMCP is what the account's service offers for remote MCP servers and, when it offers them and the
+// agent's settings page can be read, what that page says now. read is false when nothing was read (unsupported, no
+// reader, paused): inv is then empty and every state unknown. The read clicks nothing and changes nothing.
+func (s *Space) AccountRemoteMCP(ctx context.Context, id string) (sup provider.MCPSupport, inv provider.MCPInventory, read bool, err error) {
+	acct, err := s.requireAccount(ctx, id)
+	if err != nil {
+		return provider.MCPSupport{}, provider.MCPInventory{}, false, err
+	}
+	sup = provider.MCPSupportFor(acct.Provider)
+	adapter, aerr := s.adapter(acct.Provider)
+	if aerr != nil {
+		return sup, provider.MCPInventory{}, false, nil
+	}
+	sup = provider.RemoteMCPOf(adapter)
+	if !sup.Usable() {
+		return sup, provider.MCPInventory{}, false, nil
+	}
+	_, reader, ok := s.mcpReader(acct.Provider)
+	if !ok || acct.Status == protocol.AccountPaused {
+		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL}, false, nil
+	}
+	cred, found, err := s.vault.Get(ctx, acct.AccountID)
+	if err != nil {
+		return sup, provider.MCPInventory{}, false, err
+	}
+	if !found {
+		return sup, provider.MCPInventory{}, false, protocol.Conflict("这个账号没有保存的登录").Because(provider.CodeAuthFailed)
+	}
+	inv, err = callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (provider.MCPInventory, error) {
+		var out provider.MCPInventory
+		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
+			var rerr error
+			out, rerr = reader.RemoteMCPConnectors(ctx, c)
+			return rerr
+		})
+		return out, err
+	})
+	if err != nil {
+		s.observe(acct.AccountID, err)
+		code := provider.CodeOf(err)
+		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL}, false,
+			protocol.Failure(code, "remote MCP check failed: "+code).Because(code)
+	}
+	if inv.SettingsURL == "" {
+		inv.SettingsURL = sup.SettingsURL
+	}
+	return sup, inv, true, nil
+}
+
+// OpenMCPSettings opens the account's connector settings page in its own browser and brings it to the front, for
+// the owner to add a connector and sign in to it. Nothing on the page is clicked or typed.
+func (s *Space) OpenMCPSettings(ctx context.Context, id string) error {
+	acct, err := s.requireAccount(ctx, id)
+	if err != nil {
+		return err
+	}
+	adapter, err := s.adapter(acct.Provider)
+	if err != nil {
+		return err
+	}
+	opener, ok := adapter.(provider.MCPSettingsOpener)
+	if !ok || !s.CanOpenMCPSettings(acct.Provider) {
+		return protocol.Unsupported("这个账号的 Agent 不能在电脑浏览器里打开连接器设置页")
+	}
+	cred, found, err := s.vault.Get(ctx, acct.AccountID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return protocol.Conflict("这个账号没有保存的登录").Because(provider.CodeAuthFailed)
+	}
+	if err := s.withBrowserOp(ctx, adapter, cred, acct.AccountID, true, func() error {
+		return opener.OpenMCPSettings(ctx, cred)
+	}); err != nil {
+		code := provider.CodeOf(err)
+		return protocol.Failure(code, "open connector settings failed: "+code).Because(code)
+	}
+	return nil
+}
+
+// mcpReader is the adapter's connector reader when its agent's service takes remote MCP servers and the adapter can
+// read them for this provider (a browser adapter answers for every site it drives, only some of which can).
+func (s *Space) mcpReader(providerName string) (provider.Adapter, provider.MCPConnectorReader, bool) {
+	adapter, err := s.adapter(providerName)
+	if err != nil {
+		return nil, nil, false
+	}
+	r, ok := adapter.(provider.MCPConnectorReader)
+	if !ok {
+		return adapter, nil, false
+	}
+	sup := r.RemoteMCP()
+	return adapter, r, sup.Level != "" && sup.Usable()
+}
+
+// CanProbeRemoteMCP says whether an account of providerName's connector settings can be read.
+func (s *Space) CanProbeRemoteMCP(providerName string) bool {
+	_, _, ok := s.mcpReader(providerName)
+	return ok
+}
+
+// CanOpenMCPSettings says whether an account of providerName's connector settings page can be opened in its browser.
+func (s *Space) CanOpenMCPSettings(providerName string) bool {
+	adapter, _, ok := s.mcpReader(providerName)
+	if !ok {
+		return false
+	}
+	_, opener := adapter.(provider.MCPSettingsOpener)
+	return opener
+}

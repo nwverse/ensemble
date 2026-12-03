@@ -876,6 +876,19 @@ func (a *Adapter) Machine(credential string) (string, string) {
 // a non-read tab lease on the account's slot so it never clobbers an active send or gets closed by a concurrent
 // tab recycle.
 func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
+	targetURL := a.site.AppURL
+	if a.site.Provider == SiteGeminiTasks.Provider {
+		target := a.geminiTarget(credential)
+		if target.hasExplicitAccount() {
+			targetURL = geminiAppURL(target.effectivePrefix(nil), "")
+		}
+	}
+	return a.openURLForUser(ctx, credential, targetURL)
+}
+
+// openURLForUser opens targetURL (a page of this site) in the account's tab and brings it to the front, as
+// OpenForUser does: nothing on the page is clicked or typed.
+func (a *Adapter) openURLForUser(ctx context.Context, credential, targetURL string) error {
 	if a.driver == nil {
 		return &provider.Error{Code: provider.CodeUpstreamError}
 	}
@@ -892,13 +905,6 @@ func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
 	}
 	failed := true
 	defer func() { a.tabs.endWithState(lease, failed, false, false, true) }()
-	targetURL := a.site.AppURL
-	if a.site.Provider == SiteGeminiTasks.Provider {
-		target := a.geminiTarget(credential)
-		if target.hasExplicitAccount() {
-			targetURL = geminiAppURL(target.effectivePrefix(nil), "")
-		}
-	}
 	uJSON, _ := json.Marshal(targetURL)
 	script := fmt.Sprintf(`
 await page.goto(%s);

@@ -4,6 +4,9 @@ A one-way, audited way to hand a local project to an AI service that reads Googl
 back what it produced. Code: `internal/drive` (data plane, policy), `internal/extension/drive_tools.go` (assistant
 tools), `cmd/personal-agent-club/drive.go` (standalone CLI).
 
+When the agent can have GitHub's official remote MCP connected in its own settings, prefer that: it reads and writes
+the repository live, with nothing packed or carried. See [remote-mcp.md](remote-mcp.md).
+
 ```
 in:  local dir ─ scan ─▶ bundle-<snap>.tar.gz + MANIFEST.md ─ rclone copy ─▶ <root>/ensemble-bridge/in/<snap>/
 out: <root>/ensemble-bridge/out/<snap>/ ─ rclone copy ─▶ <out-root>/<binding>/<snap>/<time>/ ─ sanitize

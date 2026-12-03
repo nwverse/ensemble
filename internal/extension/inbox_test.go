@@ -696,7 +696,7 @@ func TestInboxManifestRules(t *testing.T) {
 		}
 	}
 	if len(inbox.ConfirmAlways) != 0 || !slices.Equal(club.ConfirmAlways, []string{"club_agent_repo_authorize", "club_agent_repo_bind", "club_agent_action_resolve",
-		"club_drive_bind", "club_drive_sync_in", "club_drive_pull_out"}) {
+		"club_drive_bind", "club_drive_sync_in", "club_drive_pull_out", "club_agent_mcp_connect"}) {
 		t.Errorf("confirm_always: club %v, inbox %v", club.ConfirmAlways, inbox.ConfirmAlways)
 	}
 	if d := m.Configuration.Properties["inbox_conversations"].Default; d != false {
@@ -1366,7 +1366,7 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.21" {
+	if pac.Version() != "0.7.22" {
 		t.Errorf("version %s", pac.Version())
 	}
 }
