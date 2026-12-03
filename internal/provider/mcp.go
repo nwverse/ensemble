@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Remote MCP connectors: a personal agent that lets its owner add a remote MCP server in its own settings (Claude's
@@ -58,6 +59,62 @@ var mcpNameOK = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,63}$`)
 var secretQueryKeys = []string{"token", "access_token", "api_key", "apikey", "key", "secret", "client_secret",
 	"password", "pat", "auth", "authorization", "code", "sig", "signature"}
 
+// secretKeyParts are parts of a query parameter's name that say it carries a credential.
+var secretKeyParts = []string{"token", "secret", "key", "auth", "bearer", "jwt", "credential", "session", "passw", "sig"}
+
+// secretPrefixes start well-known token formats (GitHub, OpenAI/Anthropic-style keys, Slack, Google, AWS, JWTs).
+var secretPrefixes = []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-", "sk_", "xox", "ya29.", "akia", "eyj"}
+
+var longOpaque = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{32,}$`)
+
+// LooksLikeSecret says whether s looks like a token or key: a known token prefix, or a long opaque run of letters and
+// digits mixed (32 or more characters with both).
+func LooksLikeSecret(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	ls := strings.ToLower(s)
+	for _, p := range secretPrefixes {
+		if strings.HasPrefix(ls, p) && len(s) >= len(p)+8 {
+			return true
+		}
+	}
+	if longOpaque.MatchString(s) {
+		hasDigit := strings.ContainsAny(s, "0123456789")
+		hasLetter := strings.IndexFunc(s, func(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') }) >= 0
+		return hasDigit && hasLetter
+	}
+	return false
+}
+
+// CleanConnectorName is a connector name read off a settings page made safe to show and to hand to an agent: page
+// text is not trusted, so anything but letters, digits, spaces and ._()-·&+ is dropped, URLs and token-like words are
+// removed, and it is cut to 64 characters ("" when nothing is left).
+func CleanConnectorName(s string) string {
+	var words []string
+	for _, w := range strings.Fields(s) {
+		lw := strings.ToLower(w)
+		if strings.Contains(lw, "://") || strings.HasPrefix(lw, "www.") || LooksLikeSecret(w) {
+			continue
+		}
+		var b strings.Builder
+		for _, r := range w {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._()-·&+", r) {
+				b.WriteRune(r)
+			}
+		}
+		if b.Len() > 0 {
+			words = append(words, b.String())
+		}
+	}
+	out := strings.Join(words, " ")
+	if r := []rune(out); len(r) > 64 {
+		out = string(r[:64])
+	}
+	return strings.TrimSpace(out)
+}
+
 // CanonicalMCPURL is a remote MCP server's address as club keeps and shows it: https only, a public host name, no
 // user name or password, no fragment, no credential in the query. ok is false for anything else, with why in words.
 func CanonicalMCPURL(s string) (canonical string, why string, ok bool) {
@@ -83,10 +140,28 @@ func CanonicalMCPURL(s string) (canonical string, why string, ok bool) {
 		strings.HasSuffix(host, ".internal") || strings.Trim(host, "0123456789.:[]") == "" {
 		return "", "云端 Agent 连不到本机或内网地址，远端 MCP 必须是公网 https 地址", false
 	}
-	for k := range u.Query() {
+	if strings.Contains(u.RawQuery, ";") || strings.Contains(u.RawPath, ";") {
+		return "", "地址里不能有分号", false
+	}
+	q, qerr := url.ParseQuery(u.RawQuery)
+	if qerr != nil {
+		return "", "地址的查询参数写得不对", false
+	}
+	const noSecret = "：授权在 Agent 的设置页里走 OAuth 完成，令牌不要写进地址"
+	for k, vs := range q {
 		lk := strings.ToLower(k)
-		if slices.Contains(secretQueryKeys, lk) || strings.Contains(lk, "token") || strings.Contains(lk, "secret") {
-			return "", "地址里不能带令牌或密钥（" + k + "）：授权在 Agent 的设置页里走 OAuth 完成", false
+		if slices.Contains(secretQueryKeys, lk) || slices.ContainsFunc(secretKeyParts, func(p string) bool { return strings.Contains(lk, p) }) {
+			return "", "地址里不能带令牌或密钥（" + k + "）" + noSecret, false
+		}
+		for _, v := range vs {
+			if LooksLikeSecret(v) {
+				return "", "地址的参数 " + k + " 像是令牌" + noSecret, false
+			}
+		}
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if LooksLikeSecret(seg) {
+			return "", "地址的路径里像是带了令牌" + noSecret, false
 		}
 	}
 	u.Scheme = "https"
@@ -115,6 +190,11 @@ func SameMCPURL(a, b string) bool {
 	return na != "" && na == nb
 }
 
+// IsGitHubMCPURL says whether u (canonical) is GitHub's remote MCP server or one of its variants.
+func IsGitHubMCPURL(u string) bool {
+	return strings.HasPrefix(strings.ToLower(u), "https://api.githubcopilot.com/mcp")
+}
+
 // ResolveMCPServer is the server a tool's arguments name: a preset id ("github", the default when both are empty),
 // or a custom name and URL. ok is false with why in words.
 func ResolveMCPServer(preset, name, rawURL string) (MCPServer, string, bool) {
@@ -128,22 +208,21 @@ func ResolveMCPServer(preset, name, rawURL string) (MCPServer, string, bool) {
 	if preset != "" && preset != MCPCustom && preset != MCPPresetGitHub {
 		return MCPServer{}, "不认识的预设 " + preset + "（内置预设只有 github；自定义的写 url 和 name）", false
 	}
-	if preset == MCPPresetGitHub && rawURL != "" {
-		if !SameMCPURL(rawURL, GitHubMCPURL) {
-			return MCPServer{}, "github 预设的地址固定是 " + GitHubMCPURL + "，自定义服务请写 preset=custom", false
-		}
-		return GitHubMCP(), "", true
-	}
 	u, why, ok := CanonicalMCPURL(rawURL)
 	if !ok {
 		return MCPServer{}, why, false
 	}
-	if SameMCPURL(u, GitHubMCPURL) {
+	if IsGitHubMCPURL(u) {
+		// A GitHub variant (/readonly, /x/<toolset>…) keeps the address asked for: never widened to read-write.
 		s := GitHubMCP()
+		s.URL = u
 		if name != "" && mcpNameOK.MatchString(name) {
 			s.Name = name
 		}
 		return s, "", true
+	}
+	if preset == MCPPresetGitHub {
+		return MCPServer{}, "github 预设只接受 " + GitHubMCPURL + " 及其变体（/readonly、/x/<toolset>），自定义服务请写 preset=custom", false
 	}
 	if name == "" {
 		return MCPServer{}, "自定义远端 MCP 要给一个名字（name），就是它在 Agent 设置里显示的名字", false
@@ -244,20 +323,30 @@ type MCPInventory struct {
 
 // Find is the connector for server: the same URL when the page shows one, else the same name (case-insensitive),
 // else, for the GitHub preset, a connector whose name says GitHub.
+//
+// A connector whose page shows another URL is never taken for server. For the GitHub preset only custom (MCP)
+// connectors count: the services' own built-in GitHub apps (Claude's GitHub integration, ChatGPT's and Gemini's GitHub
+// apps) do not give the agent GitHub MCP's tools, so they are not the preset being connected.
 func (inv MCPInventory) Find(server MCPServer) (MCPConnector, bool) {
 	for _, c := range inv.Connectors {
 		if c.URL != "" && SameMCPURL(c.URL, server.URL) {
 			return c, true
 		}
 	}
+	eligible := func(c MCPConnector) bool {
+		if c.URL != "" {
+			return false // shows a different server
+		}
+		return server.ID != MCPPresetGitHub || c.Custom
+	}
 	for _, c := range inv.Connectors {
-		if strings.EqualFold(strings.TrimSpace(c.Name), strings.TrimSpace(server.Name)) {
+		if eligible(c) && strings.EqualFold(strings.TrimSpace(c.Name), strings.TrimSpace(server.Name)) {
 			return c, true
 		}
 	}
 	if server.ID == MCPPresetGitHub {
 		for _, c := range inv.Connectors {
-			if strings.Contains(strings.ToLower(c.Name), "github") {
+			if eligible(c) && strings.Contains(strings.ToLower(c.Name), "github") {
 				return c, true
 			}
 		}

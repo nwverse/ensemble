@@ -201,6 +201,7 @@ func TestRemoteMCPConnectorsListsInstalledConnectors(t *testing.T) {
 		return providertest.Answer{Body: map[string]any{"ok": true, "data": []map[string]any{
 			{"id": "bbb0df76-66bd-4a24-ae4f-2aac4750d90b", "name": "GitHub", "type": "builtin", "category": "dev"},
 			{"id": "c-1", "name": "Sentry", "type": "mcp"},
+			{"id": "c-3", "name": "GitHub MCP", "type": "mcp"},
 			{"id": "c-2", "name": "", "type": "mcp"},
 		}}}
 	})
@@ -212,9 +213,14 @@ func TestRemoteMCPConnectorsListsInstalledConnectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !inv.Read || len(inv.Connectors) != 2 || inv.StateOf(provider.GitHubMCP()) != provider.MCPConnected ||
+	if !inv.Read || len(inv.Connectors) != 3 || inv.StateOf(provider.GitHubMCP()) != provider.MCPConnected ||
 		!inv.Connectors[1].Custom || inv.Connectors[0].Custom {
 		t.Fatalf("inv %+v", inv)
+	}
+	// Manus's own GitHub connector alone is not GitHub's remote MCP server.
+	inv.Connectors = inv.Connectors[:1]
+	if st := inv.StateOf(provider.GitHubMCP()); st != provider.MCPNotConfigured {
+		t.Fatalf("built-in GitHub connector passed for GitHub MCP: %s", st)
 	}
 	if st := inv.StateOf(provider.MCPServer{ID: provider.MCPCustom, Name: "Notion", URL: "https://mcp.notion.com/mcp"}); st != provider.MCPNotConfigured {
 		t.Fatalf("notion %s", st)

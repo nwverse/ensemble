@@ -249,18 +249,39 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, texts := duet.counts()
+	if len(texts) == 1 && strings.TrimSpace(texts[0]) != d.Summary {
+		t.Fatalf("the card showed another text than was sent:\n%s\n---\n%s", d.Summary, texts[0])
+	}
 	if len(texts) != 1 || !strings.HasPrefix(texts[0], "修一下 CI") || !strings.Contains(texts[0], "https://github.com/nwverse/persona") ||
 		!strings.Contains(texts[0], "GitHub MCP 需要重新连接") || !strings.Contains(texts[0], provider.GitHubMCPURL) {
 		t.Fatalf("started with %q", texts)
 	}
 
-	// Once connected: connect changes nothing and opens nothing; the card warns no more.
+	// A page that was not recognized never says connected, even with a connected GitHub row on it.
+	duet.set(provider.MCPInventory{Read: false, SignedIn: true, Connectors: []provider.MCPConnector{{Name: "GitHub", State: provider.MCPConnected, Custom: true}}})
+	out, err = do(toolMCPConnect, args, "")
+	if err != nil || strings.Contains(out, `"state":"connected"`) || !strings.Contains(out, "state=needs_oauth") || !strings.Contains(out, "没能读出来") {
+		t.Fatalf("unrecognized page: %s %v", out, err)
+	}
+	text, _ = call(toolMCPList, map[string]any{"account_id": dAcct.AccountID})
+	if l = parse(text); l.Accounts[0].State != "unknown" || l.Accounts[0].Probed || len(l.Accounts[0].Connectors) != 0 || l.Accounts[0].Connector != nil {
+		t.Fatalf("unrecognized list %+v", l.Accounts)
+	}
+	// The service's own GitHub app is not GitHub's remote MCP.
 	duet.set(provider.MCPInventory{Read: true, SignedIn: true, Connectors: []provider.MCPConnector{{Name: "GitHub", State: provider.MCPConnected}}})
+	text, _ = call(toolMCPList, map[string]any{"account_id": dAcct.AccountID})
+	if l = parse(text); l.Accounts[0].State != "not_configured" {
+		t.Fatalf("built-in app %+v", l.Accounts)
+	}
+	_, opened, _ := duet.counts()
+
+	// Once connected: connect changes nothing and opens nothing; the card warns no more.
+	duet.set(provider.MCPInventory{Read: true, SignedIn: true, Connectors: []provider.MCPConnector{{Name: "GitHub", State: provider.MCPConnected, Custom: true}}})
 	out, err = do(toolMCPConnect, args, "")
 	if err != nil || !strings.Contains(out, `"state":"connected"`) {
 		t.Fatalf("connected %s %v", out, err)
 	}
-	if _, o, _ := duet.counts(); o != 1 {
+	if _, o, _ := duet.counts(); o != opened {
 		t.Fatalf("opened again: %d", o)
 	}
 	if d, err = describe(toolStart, startArgs, ""); err != nil || strings.Contains(d.Action.Name, "注意") {
@@ -301,6 +322,24 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	}
 	if _, _, texts = duet.counts(); len(texts) != 2 {
 		t.Fatalf("a refused send went: %q", texts)
+	}
+
+	// Core: a paused account's browser is never driven; an agent without a reader is never read.
+	paused := true
+	if _, err := space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: dAcct.AccountID, Paused: &paused}); err != nil {
+		t.Fatal(err)
+	}
+	if err := space.OpenMCPSettings(ctx, dAcct.AccountID); err == nil || !strings.Contains(err.Error(), "暂停") {
+		t.Fatalf("paused open: %v", err)
+	}
+	if _, _, read, err := space.AccountRemoteMCP(ctx, dAcct.AccountID); read || err != nil {
+		t.Fatalf("paused read: %v %v", read, err)
+	}
+	if sup, _, read, err := space.AccountRemoteMCP(ctx, gAcct.AccountID); read || err != nil || sup.Usable() {
+		t.Fatalf("groq read: %+v %v %v", sup, read, err)
+	}
+	if space.CanProbeRemoteMCP("groq") || space.CanOpenMCPSettings("groq") || !space.CanProbeRemoteMCP("claude_duet") {
+		t.Fatal("Can* wrong")
 	}
 
 	// Nothing here ever carries the account's credential.

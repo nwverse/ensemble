@@ -65,7 +65,11 @@ func (s *Space) AccountRemoteMCP(ctx context.Context, id string) (sup provider.M
 	if inv.SettingsURL == "" {
 		inv.SettingsURL = sup.SettingsURL
 	}
-	return sup, inv, true, nil
+	if !inv.Read {
+		// The page was not recognized: what was scraped from it is not to be trusted.
+		inv.Connectors = nil
+	}
+	return sup, inv, inv.Read, nil
 }
 
 // OpenMCPSettings opens the account's connector settings page in its own browser and brings it to the front, for
@@ -82,6 +86,9 @@ func (s *Space) OpenMCPSettings(ctx context.Context, id string) error {
 	opener, ok := adapter.(provider.MCPSettingsOpener)
 	if !ok || !s.CanOpenMCPSettings(acct.Provider) {
 		return protocol.Unsupported("这个账号的 Agent 不能在电脑浏览器里打开连接器设置页")
+	}
+	if acct.Status == protocol.AccountPaused {
+		return protocol.Conflict("这个账号已暂停，Ensemble 不会操作它的浏览器").Because(protocol.ReasonAccountPaused)
 	}
 	cred, found, err := s.vault.Get(ctx, acct.AccountID)
 	if err != nil {

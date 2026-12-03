@@ -25,6 +25,15 @@ unsupported for that reason.
 | Muse (Meta) | `muse` | unsupported | — | — | — | Only directory connectors and Muse-written custom connectors; remote MCP is only in Muse Code (CLI). |
 | Muse relay | `muse2api` | unsupported | — | — | — | An OpenAI-compatible relay; no MCP. |
 
+How a probe decides: it reads the settings page in a temporary page of the account's browser task space (the
+account's own tab, where a send may be waiting for its answer, is never navigated; a browser without temporary pages
+reports `unknown`). A page off the settings path, signed out, or without the page's own words is "not read". A
+connector matches the server by its URL when the page shows one; otherwise by name, and for the GitHub preset only
+custom (MCP) connectors count — the services' built-in GitHub apps (Claude's GitHub integration, ChatGPT's and
+Gemini's GitHub apps, Manus's GitHub connector) do not give the agent GitHub MCP's tools. Connector names read off a
+page are cleaned (no URLs, no token-like words, plain characters, 64 at most) and marked as page text. A GitHub variant
+URL (`/readonly`, `/x/<toolset>`) is kept as asked, never widened to the read-write server.
+
 States an account reports for a server: `connected`, `needs_oauth` (added, not signed in or lapsed), `not_configured`
 (the page lists none), `disabled`, `unknown` (the page was not read or not recognized — never taken for connected),
 `unsupported`.

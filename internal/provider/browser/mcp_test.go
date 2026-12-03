@@ -46,7 +46,8 @@ func TestRemoteMCPConnectorsReadsSettingsPage(t *testing.T) {
 		t.Fatalf("an unknown state or a bad URL passed through: %+v", inv.Connectors[2])
 	}
 	script := fd.gotReqs[0].Script
-	if !strings.Contains(script, `"https://claude.ai/customize/connectors"`) || !strings.Contains(script, "__mcpScan") {
+	if !strings.Contains(script, `"url":"https://claude.ai/customize/connectors"`) || !strings.Contains(script, "__mcpScan") ||
+		!strings.Contains(script, "task.newPage()") || !strings.Contains(script, "qp.close()") || strings.Contains(script, "page.goto(") {
 		t.Fatalf("script does not open the settings page:\n%s", script)
 	}
 	// Read-only: the scan never clicks, types or fills anything.
@@ -61,6 +62,16 @@ func TestRemoteMCPConnectorsReadsSettingsPage(t *testing.T) {
 	inv, err = a.RemoteMCPConnectors(ctx, cred)
 	if err != nil || inv.Read || inv.StateOf(provider.GitHubMCP()) != provider.MCPUnknown {
 		t.Fatalf("unrecognized %+v %v", inv, err)
+	}
+	// Rows scraped from an unrecognized page are dropped, even a connected GitHub one.
+	fd.answer = mcpAnswer(map[string]any{"signedIn": true, "recognized": false, "connectors": []map[string]any{{"name": "GitHub", "state": "connected", "custom": true}}})
+	if inv, err = a.RemoteMCPConnectors(ctx, cred); err != nil || inv.Read || len(inv.Connectors) != 0 {
+		t.Fatalf("unrecognized rows kept %+v %v", inv, err)
+	}
+	// A browser without temporary pages: nothing read, the account's tab untouched.
+	fd.answer = mcpAnswer(map[string]any{"unavailable": true})
+	if inv, err = a.RemoteMCPConnectors(ctx, cred); err != nil || inv.Read || inv.SettingsURL == "" {
+		t.Fatalf("unavailable %+v %v", inv, err)
 	}
 	fd.answer = mcpAnswer(map[string]any{"signedIn": false})
 	if _, err := a.RemoteMCPConnectors(ctx, cred); provider.CodeOf(err) != provider.CodeAuthFailed {
@@ -95,16 +106,18 @@ func TestRemoteMCPGeminiStaysOnItsAccount(t *testing.T) {
 	ctx := context.Background()
 	auth1 := 1
 	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "rowan@example.com", AuthUser: &auth1})
-	fd := &fakeDriver{name: "persona-hub", answer: mcpAnswer(map[string]any{"signedIn": true, "recognized": true,
+	fd := &fakeDriver{name: "persona-hub", answer: mcpAnswer(map[string]any{"signedIn": true, "recognized": true, "prefix": "/u/2",
 		"connectors": []map[string]any{{"name": "GitHub MCP", "state": "connected", "custom": true}}})}
 	a := New(SiteGeminiTasks, fd)
 	inv, err := a.RemoteMCPConnectors(ctx, cred)
-	if err != nil || inv.SettingsURL != "https://gemini.google.com/u/1/apps" || inv.StateOf(provider.GitHubMCP()) != provider.MCPConnected {
+	// The account moved to /u/2: the link handed out is where it was found, not the stored index.
+	if err != nil || inv.SettingsURL != "https://gemini.google.com/u/2/apps" || inv.StateOf(provider.GitHubMCP()) != provider.MCPConnected {
 		t.Fatalf("gemini %+v %v", inv, err)
 	}
 	script := fd.gotReqs[0].Script
-	if !strings.Contains(script, `__ensureGeminiAccount(page, "rowan@example.com", 1, "/apps", false)`) {
-		t.Fatalf("gemini script does not pin the account:\n%s", script)
+	if !strings.Contains(script, `__ensureGeminiAccount(qp, ARGS.targetEmail, ARGS.authUser, ARGS.path, false)`) ||
+		!strings.Contains(script, `"targetEmail":"rowan@example.com"`) || !strings.Contains(script, "task.newPage()") {
+		t.Fatalf("gemini script does not pin the account in a temporary page:\n%s", script)
 	}
 	fd.answer = mcpAnswer(map[string]any{"error": "account mismatch"})
 	if _, err := a.RemoteMCPConnectors(ctx, cred); provider.CodeOf(err) != provider.CodeAuthFailed {
@@ -115,8 +128,15 @@ func TestRemoteMCPGeminiStaysOnItsAccount(t *testing.T) {
 	if err := a.OpenMCPSettings(ctx, cred); err != nil {
 		t.Fatal(err)
 	}
-	if s := fd.gotReqs[0].Script; !strings.Contains(s, `"https://gemini.google.com/u/1/apps"`) || !strings.Contains(s, "bringToFront") {
+	if s := fd.gotReqs[0].Script; !strings.Contains(s, `__ensureGeminiAccount(page, "rowan@example.com", 1, "/apps", false)`) ||
+		!strings.Contains(s, "bringToFront") || !strings.Contains(s, `return { error: "busy" }`) {
 		t.Fatalf("open script:\n%s", s)
+	}
+	for ans, code := range map[string]string{"busy": provider.CodeBrowserBusy, "account mismatch": provider.CodeAuthFailed} {
+		fd.answer = mcpAnswer(map[string]any{"error": ans})
+		if err := a.OpenMCPSettings(ctx, cred); provider.CodeOf(err) != code {
+			t.Errorf("open %s: %v", ans, err)
+		}
 	}
 }
 
@@ -146,12 +166,15 @@ const body = mk("body", {}, "", [
   mk("div", {}, "", [mk("span", {}, "Connectors"), mk("button", {}, "Manage")]),
 ]);
 walk(body);
-globalThis.location = { href: "https://claude.ai/customize/connectors", hostname: "claude.ai" };
+globalThis.location = { href: "https://claude.ai/customize/connectors", hostname: "claude.ai", pathname: "/customize/connectors" };
 globalThis.document = { body, querySelector: () => null,
   querySelectorAll: () => all.filter(e => e.tag === "button") };
 `
 	script := harness + mcpScanJS + `
-const out = __mcpScan({ markers: ["connectors"], signedOut: ["/login"] });
+const out = __mcpScan({ markers: ["connectors"], path: "/customize/connectors" });
+location.pathname = "/";
+const away = __mcpScan({ markers: ["connectors"], path: "/customize/connectors" });
+if (away.recognized) throw new Error("a page off the settings path was recognized");
 console.log(JSON.stringify(out));
 `
 	dir := t.TempDir()
@@ -171,7 +194,7 @@ console.log(JSON.stringify(out));
 	for _, c := range ans.Connectors {
 		got[c.Name] = c.State
 	}
-	if !ans.SignedIn || !ans.Recognized || ans.DevMode == nil || !*ans.DevMode || len(got) != 3 ||
+	if !ans.Recognized || ans.DevMode == nil || !*ans.DevMode || len(got) != 3 ||
 		got["GitHub"] != "needs_oauth" || got["Linear"] != "connected" || got["Notion"] != "disabled" {
 		t.Fatalf("scan %s", b)
 	}
