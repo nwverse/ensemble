@@ -28,6 +28,8 @@ type PendingActionSnapshot struct {
 	Fingerprint  string   `json:"card_fingerprint"`
 	SafeEligible bool     `json:"safe_eligible"`
 	SafeReason   string   `json:"safe_reason"`
+	// Source is where it was read: "" (or page) on the page, reply_text from the last lines of the agent's reply.
+	Source string `json:"source,omitempty"`
 }
 
 // SupportsPendingActions reports whether providerName supports inspecting and resolving in-page confirmation cards.

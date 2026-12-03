@@ -40,7 +40,7 @@ var markerBare = regexp.MustCompile(`^(?:[-*•·]\s*)?[（(\[【]([A-Fa-f]|[1-9
 
 // cueWords say the line before a list asks for a choice. Only that one line is read: words further away, or after the
 // list, say nothing about it.
-var cueWords = []string{"选", "哪个", "哪一", "哪种", "决定", "要不要", "是否要", "你想", "你看", "请回复", "怎么办", "怎么做", "接下来", "办法", "做法", "方案", "选项",
+var cueWords = []string{"选", "点一下", "点一个", "怎么弄", "想怎么", "哪个", "哪一", "哪种", "决定", "要不要", "是否要", "你想", "你看", "请回复", "怎么办", "怎么做", "接下来", "办法", "做法", "方案", "选项",
 	"choose", "which one", "which do", "which would", "which option", "prefer", "pick", "option", "next step", "how would you like", "how should", "what should", "what do you want"}
 
 type markedLine struct {
@@ -94,10 +94,13 @@ func parseOptions(text string) []option {
 			break // the run is over: this line is not marked
 		}
 	}
-	if end >= 0 && closingLines(lines[end+1:]) > maxClosingLines {
+	if end < 0 || len(run) < 2 {
+		return unmarkedOptions(lines) // no marked list: maybe a bare one (Muse draws its quick replies as lines)
+	}
+	if closingLines(lines[end+1:]) > maxClosingLines {
 		return nil // prose follows the list: it is not what the message ends on
 	}
-	if len(run) < 2 || len(run) > maxOptions {
+	if len(run) > maxOptions {
 		return nil
 	}
 	// the markers go A, B, C… or 1, 2, 3… from the start
@@ -129,6 +132,45 @@ func parseOptions(text string) []option {
 		}
 		out = append(out, option{Label: clip(l, maxOptionLabel), Reply: clip(l, maxOptionReply)})
 		extras++
+	}
+	return out
+}
+
+// unmarkedOptions reads a bare list the message ends on: 2 to maxOptions short lines (each at most maxExtraRunes,
+// none a sentence or a sign-off), after a blank line, right after a line that asks for a choice:
+//
+//	你点一下想怎么弄就行：…
+//
+//	蛋糕和晚饭都要
+//	只要蛋糕
+//	已经有安排了
+func unmarkedOptions(lines []string) []option {
+	end := len(lines) - 1
+	for end >= 0 && lines[end] == "" {
+		end--
+	}
+	start := end
+	for start >= 0 && lines[start] != "" {
+		start--
+	}
+	block := lines[start+1 : end+1]
+	if start < 0 || len(block) < 2 || len(block) > maxOptions {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, l := range block {
+		if _, _, marked := readMarker(l); marked || utf8.RuneCountInString(l) > maxExtraRunes || endsSentence(l) ||
+			isSignOff(l) || strings.HasSuffix(l, "，") || strings.HasSuffix(l, ",") || seen[l] {
+			return nil
+		}
+		seen[l] = true
+	}
+	if !asksForChoice(lines, start+1) {
+		return nil
+	}
+	out := make([]option, 0, len(block))
+	for _, l := range block {
+		out = append(out, option{Label: clip(l, maxOptionLabel), Reply: clip(l, maxOptionReply)})
 	}
 	return out
 }

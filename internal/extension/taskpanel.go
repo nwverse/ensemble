@@ -168,7 +168,13 @@ func (p *taskPanel) saveLocked() {
 // dispatch records work handed to sessionKey (clientID is the send's outbox row; todoID, if any, the to-do the
 // assistant named) and reports it at once.
 func (p *taskPanel) dispatch(ctx context.Context, sessionKey, clientID, todoID, text string) {
-	if p == nil || sessionKey == "" {
+	if p == nil || sessionKey == "" || p.api() == nil {
+		return // nowhere to report to (no hub access or todos.write not granted): nothing is kept either
+	}
+	p.mu.Lock()
+	off := p.disabled != ""
+	p.mu.Unlock()
+	if off {
 		return
 	}
 	space, err := p.club.Space(ctx, core.DefaultSpace)

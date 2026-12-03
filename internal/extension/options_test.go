@@ -105,3 +105,27 @@ func TestParseOptionsLimits(t *testing.T) {
 		t.Fatalf("markers: %+v", got)
 	}
 }
+
+// Muse ends a reply with bare quick-reply lines (its page draws no buttons): read them when the line before asks.
+func TestParseOptionsReadsBareQuickReplies(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text string
+		want []string
+	}{
+		"muse quick replies": {"蛋糕和晚饭各两家，地址电话都在上面。\n\n你点一下想怎么弄就行：在哪个区、几个人我再按你选的写好。\n\n蛋糕和晚饭都要\n只要蛋糕\n只要晚饭\n已经有安排了",
+			[]string{"蛋糕和晚饭都要", "只要蛋糕", "只要晚饭", "已经有安排了"}},
+		"question before":    {"今晚怎么安排？\n\n出去吃\n在家做", []string{"出去吃", "在家做"}},
+		"no cue":             {"地址如下\n\n北京\n上海", nil},
+		"sentences":          {"你选一个：\n\n今天去。\n明天去。", nil},
+		"one line":           {"你选一个：\n\n今天去", nil},
+		"too long":           {"你选一个：\n\n这一行非常非常非常非常非常非常长的选项超过二十个字了吧\n短的", nil},
+		"no blank line":      {"你选一个：\n今天去\n明天去", nil},
+		"plain prose ending": {"好的，已经办完了。\n\n谢谢\n祝好", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := replies(parseOptions(tc.text)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

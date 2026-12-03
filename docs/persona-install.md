@@ -25,6 +25,19 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.25 adds
+
+- **Choices at the end of a reply are a pending action.** Muse's web page draws its quick replies as plain lines at
+  the end of its answer (no buttons: checked live on 2026-12-03, `club_agent_action_inspect` saw only its toolbar
+  icons). Such a list — `A：…／B：…`, or now also 2–6 bare short lines right after a line that asks for a choice
+  ("你点一下想怎么弄就行") — is returned by `club_agent_read` and `club_agent_action_inspect` as
+  `pending_action` `{kind: "choice", source: "reply_text", options, card_fingerprint: "tcf1_…"}` for any account.
+  `club_agent_action_resolve` with `decision: "option:N"` sends that option back into the chat as the owner's reply
+  (phone confirmation, the session's send guards, and the fingerprint re-checked against the latest reply). The Inbox
+  buttons and the task panel's 等你确认 read the same lists.
+- The task panel keeps nothing when the hub gave it nowhere to report (no `todos.write`).
+- No new permissions or configuration fields.
+
 ## What 0.7.24 adds
 
 - **Ensemble work on Persona's to-do panel.** Work the Persona assistant hands an account (`club_agent_start`,
