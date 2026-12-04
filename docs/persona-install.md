@@ -25,6 +25,14 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.27 adds
+
+- **The conversation that handles a card hears of the next one.** `club_agent_action_resolve` and
+  `club_agent_action_approve_safe` on a page card now record the calling conversation as the session's origin (0.7.26
+  recorded it only for `club_agent_start`, `club_agent_send` and a reply-text choice), so the session's next waiting
+  card is told to that conversation with `assistant.event` rather than as a phone alert.
+- No new permissions or configuration fields.
+
 ## What 0.7.26 adds
 
 - **A session waiting for confirmation is told at once.** When a session turns to waiting (a confirmation card on

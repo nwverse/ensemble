@@ -354,3 +354,64 @@ func TestWaitingTellsTheSendingConversationThroughTheHub(t *testing.T) {
 		t.Fatalf("events: %+v", got)
 	}
 }
+
+// Resolving a page card records the resolving conversation: the session's next card is told to it.
+func TestWaitingAfterResolveTellsTheResolvingConversation(t *testing.T) {
+	h, club, fg, acctID, _, kWait, _ := startGeminiActionEnv(t, nil)
+	var mu sync.Mutex
+	var got []wire.AssistantEventParams
+	h.Answer("assistant.event", func(raw json.RawMessage) (any, error) {
+		var p wire.AssistantEventParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		got = append(got, p)
+		mu.Unlock()
+		return wire.AssistantEventResult{Delivery: wire.AssistantEventDeliveryDelivered}, nil
+	})
+	setControl(t, club, acctID, core.ControlAuto)
+	space, _ := club.Space(context.Background(), core.DefaultSpace)
+	setWait := func(c *provider.PendingAction) {
+		fg.mu.Lock()
+		fg.card = c
+		for i := range fg.sessions {
+			if fg.sessions[i].ExternalID == "t_wait" {
+				fg.sessions[i].LastActivityMs = time.Now().UnixMilli()
+				fg.sessions[i].Ref = map[string]string{"status": "waiting"}
+			}
+		}
+		fg.mu.Unlock()
+		if err := space.SyncAccount(context.Background(), acctID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := downloadCard("gcf1_first")
+	first.SessionID = "t_wait"
+	setWait(first)
+	raw, _ := json.Marshal(map[string]any{"session_key": kWait, "decision": "deny", "card_fingerprint": "gcf1_first"})
+	var res wire.ConnectorCallResult
+	if err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: toolActionResolve, Args: raw,
+		RequestID: "r-resolve-1", ConversationID: "conv_resolver"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	next := downloadCard("gcf1_next")
+	next.SessionID = "t_wait"
+	setWait(next)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		found := false
+		for _, e := range got {
+			if e.ConversationID == "conv_resolver" && strings.Contains(e.Body, "gcf1_next") {
+				found = true
+			}
+		}
+		mu.Unlock()
+		if found {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("next card not told to the resolving conversation: %+v", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

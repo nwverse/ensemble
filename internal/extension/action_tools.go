@@ -379,6 +379,8 @@ func (t *tools) actionResolveDo(ctx context.Context, p wire.ConnectorDoParams) (
 	if err != nil {
 		return wire.ConnectorCallResult{}, actionResolveError(ctx, t, sess.AccountID, fp, res, err)
 	}
+	// The conversation that handled this card is the one to tell about the session's next one.
+	t.waits.origin(sess.SessionKey, string(p.ConversationID), "")
 	return formatResolveResult(sess, res, false), nil
 }
 
@@ -472,6 +474,8 @@ func (t *tools) actionApproveSafeDo(ctx context.Context, p wire.ConnectorDoParam
 	if err != nil {
 		return wire.ConnectorCallResult{}, actionResolveError(ctx, t, sess.AccountID, fp, res, err)
 	}
+	// The conversation that handled this card is the one to tell about the session's next one.
+	t.waits.origin(sess.SessionKey, string(p.ConversationID), "")
 	return formatResolveResult(sess, res, true), nil
 }
 
