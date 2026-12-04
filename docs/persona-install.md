@@ -25,6 +25,23 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.38 adds
+
+- **Agent sources as plugins.** Providers are now one core interface (`provider.Provider`) plus named optional
+  capabilities the core discovers with `provider.As` (a type assertion and the provider's own declaration); every
+  built-in provider declares exactly the capabilities it had, so they all behave as before. A separate program that
+  speaks the plugin protocol (JSON-RPC 2.0 over its stdin and stdout, `pluginsdk`, protocol version 1) is a provider
+  too: put it with its `plugin.json` in `<extension data directory>/plugins/<name>/` and restart the extension, and
+  its accounts are paired from the add-account page's new "插件 / Plugins" group. A plugin can declare only quota,
+  confirm_send, live_state, turn_state, interrupt, start, models, history and credential_refresh; it cannot take a
+  built-in provider's name, has no way to call Ensemble or the hub, gets only the credential of the account a call is
+  about, and every write still passes the assistant-control levels, follow leases, guards and the hub's
+  confirmations. On Linux with Landlock its program is confined to the system's own directories and its plugin
+  directory (it cannot read the extension's data, keys or `~/.persona`); elsewhere it runs unconfined with a
+  warning and an "未隔离 / Not isolated" badge, or not at all with `PERSONAL_AGENT_CLUB_PLUGIN_SANDBOX=required`.
+  See `docs/plugins.md`; `examples/plugins/echo-agent` is a complete plugin.
+- With no plugin installed nothing changes. No new permissions or configuration fields.
+
 ## What 0.7.37 adds
 
 - **A send that never went out shows where it was sent, and says it failed.** `agentsrc.messages` and

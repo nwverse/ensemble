@@ -145,6 +145,7 @@ scripts/persona-test.sh        # 运行 Persona Hub 官方一致性校验（需�
 - **多账号智能命名与模型发现切换**：自动按「品牌 · 别名」生成不碰撞的清晰账号名（`names.Distinct`，邮箱自动缩写并保留完整邮箱供详情展示，主人自定义名称原样保留绝不改写）；支持模型目录探测（`club.accounts.models`）、账号默认模型以及按次/按任务指定模型（如 Gemini Tasks 的 `Gemini 2.5 Pro` / `Flash` / `Deep Research`，不可选时严格以 `MODEL_UNAVAILABLE` 失败关闭，绝不静默降级到错误模型）。
 - **Live Screen 恢复、浏览器串行防风控与远程终端**：同一台电脑上的多个浏览器驱动账号通过 `browserGates` 严格串行调度（跨账号后台同步默认间隔 `10 s` 错峰，用户交互操作随时高优抢占），避免多标签并发触发 `/sorry` 或验证码风控；遇到人机验证可一键呼出 Live Screen 人工恢复，并支持两步确认的 SSH 状态探针、云端沙箱状态只读探测及 Gemini 独立 Task 会话 WebShell 执行。
 - **5 级安全确认门禁与按会话 `FollowLease`**：每个账号独立配置 `off`（默认关闭）、`read`（只读）、`confirm`（逐次确认）、`follow`（持续跟进）或 `auto`（直接放行）。`follow` 模式支持绑定精确到单个 `session_key` 的 `FollowLease`（受 `max_turns` 轮次原子扣减与 `expires_at` 时长双重封顶，降级权限时同一事务自动批量撤销）；`auto` 模式需二次弹窗确认并强制开启四道运行时护栏（额度预检、`LocalUnconfirmed` 拦截、`60 s / 5 次` 单会话突发限流、无敏感信息结构化审计日志）。账号配对、凭据更换、租约签发与 GitHub 仓库授权等 `OpManage` 操作永远仅限主人本人。完整规范见 [docs/permission-model.md](docs/permission-model.md)。
+- **插件化接入其它来源的 Agent**：一个核心 `Provider` interface 加若干命名的可选能力（`provider.As` 发现）；任何讲 stdio JSON-RPC 2.0 的程序（`pluginsdk`，协议 v1，带版本协商与能力声明）都能作为进程外插件接入，不改 Ensemble 主代码。插件仍在同一套门禁之后：调不了 Ensemble、拿不到其它账号的凭据，Linux 上以 Landlock 隔离。设计与接入指南见 [docs/plugins.md](docs/plugins.md)，最小示例见 [examples/plugins/echo-agent](examples/plugins/echo-agent)。
 
 ---
 

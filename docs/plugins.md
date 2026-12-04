@@ -205,12 +205,20 @@ func (r *Registry) Close() error             // 关闭实现了 io.Closer 的 pr
 ## 四、生命周期
 
 ```
-发现 plugin.json ─► 启动进程（最小环境变量，工作目录=插件目录）
+发现 plugin.json ─► 检查插件目录（不能是 /、HOME，也不能是数据目录、密钥目录、~/.persona 的祖先）
+   ─► 启动进程：Linux 有 Landlock 时先经 Ensemble 自身二进制进入沙箱再 exec（见第六节）；
+      最小环境变量，HOME/TMPDIR=插件目录下的 .home/.tmp，工作目录=插件目录
    ─► initialize（≤15s）：协商版本、核对 name、过滤能力
    ─► Registry.Add（拒绝内置名 / 重复名）
-   ─► 被 core 按需调用（每个调用带 ctx；没有截止时间的调用最长 2 分钟；ctx 取消 → $/cancel）
+   ─► 被 core 按需调用（每个调用带 ctx；没有截止时间的调用最长 2 分钟）
+         所有写入经同一个有序写队列：$/cancel 一定排在它的请求之后
+         ctx 在请求写出前就结束 → 请求从队列撤回，返回 UNAVAILABLE 拒绝（确定没送到插件）
+         请求已写出后 ctx 结束 → 发 $/cancel，返回非拒绝错误（send → 未确认）
+         单次写入 10s 内写不完（插件不读 stdin）→ 视为连接已断，下次调用重启
    ─► 进程意外退出：在途调用失败（非拒绝；send → 未确认，绝不重发）
-         下次调用时惰性重启 + 重新握手（退避 1s 起，翻倍，最长 1 分钟；退避期间快速失败 UNAVAILABLE retryable）
+         下次调用时惰性重启 + 重新握手：第一次立刻重启，再失败则退避 1s 起、翻倍、最长 1 分钟
+         （退避期间快速失败 UNAVAILABLE retryable）；重启只跑一份，用独立的 15s 握手时限，
+         不受发起调用者 ctx 影响，其它调用各按自己的 ctx 等待
          重启后 name 或能力集变化 → 拒绝使用（UNAVAILABLE），需要重启 Ensemble
    ─► Club.Close → Registry.Close → shutdown（≤2s）→ 关 stdin → 等 3s → kill
 ```
@@ -257,16 +265,29 @@ func (r *Registry) Close() error             // 关闭实现了 io.Closer 的 pr
    - 每次调用只带**被调用账号自己的**凭据。凭据由 Ensemble 的加密 vault 保存，插件看不到 vault。
    - 插件不能占用内置 provider 的名字（`Registry.Add` 拒绝 `provider.Builtin` 和 `Known` 中的名字以及重复名），所以内置账号的凭据永远不会交给插件。
    - 同一个插件下多个账号的凭据会进入同一个插件进程。这些账号本来就是由这个来源服务的账号，用户配对时就把凭据交给了它。
-   - `credential_refresh` 返回的新凭据只写回该账号（不超过 16 KiB）。插件**不能**后台改写凭据（`credential_pin` 仅进程内），解绑后也**不会**收到旧凭据（`credential_forget` 仅进程内）。
+   - `credential_refresh` 返回的新凭据只写回该账号（长度须在 8 到 8192 字节之间，与 core 对凭据的限制一致，否则按 `BAD_RESPONSE` 拒收）。插件**不能**后台改写凭据（`credential_pin` 仅进程内），解绑后也**不会**收到旧凭据（`credential_forget` 仅进程内）。
 3. **仅进程内的能力被拒。** 驱动用户浏览器和电脑、决定浏览器 gate 键（`machine`）、仓库授权（`repos`）、页内确认卡（`pending_actions`：`approve_safe` 会信任卡片文本）、远端命令（`computer`）、设备登录（`device_login`，存在钓鱼风险）等能力，插件即使声明了也会被丢弃并记录日志。插件的 `Connection()` 恒为 `server`，永远不会进入浏览器 gate。
-4. **进程隔离。**
-   - 插件**不继承** Ensemble 的环境变量，只拿到白名单中的变量：`PATH`、`HOME`、`TMPDIR`、`LANG`、`LC_ALL`、`TZ`、代理变量和证书路径，再加上 `ENSEMBLE_PLUGIN_PROTOCOL`。Hub token 等都不会传给插件。
-   - 在 Persona 扩展里，插件和扩展同在沙箱内，出网仍走 Hub 的 egress 代理，受 manifest `permissions.network` 限制。
+4. **进程隔离（OS 层）。** 上面几条是协议层保证；对一个恶意插件，还要挡住它直接去读磁盘和别的进程：
+   - **Linux（内核支持 Landlock）**：插件不直接启动，而是由 Ensemble 自身的二进制带 `ENSEMBLE_PLUGIN_SANDBOX` 重新执行，在同一个线程上设置 `no_new_privs`、建 Landlock 规则集并 `restrict_self`，再 `exec` 插件程序。任何一步失败都以退出码 126 结束，**绝不在选择了隔离之后不隔离地运行插件**。规则：
+     - 读与执行：`/usr /lib /lib32 /lib64 /bin /sbin /etc /opt /nix /snap`（存在的才加；若其中某个目录包含受保护路径，会绕开那一支）；
+     - 只读：`/proc/self`（插件自己的进程目录，**不开放整个 /proc**，所以读不到父进程的 `/proc/<ppid>/environ`）、`/proc/cpuinfo`、`/proc/meminfo`、`/proc/stat`、`/sys/fs/cgroup`、`/sys/devices/system/cpu`、`/sys/kernel/mm/transparent_hugepage`，以及 `SSL_CERT_FILE`/`SSL_CERT_DIR` 指的证书；
+     - 读写：`/dev/null /dev/zero /dev/random /dev/urandom`；
+     - 全部权限：插件自己的目录；
+     - 插件程序若在插件目录之外（绝对路径），只放行那一个文件；
+     - ABI ≥ 6 时还限定抽象 Unix socket 与信号的作用域（插件不能给 Ensemble 发信号）。网络不受限（插件要连自己的服务）。
+     
+     于是插件**读不到** `<数据目录>/club.key`、`spaces/*/credentials.enc`（其它账号的凭据）、Ensemble 的环境变量、用户 HOME 和 `~/.persona`。描述符 `sandbox` 为 `landlock`。
+   - **受保护路径**：数据目录、密钥所在目录、`~/.persona` 是插件目录不能覆盖的路径：插件目录等于或是它们的祖先（或是 `/`、用户 HOME）时拒绝启动，有没有 Landlock 都一样。
+   - **不能隔离的系统**（macOS、旧内核、Landlock 被关掉或被 seccomp 挡住）：插件照常启动但**以扩展自身的 OS 权限运行**，记一条 warning，描述符 `sandbox` 为 `none`，账号页插件行显示「未隔离」。此时上述 OS 层保证不成立，只应安装可信的插件。设置 `PERSONAL_AGENT_CLUB_PLUGIN_SANDBOX=required` 可让这种情况直接拒绝启动插件。
+   - **环境变量**：插件**不继承** Ensemble 的环境变量，只拿到白名单中的 `PATH`、`LANG`、`LC_ALL`、`TZ`、代理变量和证书路径，加上 `ENSEMBLE_PLUGIN_PROTOCOL`；`HOME` 与 `TMPDIR` 总是插件目录下私有的 `.home`、`.tmp`。Hub token 等都不会传给插件。
+   - **残余风险**：Landlock（本 ABI）不管路径名 Unix socket 的 `connect`，也不限制路径遍历本身；同一用户的 `~/.persona/*.sock` 若在插件可达的文件系统视图里，插件仍可连接。在 Persona 扩展里插件和扩展同在 Hub 的沙箱内，出网仍走 Hub 的 egress 代理，受 manifest `permissions.network` 限制。
 5. **回答都经过净化。**
    - 字段长度、条数、URL 都有限制：头像和附件只接受 https，头像也可以是 256 KiB 以内的 `data:image`。
    - 会话 kind、消息 role、block 类型、额度 kind 都只接受白名单值，NaN 和 Inf 会被丢弃。
    - Raw 字段一律不保存。
    - 不合法的 `send` 状态按未确认处理。
+   - 插件给的会话 `ref` 中 core 保留的 `pending_action_summary`、`pending_action_fingerprint` 会被去掉（插件没有页内确认卡能力）。
+   - 插件发给宿主的请求 id 超过 64 字节、或不是数字/字符串，视为违反协议并断开连接；宿主对插件请求的回复也走有界的写队列，插件不能借此耗尽宿主内存。
 
 ## 七、版本兼容
 
