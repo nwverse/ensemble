@@ -85,6 +85,8 @@ type Adapter interface {
 | `idle_tabs` | `IdleTabCloser` | 回收空闲标签页 | ❌ 仅进程内 |
 | `repos` | `RepoMounter` | 挂仓库、改 GitHub App 授权 | ❌ 仅进程内 |
 | `mcp_settings` | `MCPSettingsOpener` | 打开 MCP 设置页 | ❌ 仅进程内 |
+| `unread` | `UnreadClearer`（+`UnreadSupporter`） | 报告并清除服务自己的未读标记（未读同步设置） | ❌（暂不开放） |
+| `entry_siblings` | `EntrySiblings` | 同一登录的其它入口（如 Dots → ChatGPT 工作 / 聊天），同步后自动添加 | ❌ 仅进程内 |
 
 完整清单见 `provider.Catalog()`，其中 `CapabilityInfo.InProcessOnly` 标出只能进程内使用的能力。
 

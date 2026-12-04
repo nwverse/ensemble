@@ -228,10 +228,11 @@ func TestRegistryAddRefusesWhatItMustNotTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
-		"groq",         // built in and registered
-		"gemini_tasks", // built in, not registered here
-		"echo",         // built in (demos), not in Known
-		"plugin_one",   // registered already
+		"groq",                         // built in and registered
+		"gemini_tasks",                 // built in, not registered here
+		"chatgpt_work", "chatgpt_chat", // the ChatGPT entries beside dots
+		"echo",       // built in (demos), not in Known
+		"plugin_one", // registered already
 		"Bad-Name", "x",
 	} {
 		if err := r.Add(gifted{name: name}); err == nil {

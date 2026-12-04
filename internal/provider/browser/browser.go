@@ -442,6 +442,8 @@ func (a *Adapter) Capabilities() []provider.Capability {
 		provider.CapRepos,
 		provider.CapMCPRead,
 		provider.CapMCPSettings,
+		provider.CapUnread,
+		provider.CapSiblings,
 	}
 }
 

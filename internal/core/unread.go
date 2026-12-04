@@ -185,7 +185,7 @@ func (s *Space) reconcileUnread(ctx context.Context, adapter provider.Adapter, a
 // clearPlatformUnread clears the service's own unread mark of sess in the background, within the per-account
 // limits; a clear the limits hold back stays wanted for the next list.
 func (s *Space) clearPlatformUnread(_ context.Context, adapter provider.Adapter, sess store.Session, now int64) {
-	clearer, ok := adapter.(provider.UnreadClearer)
+	clearer, ok := provider.As[provider.UnreadClearer](adapter, provider.CapUnread)
 	if !ok || !provider.CanClearUnread(adapter) {
 		return
 	}

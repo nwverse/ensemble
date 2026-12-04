@@ -119,6 +119,7 @@ func (a *Adapter) Capabilities() []provider.Capability {
 		provider.CapCredentialRefresh,
 		provider.CapWatch,
 		provider.CapDeviceLogin,
+		provider.CapUnread,
 	}
 }
 

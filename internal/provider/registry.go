@@ -25,7 +25,7 @@ var Known = []protocol.Provider{
 // Builtin are the names of every provider compiled into Ensemble, registered in this build or not (Known lists only
 // those the owner is shown before they are available). No out-of-process plugin may take one of these names: the
 // accounts paired with that provider, and their credentials, would go to the plugin.
-var Builtin = []string{"cue", "grok_bot", "groq", "muse2api", "muse", "dots", "claude_duet", "gemini_tasks", "echo"}
+var Builtin = []string{"cue", "grok_bot", "groq", "muse2api", "muse", "dots", "claude_duet", "gemini_tasks", "chatgpt_work", "chatgpt_chat", "echo"}
 
 // Registry holds the adapters of one club.
 type Registry struct {

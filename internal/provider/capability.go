@@ -46,6 +46,8 @@ const (
 	CapRepos             Capability = "repos"              // RepoMounter
 	CapMCPRead           Capability = "mcp_read"           // MCPConnectorReader
 	CapMCPSettings       Capability = "mcp_settings"       // MCPSettingsOpener
+	CapUnread            Capability = "unread"             // UnreadClearer (+ UnreadSupporter)
+	CapSiblings          Capability = "entry_siblings"     // EntrySiblings
 )
 
 // CapabilityInfo describes one capability.
@@ -91,6 +93,9 @@ var catalog = []CapabilityInfo{
 	{CapRepos, "RepoMounter", true, has[RepoMounter]},
 	{CapMCPRead, "MCPConnectorReader", false, has[MCPConnectorReader]},
 	{CapMCPSettings, "MCPSettingsOpener", true, has[MCPSettingsOpener]},
+	{CapUnread, "UnreadClearer", false, has[UnreadClearer]},
+	// A sibling entry is another provider's account the club adds on its own, bound to this account's credential.
+	{CapSiblings, "EntrySiblings", true, has[EntrySiblings]},
 }
 
 // Catalog is every capability Ensemble knows, in a stable order.
@@ -197,6 +202,12 @@ func switchedOn(a Adapter, c Capability) bool {
 	case CapStoredTexts:
 		if w, ok := a.(StoredTextsWanter); ok {
 			return w.WantsStoredTexts()
+		}
+	case CapUnread:
+		return CanClearUnread(a) || ReportsUnread(a)
+	case CapSiblings:
+		if s, ok := a.(EntrySiblings); ok {
+			return len(s.Siblings()) > 0
 		}
 	case CapMCPRead:
 		if r, ok := a.(MCPConnectorReader); ok {

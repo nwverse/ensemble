@@ -577,7 +577,7 @@ type ReadClearsUnread interface {
 // CanClearUnread reports whether a can clear the service's own unread mark (UnreadClearer, and SupportsUnreadClear
 // when it tells).
 func CanClearUnread(a Adapter) bool {
-	if _, ok := a.(UnreadClearer); !ok {
+	if _, ok := As[UnreadClearer](a, CapUnread); !ok {
 		return false
 	}
 	if us, ok := a.(UnreadSupporter); ok {
@@ -589,6 +589,9 @@ func CanClearUnread(a Adapter) bool {
 // ReportsUnread reports whether a's lists say the service's own unread state (UnreadSupporter.ReportsUnread; an
 // adapter that does not tell is taken to report it when it can clear it).
 func ReportsUnread(a Adapter) bool {
+	if !Offers(a, CapUnread) {
+		return false
+	}
 	if us, ok := a.(UnreadSupporter); ok {
 		return us.ReportsUnread()
 	}

@@ -23,8 +23,12 @@ func builtins(t *testing.T) []provider.Provider {
 	}
 	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), groq.New(groq.Options{}), m,
 		echo.New()}
-	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
+	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
 		out = append(out, browser.New(site, nil))
+	}
+	// The ChatGPT entries share one login and one tab space: built as the shells build them.
+	for _, a := range browser.NewChatGPTGroup(nil) {
+		out = append(out, a)
 	}
 	return out
 }
@@ -63,25 +67,32 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 	want := map[string][]C{
 		"cue": {provider.CapMCPRead},
 		"grok_bot": {provider.CapQuota, provider.CapBoxState, provider.CapConfirmSend, provider.CapLiveState,
-			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin},
+			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin, provider.CapUnread},
 		"groq":     {provider.CapTools, provider.CapHistory},
 		"muse2api": {provider.CapHistory},
 		"echo":     {provider.CapConfirmSend, provider.CapLiveState, provider.CapStart},
 		"muse": slices.Concat([]C{provider.CapQuota, provider.CapPendingActions}, browserAlways,
-			[]C{provider.CapMCPSettings}),
+			[]C{provider.CapMCPSettings, provider.CapUnread}),
 		"claude_duet": slices.Concat([]C{provider.CapQuota}, browserAlways,
-			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings}),
+			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings, provider.CapUnread}),
 		"gemini_tasks": slices.Concat([]C{provider.CapQuota, provider.CapBoxState, provider.CapComputer,
 			provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapPendingActions,
-			provider.CapStoredTexts}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings}),
-		"dots": slices.Concat([]C{provider.CapQuota}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings}),
+			provider.CapStoredTexts}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapUnread}),
+		// One ChatGPT login is three entries: Dots adds the other two (entry_siblings) and reports unread rooms;
+		// Work and Chat start new conversations with a chosen model.
+		"dots": slices.Concat([]C{provider.CapQuota}, browserAlways,
+			[]C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapUnread, provider.CapSiblings}),
+		"chatgpt_work": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
+		"chatgpt_chat": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
 	}
 	seen := map[string]bool{}
 	for _, a := range builtins(t) {
 		seen[a.Name()] = true
 		w, ok := want[a.Name()]
 		if !ok {
-			t.Errorf("no golden capabilities for %s", a.Name())
+			t.Errorf("no golden capabilities for %s: %v", a.Name(), provider.Effective(a))
 			continue
 		}
 		if got := provider.Effective(a); !slices.Equal(got, w) {
@@ -109,7 +120,8 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 func TestBuiltinLabels(t *testing.T) {
 	want := map[string]string{"cue": "Cue (Manus)", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
 		"echo": "Echo", "muse": browser.SiteMuse.Label, "claude_duet": browser.SiteClaudeDuet.Label,
-		"gemini_tasks": browser.SiteGeminiTasks.Label, "dots": browser.SiteDots.Label}
+		"gemini_tasks": browser.SiteGeminiTasks.Label, "dots": browser.SiteDots.Label,
+		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label}
 	for _, a := range builtins(t) {
 		if got := provider.Describe(a).Label; got != want[a.Name()] {
 			t.Errorf("%s: label %q, want %q", a.Name(), got, want[a.Name()])

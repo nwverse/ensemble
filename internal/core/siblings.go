@@ -41,7 +41,7 @@ func (s *Space) ensureSiblings(ctx context.Context, id string) {
 	if !ok {
 		return
 	}
-	sib, ok := ad.(provider.EntrySiblings)
+	sib, ok := provider.As[provider.EntrySiblings](ad, provider.CapSiblings)
 	if !ok || len(sib.Siblings()) == 0 {
 		return
 	}
