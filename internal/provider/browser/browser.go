@@ -8,6 +8,7 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,7 +72,8 @@ type Credential struct {
 	// accounts of one service keep separate cookies on one computer; "" is the browser's default profile.
 	ProfileID string `json:"profile_id,omitempty"`
 	// PinnedEmail is the Google account a legacy (unscoped) credential was paired as. It changes neither the slot
-	// nor the storage keys; it only makes the scripts refuse a page signed in as anyone else.
+	// nor the storage keys; the scripts look that account up by e-mail among the browser's signed-in accounts
+	// (/u/<n>) and refuse a page signed in as anyone else.
 	PinnedEmail string `json:"pinned_email,omitempty"`
 }
 
@@ -273,7 +275,7 @@ func (a *Adapter) slotFor(cred Credential) string {
 }
 
 func (a *Adapter) authUserKey(cred Credential) string {
-	email := normalizeEmail(cred.AccountEmail)
+	email := normalizeEmail(cmp.Or(cred.AccountEmail, cred.PinnedEmail))
 	if email == "" {
 		return ""
 	}

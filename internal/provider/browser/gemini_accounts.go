@@ -42,10 +42,11 @@ type geminiAccountTarget struct {
 	computerKey string
 }
 
-// hasExplicitAccount reports whether this credential targets a specific Google account (/u/<n> and/or email)
-// rather than a legacy unscoped single-account binding.
+// hasExplicitAccount reports whether this credential targets a specific Google account (/u/<n> and/or email,
+// including a legacy credential pinned to the email it was paired as) rather than an unpinned legacy single-account
+// binding. Such targets are routed to their account's own /u/<n>, found by email, never to whatever /u/0 shows.
 func (t geminiAccountTarget) hasExplicitAccount() bool {
-	return t.email != "" || t.authUser >= 0
+	return t.email != "" || t.pinnedEmail != "" || t.authUser >= 0
 }
 
 // wantEmail is the Google account the scripts must find on the page: the explicit one, or the pinned one of a legacy
@@ -115,10 +116,20 @@ func (a *Adapter) geminiTarget(rawCred string) geminiAccountTarget {
 	} else if email != "" {
 		authUser = 0
 	}
-	mainKey, startedKey, compKey := geminiStorageKeys(email, authUser)
 	pinned := ""
 	if email == "" {
 		pinned = normalizeEmail(cred.PinnedEmail)
+	}
+	mainKey, startedKey, compKey := geminiStorageKeys(email, authUser)
+	if pinned != "" {
+		// A pinned legacy credential keeps its unscoped slot and storage keys, but is routed like a scoped one: its
+		// account is looked up by email across /u/<n>, starting at the index it was last found at (0 at first). Once
+		// another Google account signs in first, the paired one is no longer /u/0, and reading /u/0 only would call
+		// it signed out.
+		mainKey, startedKey, compKey = geminiMainKey, geminiStartedKey, geminiComputerKey
+		if authUser < 0 {
+			authUser = 0
+		}
 	}
 	return geminiAccountTarget{
 		cred:        cred,
@@ -134,8 +145,9 @@ func (a *Adapter) geminiTarget(rawCred string) geminiAccountTarget {
 var _ provider.CredentialPinner = (*Adapter)(nil)
 
 // PinCredential binds a legacy (unscoped) Gemini credential to the Google account it was paired as
-// (externalAccountID "gemini:<email>"), so its scripts refuse a tab that drifted to another signed-in account. It
-// keeps the credential's slot and storage keys; scoped, already pinned and non-Gemini credentials are left alone.
+// (externalAccountID "gemini:<email>"), so its scripts find that account's /u/<n> by e-mail and refuse a tab of
+// another signed-in account. It keeps the credential's slot and storage keys; scoped, already pinned and non-Gemini
+// credentials are left alone.
 func (a *Adapter) PinCredential(credential, externalAccountID string) (string, bool) {
 	if a.site.Provider != SiteGeminiTasks.Provider {
 		return credential, false
@@ -199,10 +211,18 @@ const __accountInfo = () => {
     .map(e => (typeof e.getAttribute === "function" ? e.getAttribute("aria-label") : "") || "")
     .find(l => l.includes("@")) || "";
   const label = pickLabel('a[href*="SignOutOptions"]') || pickLabel('header [aria-label*="@"], [data-ogsr-up] [aria-label*="@"]');
-  const m = label.match(/[:：]\s*([^()]*?)\s*\(([^()\s]+@[^()\s]+)\)/);
-  const bare = !m ? label.match(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/) : null;
-  const email = String(w.oPEP7c || (m && m[2]) || (bare && bare[1]) || "").trim().toLowerCase();
-  const name = String((m && m[1]) || "").trim();
+  // The label is localized: "Google Account: Ada Lovelace (ada@x.com)", "Google 账号：林某\n(ada@x.com)",
+  // "Google 帳戶： 林某（ada@x.com）", or the name and the address on lines of their own. Only the address is
+  // looked for by its shape; the name is what is left after the label's own prefix (up to the first colon).
+  const bare = label.match(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
+  let name = "";
+  if (bare) {
+    const colon = label.search(/[:：]/);
+    if (colon >= 0) {
+      name = label.slice(colon + 1).replace(bare[1], " ").replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
+    }
+  }
+  const email = String(w.oPEP7c || (bare && bare[1]) || "").trim().toLowerCase();
   return { name, email, authUser: __currentAuthUser(), prefix: __uPrefix() };
 };
 `
@@ -359,7 +379,6 @@ const __ensureGeminiAccount = async (p, targetEmail, preferredIdx, pathSuffix, a
       if (misses >= 2) break;
       continue;
     }
-    misses = 0;
     if (st.email === wantEmail) {
       const idx = st.authUser >= 0 ? st.authUser : i;
       if (suffix !== "/app") {
@@ -373,7 +392,14 @@ const __ensureGeminiAccount = async (p, targetEmail, preferredIdx, pathSuffix, a
       }
       return { ok: true, authUser: idx, prefix: st.prefix || ("/u/" + idx), email: st.email, busy: st.busy };
     }
-    if (seen.has(st.email) && st.authUser !== i) break;
+    // An index that bounced to an account already seen is an empty slot (signed out of, or past the last one):
+    // it counts as a miss, so an account after a gap (/u/0 and /u/2 signed in, /u/1 not) is still found.
+    if (seen.has(st.email) && st.authUser !== i) {
+      misses++;
+      if (misses >= 2) break;
+      continue;
+    }
+    misses = 0;
     seen.add(st.email);
   }
   return { error: "account mismatch" };
@@ -423,11 +449,16 @@ try {
       if (misses >= 2) break;
       continue;
     }
-    misses = 0;
     if (seen.has(st.email)) {
-      if (st.authUser !== i) break;
+      // Bounced to an account already seen: an empty slot, as in __ensureGeminiAccount; an account after it is
+      // still found.
+      if (st.authUser !== i) {
+        misses++;
+        if (misses >= 2) break;
+      }
       continue;
     }
+    misses = 0;
     seen.add(st.email);
     accounts.push({ email: st.email, name: st.name || "", auth_user: st.authUser >= 0 ? st.authUser : i });
   }

@@ -192,9 +192,9 @@ return __out;
 `, geminiStopSel, openJS(gotoURL, geminiStay), geminiPrelude, body, a, geminiStopSel)
 }
 
-// geminiScriptFor runs body against target: legacy credentials keep geminiScript's exact /app behavior, while
-// multi-account credentials route to /u/<n>/app, heal index drift by email, and abort with "account mismatch" if
-// the page does not belong to target.email.
+// geminiScriptFor runs body against target: unpinned legacy credentials keep geminiScript's exact /app behavior,
+// while multi-account and pinned legacy credentials route to /u/<n>/app, heal index drift by email, and abort with
+// "account mismatch" if the page does not belong to target.wantEmail().
 func geminiScriptFor(target geminiAccountTarget, args map[string]any, body string) string {
 	if args == nil {
 		args = map[string]any{}
@@ -208,9 +208,9 @@ func geminiScriptFor(target geminiAccountTarget, args map[string]any, body strin
 		}
 		return geminiScript(geminiOrigin+"/app", args, body)
 	}
-	args["targetEmail"] = target.email
+	args["targetEmail"] = target.wantEmail()
 	a, _ := json.Marshal(args)
-	targetEmailJSON, _ := json.Marshal(target.email)
+	targetEmailJSON, _ := json.Marshal(target.wantEmail())
 	return fmt.Sprintf(`
 %s
 const __acct = await __ensureGeminiAccount(page, %s, %d, "/app", true);

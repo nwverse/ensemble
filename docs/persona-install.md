@@ -25,6 +25,20 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.28 adds
+
+- **A Gemini account paired before multi-account support is found on its own `/u/<n>`.** A legacy Gemini account
+  pinned to the Google e-mail it was paired as used to be read on the browser's default account (`/u/0`) only, so once
+  another Google account signed in first in the same browser (the pinned one moving to `/u/1`, `/u/2`, …) it was
+  reported as signed out. It is now looked up by e-mail across `/u/0`…`/u/7` like accounts added since, the index it
+  was found on is kept for its next runs, and reads, sends, new tasks, the remote computer, models, quota and
+  connector settings all go to that index; a page of any other account is still refused. Its tab space and stored
+  conversation ids are unchanged.
+- An empty slot between signed-in accounts (`/u/1` signed out of, `/u/2` signed in) no longer stops discovery or the
+  lookup early, and the account e-mail and name are read from localized account buttons (Chinese
+  `Google 账号：…`, full-width brackets, name and e-mail on separate lines) as well as the English one.
+- No new permissions or configuration fields.
+
 ## What 0.7.27 adds
 
 - **The conversation that handles a card hears of the next one.** `club_agent_action_resolve` and

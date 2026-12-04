@@ -22,6 +22,11 @@ type multiGeminiAccount struct {
 	NoUsageInfo bool    `json:"noUsageInfo"`
 	// Tasks is what this account's MaZiqc answers (Gemini's raw rows), so a test can tell whose list was read.
 	Tasks []any `json:"tasks,omitempty"`
+	// Label is the account button's aria-label as a localized page writes it (default: the English
+	// "Google Account: <name> (<email>)"); NoWizEmail drops the e-mail from WIZ_global_data, so the label is all
+	// there is to tell whose page it is.
+	Label      string `json:"label,omitempty"`
+	NoWizEmail bool   `json:"noWizEmail,omitempty"`
 }
 
 // multiGeminiEnv simulates a multi-login Chrome/ego-lite browser where /u/0, /u/1, ... map to different Google
@@ -135,7 +140,7 @@ const makePageState = (initialHref) => {
     const acct = (st.signedIn && ENV.accounts) ? ENV.accounts[String(st.acctIdx)] : null;
     const isUsage = /\/usage\b/.test(u.pathname);
     // noUsageInfo: the /usage page says nowhere whose it is (no WIZ e-mail, no account button).
-    window.WIZ_global_data = (st.signedIn && acct) ? (isUsage && acct.noUsageInfo ? { SNlM0e: "tok-" + st.acctIdx } : { SNlM0e: "tok-" + st.acctIdx, oPEP7c: acct.email }) : {};
+    window.WIZ_global_data = (st.signedIn && acct) ? (isUsage && acct.noUsageInfo ? { SNlM0e: "tok-" + st.acctIdx } : (acct.noWizEmail ? { SNlM0e: "tok-" + st.acctIdx } : { SNlM0e: "tok-" + st.acctIdx, oPEP7c: acct.email })) : {};
     Object.defineProperty(globalThis, "location", {
       configurable: true,
       get: () => ({ href: st.href, origin: u.origin, hostname: u.hostname, pathname: u.pathname, search: u.search }),
@@ -165,7 +170,7 @@ const makePageState = (initialHref) => {
           return st.turns.map(t => ({ innerText: t, querySelectorAll: q => q === S.queryText ? [{ innerText: t }] : [] }));
         }
         if (s.includes("SignOutOptions") && acct && !(isUsage && acct.noUsageInfo)) {
-          const lbl = acct.name ? ("Google Account: " + acct.name + " (" + acct.email + ")") : ("Google Account: (" + acct.email + ")");
+          const lbl = acct.label ? acct.label : acct.name ? ("Google Account: " + acct.name + " (" + acct.email + ")") : ("Google Account: (" + acct.email + ")");
           return [{ getAttribute: a => a === "aria-label" ? lbl : null }];
         }
         return [];
@@ -304,9 +309,9 @@ func TestGeminiDiscoverAccountsFindsMultipleAndStopsOnBounce(t *testing.T) {
 		out.Accounts[1] != (DiscoveredAccount{Email: "work@example.com", Name: "Ada Work", AuthUser: 1}) {
 		t.Fatalf("accounts = %+v", out.Accounts)
 	}
-	// Stopped right after /u/2 bounced to /u/0 instead of probing /u/3..7.
-	if len(r.Calls) != 3 {
-		t.Fatalf("expected 3 probes (/u/0, /u/1, /u/2 bounce), got %v", r.Calls)
+	// Stopped after /u/2 and /u/3 bounced to /u/0 (two empty slots in a row) instead of probing /u/4..7.
+	if len(r.Calls) != 4 {
+		t.Fatalf("expected 4 probes (/u/0, /u/1, /u/2 and /u/3 bounce), got %v", r.Calls)
 	}
 
 	// Via DiscoverGeminiAccounts Go API: uses dedicated pac-gemini-probe slot and normalizes results.
