@@ -218,6 +218,17 @@ await page.waitForFunction(() => {
   return !!document.querySelector('[data-testid="hatch-thread-row"]') || !__museSignedIn();
 }, undefined, { timeout: 3000 }).catch(() => {});
 await page.waitForFunction(() => !!document.querySelector('[role="log"][data-hatch-chat-column] [data-message-item]'), undefined, { timeout: 3000 }).catch(() => {});
+// An approval waiting in the status panel (a count on its collapsed handle or tab, "needs approval" in it or on a
+// row): open the panel on its approvals tab so the card below is read. Nothing is opened without that signal.
+for (let i = 0; i < 4; i++) {
+  const s = await page.evaluate(() => {
+%s
+%s
+    return __musePanelStep(false);
+  }).catch(() => null);
+  if (!s || !s.did) break;
+  await new Promise(r => setTimeout(r, 800));
+}
 return await page.evaluate((ARGS) => {
 %s
 %s
@@ -244,19 +255,26 @@ return await page.evaluate((ARGS) => {
       const v = __norm(s.textContent);
       if (v && v !== title) { when = v; break; }
     }
-    threads.push({ id: t.id, title, when });
+    // A row Muse marks as waiting on an approval ("需要批准" / "Needs approval" in its status or label).
+    let waiting = false;
+    for (const s of row.querySelectorAll("[role='status'], [aria-label], [title]")) {
+      const v = __norm((s.getAttribute('role') === 'status' ? s.textContent : '') + ' ' + (s.getAttribute('aria-label') || '') + ' ' + (s === named ? '' : (s.getAttribute('title') || '')));
+      if (v && v.length <= 120 && /需要.{0,8}(批准|审核)|需要获批|needs?\s+(your\s+)?(approval|review)/i.test(v)) { waiting = true; break; }
+    }
+    threads.push({ id: t.id, title, when, waiting });
     if (threads.length >= ARGS.max) break;
   }
   return { threads, mainCard };
 }, ARGS);
-`, challengeJS, museAuthJS, challengeJS, museAuthJS, sitePrelude, challengeJS, museAuthJS, museThreadJS, museCardHelpers, museSignedOutJS))
+`, challengeJS, museAuthJS, challengeJS, museAuthJS, sitePrelude, museCardHelpers, sitePrelude, challengeJS, museAuthJS, museThreadJS, museCardHelpers, museSignedOutJS))
 	var r struct {
 		Error    string       `json:"error"`
 		MainCard *museRawCard `json:"mainCard"`
 		Threads  []struct {
-			ID    string `json:"id"`
-			Title string `json:"title"`
-			When  string `json:"when"`
+			ID      string `json:"id"`
+			Title   string `json:"title"`
+			When    string `json:"when"`
+			Waiting bool   `json:"waiting"`
 		} `json:"threads"`
 	}
 	if err := a.run(ctx, credential, script, &r); err != nil {
@@ -298,10 +316,20 @@ return await page.evaluate((ARGS) => {
 			LastActivityMs:   museActivityMs(t.When, now),
 			ActivityApprox:   true,
 			CanSend:          true,
-			Ref:              map[string]string{"url": "https://muse.ai/thread/" + id},
+			Ref:              museThreadRef(id, t.Waiting),
 		})
 	}
 	return out, nil
+}
+
+// museThreadRef is a side chat's Ref: its URL, and status waiting when its row says an approval waits on the owner
+// (the card itself is read when the session is inspected).
+func museThreadRef(id string, waiting bool) map[string]string {
+	ref := map[string]string{"url": "https://muse.ai/thread/" + id}
+	if waiting {
+		ref["status"] = "waiting"
+	}
+	return ref
 }
 
 // museUntitled is the title of every side chat the panel gives none. The row carries nothing else that is both

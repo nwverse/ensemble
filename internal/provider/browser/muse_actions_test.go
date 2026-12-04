@@ -34,13 +34,14 @@ class El {
     if (m[1] && m[1] !== "*" && m[1].toUpperCase() !== this.tagName) return false;
     for (const a of (m[2].match(/\[[^\]]+\]|\.[\w-]+/g) || [])) {
       if (a[0] === ".") { if (!String(this.attrs.class || "").split(/\s+/).includes(a.slice(1))) return false; continue; }
-      const am = a.match(/^\[([\w-]+)(\*?=)?['"]?([^'"\]]*)['"]?\]$/);
+      const am = a.match(/^\[([\w-]+)([*^]?=)?['"]?([^'"\]]*)['"]?\]$/);
       if (!am) return false;
       const v = this.getAttribute(am[1]);
       if (am[1] === "hidden") { if (!this.hidden) return false; continue; }
       if (v === null) return false;
       if (am[2] === "=" && v !== am[3]) return false;
       if (am[2] === "*=" && !v.includes(am[3])) return false;
+      if (am[2] === "^=" && !v.startsWith(am[3])) return false;
     }
     return true;
   }

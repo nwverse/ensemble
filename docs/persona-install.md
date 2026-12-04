@@ -25,6 +25,23 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.33 adds
+
+- **Muse approvals in its status panel reach Persona's approval card.** Muse's permission requests (a command for its
+  computer, a site, a message to send) wait in the right-hand status panel's 批准 / Approvals tab, not in the chat, and
+  were never seen. The panel (collapsed to its drag handle, `hatch-status-panel-*`) is now opened on its approvals tab,
+  collapsed details expanded, and each pending approval read as a structured card: command, kind, summary,
+  `card_fingerprint` and the safe-command verdict, like Gemini tasks. The session shows as waiting (「等确认」), a side
+  chat whose row says it needs approval too, so `club_agent_read` / `club_agent_action_inspect` return
+  `pending_action` and Persona asks on the phone.
+- `club_agent_action_resolve` clicks that approval's own 允许 (allow once, never 始终允许 / always allow) or 拒绝
+  after checking its fingerprint again; with several approvals it clicks only the one whose fingerprint matches,
+  paging a deck of them when the panel shows one at a time. Opening the panel and switching its tab never click a
+  decision, and a sync opens it only when a count or "needs approval" says one waits.
+- When no card is recognized, `club_agent_action_inspect`'s `page_buttons` now also carries `status_panel`: the
+  panel's subtree (data-testid, role, aria-*, data-state, button labels) for diagnosis.
+- No new permissions or configuration fields.
+
 ## What 0.7.28 adds
 
 - **A Gemini account paired before multi-account support is found on its own `/u/<n>`.** A legacy Gemini account

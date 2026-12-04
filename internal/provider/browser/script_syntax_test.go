@@ -131,6 +131,13 @@ func TestAllGeneratedGeminiAndBrowserScriptsPassNodeCheck(t *testing.T) {
 		{"dots_verify", SiteDots, legacyCred, func(a *Adapter) { _, _ = a.Verify(ctx, legacyCred) }},
 		{"claude_duet_verify", SiteClaudeDuet, legacyCred, func(a *Adapter) { _, _ = a.Verify(ctx, legacyCred) }},
 		{"muse_verify", SiteMuse, legacyCred, func(a *Adapter) { _, _ = a.Verify(ctx, legacyCred) }},
+		{"muse_list_sessions", SiteMuse, legacyCred, func(a *Adapter) { _, _ = a.ListSessions(ctx, legacyCred) }},
+		{"muse_read_action", SiteMuse, legacyCred, func(a *Adapter) {
+			_, _ = a.ReadPendingAction(ctx, legacyCred, provider.SessionRef{ExternalID: "main"})
+		}},
+		{"muse_resolve_action", SiteMuse, legacyCred, func(a *Adapter) {
+			_, _ = a.ResolvePendingAction(ctx, legacyCred, provider.SessionRef{ExternalID: "main"}, "allow", "pac1:x")
+		}},
 		{"claude_duet_remote_mcp", SiteClaudeDuet, legacyCred, func(a *Adapter) { _, _ = a.RemoteMCPConnectors(ctx, legacyCred) }},
 		{"claude_duet_open_mcp_settings", SiteClaudeDuet, legacyCred, func(a *Adapter) { _ = a.OpenMCPSettings(ctx, legacyCred) }},
 		{"dots_remote_mcp", SiteDots, legacyCred, func(a *Adapter) { _, _ = a.RemoteMCPConnectors(ctx, legacyCred) }},

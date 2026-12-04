@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -11,6 +12,9 @@ import (
 
 // Muse's pending cards, aligned with Gemini's (gemini_task.go): what waits on the owner in a Muse chat is read from
 // the rendered page and resolved by clicking, after the live card's fingerprint is checked again (anti-TOCTOU).
+//   - An approval in the right-hand status panel (musePanelJS): Muse's own permission UI, where Sentinel's pending
+//     approvals wait (a command to run, a site to reach, a message to send, …). The panel is opened and switched to
+//     its approvals tab first when needed; several approvals are told apart by fingerprint, a deck of them paged.
 //   - A permission card (Muse asking to approve a Google sign-in, a browser step, …): a pair of allow / deny
 //     buttons in one container, found with the same helper as Gemini's (__findPendingActionCard), anywhere on the
 //     page (a card in the chat or a dialog). Kind confirm_action (run_command when it shows a command).
@@ -27,9 +31,9 @@ const museActionWaitMs = 8000
 // museActionSettleMs bounds how long a click is watched for the card to go away.
 const museActionSettleMs = 5000
 
-// museActionJS defines, in page (with geminiActionCardHelperJS and museThreadJS), __museCard(sid): the pending card
-// {card, allowBtn, denyBtn, optionBtns} or null, and __museProbe(): what the chat's tail and the page's dialogs
-// offer as buttons, for diagnosing a card that is not recognized.
+// museActionJS defines, in page (with geminiActionCardHelperJS, musePanelJS and museThreadJS), __museCards(sid): every
+// pending card {card, allowBtn, denyBtn, optionBtns}, __museCard(sid): the first or null, and __museProbe(): what the
+// chat's tail, the page's dialogs and the status panel offer as buttons, for diagnosing a card not recognized.
 const museActionJS = `
 const __museToolbar = /^(复制|拷贝|copy|赞|点赞|踩|like|dislike|good response|bad response|分享|share|重试|retry|重新生成|regenerate|打开预览|open preview|预览|preview|编辑|edit|更多|more|更多操作|more actions|朗读|read aloud|展开|收起|show more|show less|查看全部|see all|停止|stop|下载|download|引用|quote|来源|sources?|反馈|feedback|关闭|close|返回|back|发送|send)$/i;
 const __museLabel = (b) => String(b.innerText || b.textContent || "").replace(/\s+/g, " ").trim();
@@ -67,7 +71,17 @@ const __museChoice = (sid) => {
   const fingerprint = __cardFingerprint(sid, "choice", "", title, prompt + "\n" + options.join("\n"));
   return { card: { sessionId: sid, kind: "choice", title, command: "", prompt, options, allowLabel: "", denyLabel: "", fingerprint }, optionBtns: group };
 };
-const __museCard = (sid) => __findPendingActionCard(sid) || __museChoice(sid);
+// Every card waiting on the owner, the status panel's approvals first (Muse's own permission UI), then a permission
+// pair in the chat or a dialog, then the choices of Muse's answer.
+const __museCards = (sid) => {
+  const out = __musePanelCards(sid);
+  const pair = __findPendingActionCard(sid);
+  if (pair && !out.some(c => c.allowBtn === pair.allowBtn || c.denyBtn === pair.denyBtn)) out.push(pair);
+  const choice = __museChoice(sid);
+  if (choice) out.push(choice);
+  return out;
+};
+const __museCard = (sid) => __museCards(sid)[0] || null;
 const __museProbe = () => {
   const out = [];
   const log = document.querySelector('[role="log"][data-hatch-chat-column]');
@@ -85,12 +99,12 @@ const __museProbe = () => {
       });
     }
   }
-  return out;
+  return { buttons: out, status_panel: __musePanelSnapshot() };
 };
 `
 
 // museCardHelpers is everything __museCard needs in page.
-const museCardHelpers = geminiActionCardHelperJS + museActionJS
+const museCardHelpers = geminiActionCardHelperJS + musePanelJS + museActionJS
 
 type museRawCard struct {
 	geminiRawActionCard
@@ -147,6 +161,24 @@ func museActionScript(url, thread string, args map[string]any, body string) stri
 	return siteScript(url, "", args, fmt.Sprintf(`
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 %s;
+// showPanel opens the status panel and its approvals tab (force: even with no signal of an approval waiting), a
+// step at a time; it never clicks a decision.
+const showPanel = async (force) => {
+  for (let i = 0; i < 4; i++) {
+    const s = await page.evaluate((ARGS) => {
+%s
+%s
+      return __musePanelStep(ARGS.force);
+    }, { ...ARGS, force }).catch(() => null);
+    if (!s || !s.did) return;
+    await sleep(800);
+  }
+};
+const nextInDeck = () => page.evaluate(() => {
+%s
+%s
+  return __musePanelNext();
+}).catch(() => false);
 const look = (stamp) => page.evaluate((ARGS) => {
 %s
 %s
@@ -156,27 +188,31 @@ const look = (stamp) => page.evaluate((ARGS) => {
   if (!__museSignedIn()) return { error: %s };
   if (!__museOn(ARGS.thread)) return { error: "no thread" };
   for (const old of document.querySelectorAll("[data-pac-action-btn]")) old.removeAttribute("data-pac-action-btn");
-  const found = __museCard(ARGS.sid);
+  const all = __museCards(ARGS.sid);
   const rows = document.querySelectorAll('[data-message-item]').length;
-  if (!found) return { ok: true, rows, card: null, probe: ARGS.probe ? __museProbe() : undefined };
+  if (!all.length) return { ok: true, rows, card: null, probe: ARGS.probe ? __museProbe() : undefined };
+  let found = all[0];
   if (stamp) {
-    if (ARGS.expected && found.card.fingerprint !== ARGS.expected) {
-      return { error: "fingerprint mismatch", card: found.card, currentFingerprint: found.card.fingerprint };
+    const hit = all.find(f => f.card.fingerprint === ARGS.expected);
+    if (ARGS.expected && !hit) {
+      return { error: "fingerprint mismatch", card: found.card, currentFingerprint: found.card.fingerprint, count: all.length };
     }
+    found = hit || found;
     let btn = null;
     if (ARGS.decision === "allow") btn = found.allowBtn;
     else if (ARGS.decision === "deny") btn = found.denyBtn;
     else if (ARGS.option > 0 && found.optionBtns) btn = found.optionBtns[ARGS.option - 1];
-    if (!btn || !__elVisibleEnabled(btn)) return { error: "no pending action", card: found.card };
+    if (!btn || !(__museVis(btn))) return { error: "no pending action", card: found.card };
     btn.setAttribute("data-pac-action-btn", "1");
   }
-  return { ok: true, rows, card: found.card, matched: !!stamp };
+  return { ok: true, rows, card: found.card, source: found.source || "", count: all.length, fps: all.map(f => f.card.fingerprint), matched: !!stamp };
 }, ARGS);
 %s
-`, museWaitJS(museActionWaitMs), sitePrelude, challengeJS, museAuthJS, museThreadJS, museCardHelpers, museSignedOutJS, body))
+`, museWaitJS(museActionWaitMs), sitePrelude, museCardHelpers, sitePrelude, museCardHelpers, sitePrelude, challengeJS, museAuthJS, museThreadJS, museCardHelpers, museSignedOutJS, body))
 }
 
 const museReadActionBody = `
+await showPanel(true);
 let res = await look(false);
 const deadline = Date.now() + 4000;
 while (res && res.ok && !res.card && res.rows === 0 && Date.now() < deadline) {
@@ -188,7 +224,15 @@ return { card: res.card || null, probe: res.probe };
 `
 
 const museResolveActionBody = `
-const state = await look(true);
+await showPanel(true);
+let state = await look(true);
+// A deck of approvals shows one at a time: page through it for the one the owner decided on.
+for (let i = 0; state && state.error === "fingerprint mismatch" && i < 10; i++) {
+  if (!(await nextInDeck())) break;
+  await sleep(600);
+  await showPanel(true);
+  state = await look(true);
+}
 if (!state) return { error: "not ready" };
 if (state.error) return state;
 if (!state.card || !state.matched) return { error: "no pending action" };
@@ -208,21 +252,21 @@ const end = Date.now() + ARGS.settleMs;
 while (Date.now() < end) {
   await sleep(500);
   const after = await look(false).catch(() => null);
-  if (after && after.ok && (!after.card || after.card.fingerprint !== ARGS.expected)) { settled = true; break; }
+  if (after && after.ok && !(after.fps || []).includes(ARGS.expected)) { settled = true; break; }
 }
 return { resolved: true, fingerprint: state.card.fingerprint, settled, card: state.card };
 `
 
 // museProbes keeps, per adapter and session, the buttons the last read saw when it recognized no card.
-var museProbes sync.Map // probeKey -> []MuseProbe
+var museProbes sync.Map // probeKey -> *MuseProbeResult
 
 type probeKey struct {
 	a  *Adapter
 	id string
 }
 
-func (a *Adapter) noteProbe(externalID string, p []MuseProbe) {
-	if len(p) == 0 {
+func (a *Adapter) noteProbe(externalID string, p *MuseProbeResult) {
+	if p == nil || (len(p.Buttons) == 0 && p.StatusPanel == nil) {
 		museProbes.Delete(probeKey{a, externalID})
 		return
 	}
@@ -236,6 +280,13 @@ func (a *Adapter) LastActionProbe(externalID string) any {
 		return v
 	}
 	return nil
+}
+
+// MuseProbeResult is what a read saw when it recognized no card: the buttons in the chat's last rows and dialogs, and
+// the status panel's subtree (its data-testid / role / aria-* / data-state and button labels).
+type MuseProbeResult struct {
+	Buttons     []MuseProbe     `json:"buttons"`
+	StatusPanel json.RawMessage `json:"status_panel,omitempty"`
 }
 
 // MuseProbe is one button seen in the chat's last rows or a dialog when no card was recognized.
@@ -253,9 +304,9 @@ func (museSite) readPendingAction(ctx context.Context, a *Adapter, credential st
 		return nil, err
 	}
 	var r struct {
-		Error string       `json:"error"`
-		Card  *museRawCard `json:"card"`
-		Probe []MuseProbe  `json:"probe"`
+		Error string           `json:"error"`
+		Card  *museRawCard     `json:"card"`
+		Probe *MuseProbeResult `json:"probe"`
 	}
 	if err := a.run(ctx, credential, museActionScript(url, thread, map[string]any{"probe": true}, museReadActionBody), &r); err != nil {
 		return nil, err
