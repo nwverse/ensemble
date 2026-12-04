@@ -805,7 +805,7 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 		switch acct.Provider {
 		case "claude_duet":
 			detail = l.t("Claude Duet 运行在 Anthropic 托管云端，不对外提供 SSH 或沙箱终端入口。", "Claude Duet runs on Anthropic's hosted service without an SSH or sandbox shell.")
-		case "dots":
+		case "dots", "chatgpt_work", "chatgpt_chat":
 			detail = l.t("ChatGPT 网页版不对外提供 SSH 或持续终端会话入口。", "ChatGPT web does not expose SSH or a persistent shell.")
 		case cue.Name:
 			kind = l.t("云端任务服务（无直接终端）", "Hosted task service (no direct shell)")

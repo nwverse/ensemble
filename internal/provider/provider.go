@@ -654,6 +654,9 @@ type Error struct {
 	Retryable  bool
 	// RetryAfter is how long a rate-limited provider asked to wait (Retry-After), 0 when not said.
 	RetryAfter time.Duration
+	// ReadLimit says a rate limit only throttled a read (a list of conversations, a page), not the account: it says
+	// nothing of the account's quota, so the club neither shows the account as exhausted nor holds its sends back.
+	ReadLimit bool
 }
 
 func (e *Error) Error() string {
@@ -676,4 +679,12 @@ func CodeOf(err error) string {
 func IsRefusal(err error) bool {
 	var e *Error
 	return errors.As(err, &e)
+}
+
+// EntrySiblings is an optional capability of an Adapter whose login is also other providers' entries with the same
+// credential (one ChatGPT login is Dots, ChatGPT Work and ChatGPT chat). Siblings are those providers: once an account
+// of this provider syncs, the club adds each sibling's account once, bound to the same credential, and never again
+// after the owner removes one.
+type EntrySiblings interface {
+	Siblings() []string
 }

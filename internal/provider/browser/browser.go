@@ -234,7 +234,62 @@ var (
 		SignedOutHosts: []string{"auth/login"},
 		impl:           dotsSite{},
 	}
+	// SiteChatGPTWork is ChatGPT Work: the conversations of the composer's 工作 / Work mode on chatgpt.com
+	// (conversation_origin "tpp"), each a task, started in that mode on the model asked for (chatgpt.go). It is the
+	// same login and tab as SiteDots (NewChatGPTGroup).
+	SiteChatGPTWork = Site{
+		Provider:       "chatgpt_work",
+		Label:          "ChatGPT Work",
+		AppURL:         "https://chatgpt.com/",
+		Slot:           "pac-dots",
+		ComposerSel:    `div.ProseMirror[contenteditable="true"]`,
+		MessageLogSel:  `[data-message-author-role]`,
+		SignedOutHosts: []string{"auth/login"},
+		SendTimeout:    chatgptSendTimeout,
+		impl:           chatgptSite{work: true},
+	}
+	// SiteChatGPTChat is ChatGPT's plain chats (the composer's 聊天 / Chat mode, no conversation_origin), started on
+	// the chat model asked for, such as 6 Pro (chatgpt.go). The same login and tab as SiteDots (NewChatGPTGroup).
+	SiteChatGPTChat = Site{
+		Provider:       "chatgpt_chat",
+		Label:          "ChatGPT Chat",
+		AppURL:         "https://chatgpt.com/",
+		Slot:           "pac-dots",
+		ComposerSel:    `div.ProseMirror[contenteditable="true"]`,
+		MessageLogSel:  `[data-message-author-role]`,
+		SignedOutHosts: []string{"auth/login"},
+		SendTimeout:    chatgptSendTimeout,
+		impl:           chatgptSite{},
+	}
 )
+
+// ChatGPTSites are the entries of one ChatGPT login: Dots, Work and chat. NewChatGPTGroup builds them sharing one tab.
+var ChatGPTSites = []Site{SiteDots, SiteChatGPTWork, SiteChatGPTChat}
+
+// NewChatGPTGroup builds the Adapters of sites (ChatGPTSites) so they share one tab per computer: one slot, one tab
+// lease (a send of one waits for a send of another, a read never recycles the tab under another's send) and one
+// recovery generation. Only the first reports the tab as resident (IdleTabs), so the tab is counted once against a
+// computer's tab budget. Every read stays on whatever chatgpt.com page the tab shows, so the entries never reload
+// each other's page (#46).
+func NewChatGPTGroup(driver Driver, sites ...Site) []*Adapter {
+	if len(sites) == 0 {
+		sites = ChatGPTSites
+	}
+	var out []*Adapter
+	for i, s := range sites {
+		a := New(s, driver)
+		a.grouped = len(sites) > 1
+		if i > 0 {
+			a.tabs = out[0].tabs
+			a.slots = out[0].slots
+			a.pictures = out[0].pictures
+			a.lists = out[0].lists
+			a.tabsShared = true
+		}
+		out = append(out, a)
+	}
+	return out
+}
 
 // Adapter implements provider.Adapter for a Site using any browser.Driver.
 type Adapter struct {
@@ -249,17 +304,28 @@ type Adapter struct {
 	// drift discovered once does not need probing again on the next call.
 	authUserMu sync.Mutex
 	authUsers  map[string]int
-	// slotGenMu guards slotGens: per-(machine, backend, baseSlot) recovery generation counter. When ego-browser exits
-	// without producing a result on a wedged/stale persisted task space ("ego-browser 没有给出结果"), rotating to
-	// "<baseSlot>-r<gen>" abandons the broken task space while keeping origin-wide localStorage and profile cookies.
-	slotGenMu sync.Mutex
-	slotGens  map[string]int
+	// slots are the per-(machine, backend, baseSlot) recovery generations (slotTable), shared by the Adapters of one
+	// tab (NewChatGPTGroup).
+	slots *slotTable
+	// lists keeps ChatGPT's entries' last conversation lists and their backoff (chatgpt.go).
+	lists *chatgptListGate
+	// tabsShared says another Adapter of the group owns the tab and reports it (IdleTabs); grouped says the tab is a
+	// group's (NewChatGPTGroup), so unpairing one entry does not forget the tab the others still use.
+	tabsShared, grouped bool
+}
+
+// slotTable is a per-(machine, backend, baseSlot) recovery generation counter. When ego-browser exits without
+// producing a result on a wedged/stale persisted task space ("ego-browser 没有给出结果"), rotating to
+// "<baseSlot>-r<gen>" abandons the broken task space while keeping origin-wide localStorage and profile cookies.
+type slotTable struct {
+	mu   sync.Mutex
+	gens map[string]int
 }
 
 // New creates a browser-backed provider.Adapter for site using driver.
 func New(site Site, driver Driver) *Adapter {
 	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(tabRecycleFromEnv()),
-		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slotGens: map[string]int{}}
+		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slots: &slotTable{gens: map[string]int{}}, lists: newChatGPTListGate()}
 }
 
 // slotFor is the ego-lite task space slot for cred. Legacy single-account credentials stay on a.site.Slot; a
@@ -324,6 +390,14 @@ func (a *Adapter) noteAuthUser(cred Credential, idx *int) {
 
 // SetTabRecycle changes when the space's tab is closed and reopened (DefaultTabRecycle unless set).
 func (a *Adapter) SetTabRecycle(p TabRecycle) { a.tabs.setPolicy(p) }
+
+// clock is the Adapter's clock (time.Now unless SetClock).
+func (a *Adapter) clock() time.Time {
+	a.tabs.mu.Lock()
+	now := a.tabs.now
+	a.tabs.mu.Unlock()
+	return now()
+}
 
 // SetClock overrides the Adapter's tab lifecycle clock (used in deterministic tests).
 func (a *Adapter) SetClock(now func() time.Time) {
@@ -766,9 +840,9 @@ func slotWithGen(baseSlot string, gen int) string {
 
 func (a *Adapter) activeSlot(cred Credential, baseSlot string) string {
 	key := cred.MachineID + "\x00" + cred.Backend + "\x00" + baseSlot
-	a.slotGenMu.Lock()
-	gen := a.slotGens[key]
-	a.slotGenMu.Unlock()
+	a.slots.mu.Lock()
+	gen := a.slots.gens[key]
+	a.slots.mu.Unlock()
 	return slotWithGen(baseSlot, gen)
 }
 
@@ -776,17 +850,17 @@ func (a *Adapter) activeSlot(cred Credential, baseSlot string) string {
 // returning the new clean slot name (capped to -r1..-r99 so length stays well within Persona's 32-char slot limit).
 func (a *Adapter) rotateSlot(cred Credential, baseSlot, failedSlot string) string {
 	key := cred.MachineID + "\x00" + cred.Backend + "\x00" + baseSlot
-	a.slotGenMu.Lock()
-	defer a.slotGenMu.Unlock()
-	if a.slotGens == nil {
-		a.slotGens = map[string]int{}
+	a.slots.mu.Lock()
+	defer a.slots.mu.Unlock()
+	if a.slots.gens == nil {
+		a.slots.gens = map[string]int{}
 	}
-	cur := a.slotGens[key]
+	cur := a.slots.gens[key]
 	if slotWithGen(baseSlot, cur) != failedSlot {
 		return slotWithGen(baseSlot, cur)
 	}
 	next := (cur % 99) + 1
-	a.slotGens[key] = next
+	a.slots.gens[key] = next
 	return slotWithGen(baseSlot, next)
 }
 
@@ -828,7 +902,7 @@ func (a *Adapter) ReadingClearsUnread() bool {
 
 // IdleTabs lists currently open, healthy, idle tab slots managed by this Adapter (provider.IdleTabCloser).
 func (a *Adapter) IdleTabs(now time.Time) []provider.ResidentTab {
-	if a.driver == nil {
+	if a.driver == nil || a.tabsShared {
 		return nil
 	}
 	snaps := a.tabs.idleSnapshots(now)
@@ -881,17 +955,19 @@ func (a *Adapter) ForgetCredential(credential string) {
 		return
 	}
 	baseSlot, leaseKey := a.slotLeaseKey(cred)
-	a.tabs.forget(leaseKey)
+	if !a.grouped {
+		a.tabs.forget(leaseKey)
+	}
 	if ak := a.authUserKey(cred); ak != "" {
 		a.authUserMu.Lock()
 		delete(a.authUsers, ak)
 		a.authUserMu.Unlock()
 	}
-	if baseSlot != a.site.Slot {
+	if baseSlot != a.site.Slot && !a.grouped {
 		gk := cred.MachineID + "\x00" + cred.Backend + "\x00" + baseSlot
-		a.slotGenMu.Lock()
-		delete(a.slotGens, gk)
-		a.slotGenMu.Unlock()
+		a.slots.mu.Lock()
+		delete(a.slots.gens, gk)
+		a.slots.mu.Unlock()
 	}
 }
 

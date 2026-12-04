@@ -244,6 +244,7 @@ func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, hi
 			s.log().Warn("sync failed", "space", s.name, "account", id, "err", err)
 		} else {
 			s.settleName(ctx, id, high)
+			s.ensureSiblings(ctx, id)
 		}
 		return struct{}{}, nil
 	})
@@ -468,7 +469,8 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 				touched = append(touched, x.SessionKey)
 			}
 		}
-		if firstSessionErr != nil && succeeded == 0 && len(due) > 0 {
+		if firstSessionErr != nil && succeeded == 0 && len(due) > 0 && !isReadLimit(firstSessionErr) {
+			// Only reads the site throttled: not the account's error, the sessions are read at their next turn.
 			return firstSessionErr
 		}
 		if !s.syncable(ctx, id) {
@@ -572,8 +574,18 @@ func providerHTTPStatus(err error) int {
 	return 0
 }
 
+// isReadLimit says err is a read's own throttle (provider.Error.ReadLimit), not the account's.
+func isReadLimit(err error) bool {
+	var pe *provider.Error
+	return errors.As(err, &pe) && pe.ReadLimit
+}
+
 func isSessionIsolatedError(err error) bool {
 	var pe *provider.Error
+	if isReadLimit(err) {
+		// One conversation's read throttled (ChatGPT): that session waits its next turn, the others are read.
+		return true
+	}
 	if errors.As(err, &pe) && pe.Retryable {
 		return false
 	}

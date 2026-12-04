@@ -535,7 +535,7 @@ func quotaSourceLabel(l lang, prov string, q *protocol.Quota) string {
 
 func quotaEstimateSourceShort(l lang, prov string) string {
 	switch prov {
-	case grokBot, "claude_duet", "dots", providerMuse, "gemini_tasks", groq.Name:
+	case grokBot, "claude_duet", "dots", "chatgpt_work", "chatgpt_chat", providerMuse, "gemini_tasks", groq.Name:
 		return l.t("等待读取真实额度（暂按本地记录估算）", "Waiting for first real allowance reading (local estimate meanwhile)")
 	default:
 		return l.t("本地发送记录估算（服务未公开实时额度）", "Local send-count estimate (service does not expose real-time allowance)")
@@ -562,7 +562,7 @@ func quotaEstimateMethod(l lang, prov string) string {
 	case "claude_duet":
 		return l.t("支持从已登录的 claude.ai 读取 5 小时、每周与 Duet 专属实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live 5-hour, weekly, and Duet credit usage from signed-in claude.ai; tap Sync now above to fetch.")
-	case "dots":
+	case "dots", "chatgpt_work", "chatgpt_chat":
 		return l.t("支持从已登录的 chatgpt.com 读取当前时段实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live rate-limit windows from signed-in chatgpt.com; tap Sync now above to fetch.")
 	case groq.Name:

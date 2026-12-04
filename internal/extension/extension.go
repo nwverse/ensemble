@@ -153,9 +153,15 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			waitsDone := make(chan struct{})
 			go waits.run(ctx, waitsDone)
 			if cfg.browserProvidersEnabled() {
-				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
+				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
 					if _, ok := club.Registry().Get(site.Provider); !ok {
 						club.Registry().Register(browser.New(site, driver))
+					}
+				}
+				// One ChatGPT login's entries (Dots, Work, chat) share one tab (browser.NewChatGPTGroup).
+				if _, ok := club.Registry().Get(browser.SiteDots.Provider); !ok {
+					for _, a := range browser.NewChatGPTGroup(driver) {
+						club.Registry().Register(a)
 					}
 				}
 			}

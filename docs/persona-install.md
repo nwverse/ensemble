@@ -25,6 +25,41 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.36 adds
+
+- **ChatGPT Work and ChatGPT chat, next to Dots.** One ChatGPT login is now three entries: **ChatGPT Dots** (as
+  before), **ChatGPT 工作 / Work** (`chatgpt_work`, the conversations of chatgpt.com's 工作 / Work mode, listed as
+  tasks) and **ChatGPT 聊天 / Chat** (`chatgpt_chat`, the plain chats). Once a Dots account syncs, the two new entries
+  are added once with its credential and its assistant control; one the owner removes is not added again (they can
+  also be paired by hand like any browser account). `club_agent_start` opens a new conversation in the entry's own
+  mode and `club_agent_send` continues one; both take `model` (Work: `GPT-6.2 Sol`, `GPT-6.2 Astra`…; chat: `6 Pro`,
+  `6.2 Thinking`… or a slug such as `gpt-6-pro`). A model the mode does not offer, or that the page's picker does not
+  then show, refuses the start before anything is typed; it never falls back to the other mode or another model.
+- The three entries never list the same session (Work is `conversation_origin=tpp`, chat has no origin, Dots are not
+  conversations at all) and a read of another entry's conversation answers not found. They share one tab on the
+  computer (one slot, one lease, counted once against the resident tab budget), and every read stays on the
+  chatgpt.com page the tab shows, so they do not reload each other's page (#46).
+- ChatGPT throttles its conversation list on its own, far below what the account may send (live: the list answered
+  429 for hours while `/wham/usage` showed the account allowed at 0% and a conversation still read fine). So the
+  entries no longer depend on it: each reads it at most every 10 minutes (backing off 10→20→…→60 minutes after a 429),
+  and in between learns new conversations from the links the page's own sidebar already shows, looking each new one
+  up once by its id (not throttled) to tell Work from chat. The page no longer retries a 429 by itself, and reads
+  send the page's device id (without it the list answers 429 at once).
+- A start knows its new conversation without any list: from the page's address (`/c/<id>`), the `conversation_id`
+  the send's own answer streams back, or the new link in the sidebar (Work mode may keep its address for a while).
+  Once the page shows it, the start is sent even if the message does not read back yet, and the entry lists it at
+  once.
+- A 429 on a read (ChatGPT's lists, a conversation, the models; Dots' list and rooms) is a read's own limit
+  (`provider.Error.ReadLimit`): it no longer shows the account as exhausted nor refuses `club_agent_start` /
+  `club_agent_send` with 「额度已用尽」. A 429 on a send still does. A sync skips only the session whose read was
+  throttled (the others are read) and records no account error for it; after one, the login's background reads ask
+  nothing for 2 minutes, so a burst does not keep ChatGPT's throttle tripped. A start asked for by the owner retries
+  its model lookup once instead.
+- Unread (0.7.35): ChatGPT's own conversations expose no unread mark, so the Work and Chat entries keep
+  `platform_unread` unknown and never clear anything in ChatGPT; only Ensemble's own `unread` moves for them. Dots, on
+  the same login and tab, keeps its rooms' marks as before.
+- No new permissions or configuration fields.
+
 ## What 0.7.35 adds
 
 - **Two unread states per conversation, and a setting for how they follow each other.** Each conversation now keeps

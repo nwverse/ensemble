@@ -1,6 +1,6 @@
 // Package providers builds the registry of the API providers club ships: cue, grok_bot and groq, and muse2api when
 // its server's address is configured, all through one HTTP client and its proxy. In standalone serve the browser
-// providers (muse, claude_duet, gemini_tasks, dots) are registered when a local browser is configured: Orca's
+// providers (muse, claude_duet, gemini_tasks, dots, chatgpt_work, chatgpt_chat) are registered when a local browser is configured: Orca's
 // built-in browser (PERSONAL_AGENT_CLUB_ORCA_BROWSER) and/or ego-browser (PERSONAL_AGENT_CLUB_LOCAL_EGO). Both
 // shells build their registry here.
 package providers
@@ -50,7 +50,7 @@ type Config struct {
 	// DemoEcho adds the in-memory echo provider (demos and tests only).
 	DemoEcho bool
 	// LocalEgo, when non-empty ("1" for default ego-browser or an explicit binary path), registers the browser-backed
-	// providers (muse, claude_duet, gemini_tasks, dots) via LocalEgoDriver in standalone serve mode.
+	// providers (muse, claude_duet, gemini_tasks, dots, chatgpt_work, chatgpt_chat) via LocalEgoDriver in standalone serve mode.
 	LocalEgo string
 	// OrcaBrowser, when "1"/"true", registers the browser-backed providers on Orca's built-in browser (backend
 	// "orca-browser", machine "orca-local") reached through <ORCA_USER_DATA_PATH>/orca-runtime.json: no ego lite
@@ -115,8 +115,11 @@ func Registry(c Config) (*provider.Registry, error) {
 		if len(drivers) > 1 {
 			drv = browser.NewMultiDriver(drivers...)
 		}
-		for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
+		for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
 			r.Register(browser.New(site, drv))
+		}
+		for _, a := range browser.NewChatGPTGroup(drv) {
+			r.Register(a)
 		}
 	}
 	if c.DemoEcho {

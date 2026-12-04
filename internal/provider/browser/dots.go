@@ -57,9 +57,14 @@ const __session = async () => {
   if (s && s.user && s.accessToken) return s;
   throw new Error(__challenged() ? "human check" : "auth");
 };
+const __did = () => { const m = /(?:^|;\s*)oai-did=([^;]+)/.exec(document.cookie || ""); return m ? decodeURIComponent(m[1]) : ""; };
 const __api = async (s, path, init) => {
   const headers = { Authorization: "Bearer " + s.accessToken, ...(init && init.headers) };
   if (s.account && s.account.id) headers["ChatGPT-Account-Id"] = s.account.id;
+  // The page sends its device id with every backend-api call; without it some lists (conversations) answer 429.
+  const did = __did();
+  if (did) headers["OAI-Device-Id"] = did;
+  // No retry on 429: under ChatGPT's list throttle a retry only keeps it saturated (the Adapter backs off instead).
   const r = await fetch(path, { credentials: "include", ...init, headers });
   if (r.status === 401 || r.status === 403) throw new Error("auth");
   if (!r.ok) throw new Error("http " + r.status);
@@ -110,6 +115,17 @@ func dotsError(msg string) error {
 	default:
 		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
+}
+
+// dotsReadError is dotsError for a read (a list, a conversation, the models): a 429 there is ChatGPT throttling that
+// read, not the account's quota (provider.Error.ReadLimit), as /wham/usage shows the account allowed meanwhile.
+func dotsReadError(msg string) error {
+	err := dotsError(msg)
+	var pe *provider.Error
+	if errors.As(err, &pe) && pe.Code == provider.CodeRateLimited {
+		pe.ReadLimit = true
+	}
+	return err
 }
 
 func parseTimeMs(s string) int64 {
@@ -305,7 +321,7 @@ func (dotsSite) listSessions(ctx context.Context, a *Adapter, credential string)
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return nil, err
 	}
-	if err := dotsError(r.Error); err != nil {
+	if err := dotsReadError(r.Error); err != nil {
 		return nil, err
 	}
 	out := make([]provider.RemoteSession, 0, len(r.Items))
@@ -422,7 +438,7 @@ func (dotsSite) listMessages(ctx context.Context, a *Adapter, credential string,
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return provider.RemotePage{}, err
 	}
-	if err := dotsError(r.Error); err != nil {
+	if err := dotsReadError(r.Error); err != nil {
 		return provider.RemotePage{}, err
 	}
 	out := make([]provider.RemoteMessage, 0, len(r.Messages))

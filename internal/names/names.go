@@ -59,6 +59,8 @@ var brands = map[string]brand{
 	"claude_duet":  {zh: "Claude Duet", en: "Claude Duet", site: []string{"Claude", "Duet", "Claude.ai", "Anthropic"}, letters: "Cl", color: "#C2410C"},
 	"gemini_tasks": {zh: "Gemini", en: "Gemini", legacy: []string{"Gemini Tasks", "Gemini 任务"}, site: []string{"Gemini", "Google", "Google Gemini", "Tasks", "任务"}, letters: "Ge", color: "#1D4ED8"},
 	"dots":         {zh: "ChatGPT Dots", en: "ChatGPT Dots", legacy: []string{"Dots"}, site: []string{"ChatGPT", "Dots", "Dot", "OpenAI"}, letters: "Ch", color: "#047857"},
+	"chatgpt_work": {zh: "ChatGPT 工作", en: "ChatGPT Work", site: []string{"ChatGPT", "Work", "工作", "OpenAI"}, letters: "Wk", lettersZh: "工", color: "#8B5E3C"},
+	"chatgpt_chat": {zh: "ChatGPT 聊天", en: "ChatGPT Chat", site: []string{"ChatGPT", "Chat", "聊天", "OpenAI"}, letters: "Cg", lettersZh: "聊", color: "#1E2A78"},
 	"cue":          {zh: "Cue", en: "Cue", letters: "Cu", color: "#BE123C"},
 	"groq":         {zh: "Groq", en: "Groq", letters: "Gr", color: "#A21CAF"},
 	"muse2api":     {zh: "Muse 自建转接", en: "Muse (own relay)", legacy: []string{"Muse (muse2api)", "Muse（自建转接）"}, letters: "Re", lettersZh: "转", color: "#0E7490"},

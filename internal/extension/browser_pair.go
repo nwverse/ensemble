@@ -127,6 +127,8 @@ var browserProviders = []browser.Site{
 	browser.SiteClaudeDuet,
 	browser.SiteGeminiTasks,
 	browser.SiteDots,
+	browser.SiteChatGPTWork,
+	browser.SiteChatGPTChat,
 }
 
 // browserPairView adds an account through a computer's browser: the computer to use and what to do on it first.
