@@ -38,8 +38,9 @@ const (
 	maxDescription  = 1024 // runes
 	maxURL          = 8 << 10
 	maxAvatarData   = 256 << 10
-	maxCredential   = 16 << 10
-	maxTurnErrorLen = 512 // runes
+	minCredential   = 8    // bytes: the core's bounds on a credential (core.checkCredential)
+	maxCredential   = 8192 // bytes
+	maxTurnErrorLen = 512  // runes
 )
 
 var avatarDataPattern = regexp.MustCompile(`^data:image/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$`)
@@ -132,8 +133,13 @@ func avatarURL(s string) string {
 	return s
 }
 
-// ref is m bounded: at most maxRefEntries entries (the first by key, so the cut is stable), without empty keys or
-// keys or values longer than maxRefBytes.
+// reservedRefKeys are session Ref keys only the core writes: the summary and fingerprint of a page card waiting for
+// the owner's confirmation (internal/core/actions.go). A plugin has no pending_actions capability, so a plugin's
+// session never carries them; taken from a plugin they would forge a card the owner might confirm.
+var reservedRefKeys = []string{"pending_action_summary", "pending_action_fingerprint"}
+
+// ref is m bounded: at most maxRefEntries entries (the first by key, so the cut is stable), without empty keys,
+// keys or values longer than maxRefBytes, or the core's reservedRefKeys.
 func ref(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return nil
@@ -149,7 +155,7 @@ func ref(m map[string]string) map[string]string {
 			break
 		}
 		v := m[k]
-		if k == "" || len(k) > maxRefBytes || len(v) > maxRefBytes {
+		if k == "" || len(k) > maxRefBytes || len(v) > maxRefBytes || slices.Contains(reservedRefKeys, k) {
 			continue
 		}
 		out[k] = v

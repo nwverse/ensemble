@@ -41,6 +41,9 @@ const (
 	// EnvPlugins is a list of plugin paths, separated as PATH is (filepath.SplitList): each a plugin.json, a
 	// directory holding one, or a directory of plugin directories (plugin.Discover).
 	EnvPlugins = "PERSONAL_AGENT_CLUB_PLUGINS"
+	// EnvPluginSandbox set to "required" refuses to start a plugin this system cannot confine (Config.RequirePluginSandbox,
+	// plugin.Options.RequireSandbox); otherwise such a plugin runs unconfined, with a warning.
+	EnvPluginSandbox = "PERSONAL_AGENT_CLUB_PLUGIN_SANDBOX"
 )
 
 // pluginStartBudget bounds starting every plugin at once (each handshake is bounded by plugin.Options.StartTimeout
@@ -84,6 +87,11 @@ type Config struct {
 	// PluginEnv are extra "KEY=value" pairs every plugin is started with, on top of the few variables a plugin
 	// inherits from Ensemble's environment (internal/plugin). With Proxy, Registry adds the proxy itself.
 	PluginEnv []string
+	// PluginProtect are paths no plugin may reach (plugin.Options.Protect): the data directory and the credential
+	// key's directory when known. The Persona directory (~/.persona) is always added.
+	PluginProtect []string
+	// RequirePluginSandbox refuses to start a plugin this system cannot confine (plugin.Options.RequireSandbox).
+	RequirePluginSandbox bool
 }
 
 // FromEnv is the configuration in the environment.
@@ -96,6 +104,8 @@ func FromEnv() Config {
 		LocalEgo:      strings.TrimSpace(os.Getenv(EnvLocalEgo)),
 		OrcaBrowser:   strings.TrimSpace(os.Getenv(EnvOrcaBrowser)),
 		PluginPaths:   splitPaths(os.Getenv(EnvPlugins)),
+
+		RequirePluginSandbox: strings.EqualFold(strings.TrimSpace(os.Getenv(EnvPluginSandbox)), "required"),
 	}
 }
 
@@ -187,7 +197,8 @@ func registerPlugins(r *provider.Registry, c Config) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pluginStartBudget)
 	defer cancel()
-	opts := plugin.Options{HostVersion: c.HostVersion, Log: log, Env: pluginEnv(c)}
+	opts := plugin.Options{HostVersion: c.HostVersion, Log: log, Env: pluginEnv(c), Protect: pluginProtect(c),
+		RequireSandbox: c.RequirePluginSandbox}
 	for _, err := range plugin.Register(ctx, r, specs, opts) {
 		log.Warn("plugin left out", "err", err)
 	}
@@ -208,6 +219,16 @@ func pluginEnv(c Config) []string {
 		env = append(env, "NO_PROXY=", "no_proxy=")
 	}
 	return env
+}
+
+// pluginProtect are the paths no plugin may reach: c.PluginProtect and the Persona directory (~/.persona), where the
+// hub keeps its own state and sockets.
+func pluginProtect(c Config) []string {
+	out := slices.Clone(c.PluginProtect)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		out = append(out, filepath.Join(home, ".persona"))
+	}
+	return out
 }
 
 // orcaEnabled reads Config.OrcaBrowser: "1"/"true" on, "auto" on when Orca's runtime file is there now, anything

@@ -14,9 +14,11 @@ import (
 	"github.com/nwverse/ensemble/pluginsdk"
 )
 
-// envAllowlist are the only variables of Ensemble's own environment a plugin gets: enough to find programs, write
-// temporary files, format text, reach the network through the configured proxy and trust its certificates. Nothing
-// else is inherited, so a Hub token or any other secret in Ensemble's environment never reaches a plugin.
+// envAllowlist are the only variables a plugin gets from Ensemble's own environment: enough to find programs, format
+// text, reach the network through the configured proxy and trust its certificates. Nothing else is inherited, so a
+// Hub token or any other secret in Ensemble's environment never reaches a plugin. HOME and TMPDIR are on the list
+// but never inherited: a plugin's are always its private directories (privateHome, privateTmp in its own
+// directory), so that what it keeps does not land among the owner's files, nor theirs within its reach.
 var envAllowlist = []string{
 	"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
@@ -40,16 +42,21 @@ var (
 	exitGrace = 2 * time.Second
 )
 
-// pluginEnv is a plugin's environment: the allowlisted variables Ensemble has, then extra, then the protocol version.
-// A later entry of the same name wins (os/exec keeps the last).
-func pluginEnv(extra []string) []string {
+// pluginEnv is a plugin's environment: the allowlisted variables Ensemble has (but HOME and TMPDIR), then extra, then
+// its private HOME and TMPDIR, then the protocol version. A later entry of the same name wins (os/exec keeps the
+// last), so extra cannot give a plugin another HOME or TMPDIR.
+func pluginEnv(home, tmp string, extra []string) []string {
 	var env []string
 	for _, k := range envAllowlist {
+		if k == "HOME" || k == "TMPDIR" {
+			continue
+		}
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
 	}
 	env = append(env, extra...)
+	env = append(env, "HOME="+home, "TMPDIR="+tmp)
 	return append(env, envProtocol+"="+strconv.Itoa(pluginsdk.ProtocolVersion))
 }
 
@@ -61,13 +68,16 @@ type process struct {
 	exited chan struct{} // closed once the program exited and was reaped
 }
 
-// launch starts spec's program. Its lifetime is not tied to any context: it runs until Close stops it or it exits on
-// its own. The pipes are the host's own *os.File pairs rather than exec's StdinPipe/StdoutPipe, so that reaping the
-// program never races with reading what it wrote last.
+// launch starts spec's program, confined to what it may reach when this system can confine it (planLaunch). Its
+// lifetime is not tied to any context: it runs until Close stops it or it exits on its own. The pipes are the host's
+// own *os.File pairs rather than exec's StdinPipe/StdoutPipe, so that reaping the program never races with reading
+// what it wrote last.
 func launch(spec Spec, opts Options, log *slog.Logger) (*process, error) {
-	cmd := exec.Command(spec.command(), spec.Manifest.Args...)
-	cmd.Dir = spec.Dir
-	cmd.Env = pluginEnv(opts.Env)
+	plan, err := planLaunch(spec, opts, log)
+	if err != nil {
+		return nil, err
+	}
+	cmd := &exec.Cmd{Path: plan.path, Args: plan.args, Dir: spec.Dir, Env: plan.env}
 
 	inR, inW, err := os.Pipe()
 	if err != nil {

@@ -53,6 +53,14 @@ type Options struct {
 	StartTimeout time.Duration
 	// CallTimeout bounds a call whose ctx has no deadline. 0: 2m.
 	CallTimeout time.Duration
+	// Protect are paths no plugin may ever reach: Ensemble's data directory, the directory of its credential key,
+	// the Persona directory (~/.persona). A plugin whose directory is one of them or holds one (or is the root or
+	// the user's home directory) is refused, confined or not, since a plugin has every right in its own directory;
+	// a confined plugin cannot reach them in any other way either (SandboxLandlock).
+	Protect []string
+	// RequireSandbox refuses to start a plugin this system cannot confine (SandboxNone). By default such a plugin
+	// runs unconfined, with a warning.
+	RequireSandbox bool
 }
 
 func (o Options) normalized() Options {

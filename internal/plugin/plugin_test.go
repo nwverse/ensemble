@@ -450,8 +450,8 @@ func TestRefreshCredentialBound(t *testing.T) {
 			return map[string]any{"credential": answer}, nil
 		}}
 	a := newConnAdapter(t, f, Options{})
-	answer = "fresh"
-	if got, err := a.RefreshCredential(context.Background(), "old"); err != nil || got != "fresh" {
+	answer = "fresh-credential"
+	if got, err := a.RefreshCredential(context.Background(), "old"); err != nil || got != "fresh-credential" {
 		t.Errorf("RefreshCredential = %q, %v", got, err)
 	}
 	answer = strings.Repeat("c", maxCredential+1)

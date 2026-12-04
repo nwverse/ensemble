@@ -228,6 +228,11 @@ type Descriptor struct {
 	ProtocolVersion int `json:"protocol_version,omitempty"`
 	// Capabilities are the capabilities it can use now (Effective).
 	Capabilities []Capability `json:"capabilities"`
+	// Sandbox is how an out-of-process plugin's program is confined: "landlock" (Linux: it can read only the system's
+	// own directories and its plugin directory, never Ensemble's data, keys or the Persona sockets' directory),
+	// or "none" when this system cannot confine it (it then runs with the extension's own OS rights). "" for a
+	// built-in provider, which is part of Ensemble.
+	Sandbox string `json:"sandbox,omitempty"`
 }
 
 // Describer is a provider that describes itself (label, origin, version). Describe fills in what it leaves out.

@@ -46,11 +46,22 @@ type Adapter struct {
 	protocolVersion int
 	caps            []provider.Capability
 
-	mu       sync.Mutex // guards what follows, and is held while a program is (re)started
+	mu       sync.Mutex // guards what follows; never held while a program starts
 	cur      *instance
+	starting *startRun // the restart in progress, nil when none
+	gen      uint64    // bumped by Close: a restart begun before it is discarded
 	failures int       // consecutive failed starts, and programs that died before answering anything
 	nextTry  time.Time // no start before this
 	broken   bool      // a restarted program changed its name or capabilities
+}
+
+// startRun is one restart of the program. Every call that finds the program dead waits for the same run; its
+// outcome is set before done is closed.
+type startRun struct {
+	done   chan struct{}
+	cancel context.CancelFunc // ends the start (Close)
+	in     *instance
+	err    error
 }
 
 // instance is one connection to the plugin (and its program, for a started plugin).
@@ -226,14 +237,20 @@ func unavailable(retryable bool) error {
 }
 
 // get is the live instance, starting the program again when it died and its backoff allows.
+//
+// A restart runs once however many calls need it, in the background, bounded by Options.StartTimeout and by
+// nothing of the callers': a caller whose ctx ends while it waits gets a retryable UNAVAILABLE refusal (its call
+// never reached the plugin) and the restart goes on for the others. So a caller's short deadline never fails a start,
+// and never counts toward the backoff.
 func (a *Adapter) get(ctx context.Context) (*instance, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.broken {
+		a.mu.Unlock()
 		return nil, unavailable(false)
 	}
 	if in := a.cur; in != nil {
 		if in.conn.alive() {
+			a.mu.Unlock()
 			return in, nil
 		}
 		a.cur = nil
@@ -246,34 +263,75 @@ func (a *Adapter) get(ctx context.Context) (*instance, error) {
 		a.log.Warn("plugin: the connection ended", "reason", in.conn.reason(in.conn.err))
 	}
 	if a.spec == nil {
+		a.mu.Unlock()
 		return nil, unavailable(false)
 	}
-	if wait := time.Until(a.nextTry); wait > 0 {
-		return nil, &provider.Error{Code: provider.CodeUnavailable, Retryable: true, RetryAfter: wait}
+	run := a.starting
+	if run == nil {
+		if wait := time.Until(a.nextTry); wait > 0 {
+			a.mu.Unlock()
+			return nil, &provider.Error{Code: provider.CodeUnavailable, Retryable: true, RetryAfter: wait}
+		}
+		sctx, cancel := context.WithTimeout(context.Background(), a.opts.StartTimeout)
+		run = &startRun{done: make(chan struct{}), cancel: cancel}
+		a.starting = run
+		go a.restart(sctx, run, a.gen)
 	}
+	a.mu.Unlock()
+	select {
+	case <-run.done:
+		return run.in, run.err
+	case <-ctx.Done():
+		return nil, unavailable(true)
+	}
+}
+
+// restart starts the program again for run, then settles the outcome under a.mu: the new instance, or a failure
+// counted toward the backoff. A restart Close overtook (gen changed) is discarded and counts for nothing.
+func (a *Adapter) restart(ctx context.Context, run *startRun, gen uint64) {
+	defer run.cancel()
 	in, hs, err := a.startProgram(ctx)
+	a.mu.Lock()
+	defer func() {
+		if a.starting == run {
+			a.starting = nil
+		}
+		a.mu.Unlock()
+		close(run.done)
+	}()
+	if a.gen != gen {
+		if err == nil {
+			in.conn.end(errors.New("the plugin was closed"))
+			go in.proc.kill()
+		}
+		run.err = unavailable(true)
+		return
+	}
 	if err == nil && !slices.Equal(hs.caps, a.caps) {
 		in.conn.end(errors.New("the plugin's capabilities changed"))
 		go in.proc.kill()
 		a.broken = true
 		a.log.Error("plugin: the restarted plugin declares other capabilities; it is not used until Ensemble restarts",
 			"before", a.caps, "after", hs.caps)
-		return nil, unavailable(false)
+		run.err = unavailable(false)
+		return
 	}
 	if err != nil {
 		if errors.Is(err, errNameChanged) {
 			a.broken = true
 			a.log.Error("plugin: the restarted plugin answers under another name; it is not used until Ensemble restarts")
-			return nil, unavailable(false)
+			run.err = unavailable(false)
+			return
 		}
 		a.failures++
 		a.nextTry = time.Now().Add(backoff(a.failures))
 		a.log.Warn("plugin: restart failed", "err", err, "next_try_in", backoff(a.failures))
-		return nil, unavailable(true)
+		run.err = unavailable(true)
+		return
 	}
 	a.log.Info("plugin: restarted")
 	a.cur = in
-	return in, nil
+	run.in = in
 }
 
 // reap stops what is left of an instance whose connection ended.
@@ -311,13 +369,28 @@ func (a *Adapter) require(c provider.Capability) error {
 // Close stops the plugin: "shutdown" (at most shutdownWait), then its stdin is closed, then it has exitWait to exit
 // before it is killed. A started plugin's next call starts its program again (provider.Registry.Close relies on
 // that); a NewConn plugin stays closed.
+//
+// A restart in progress is canceled and its program stopped; Close waits for that at most shutdownWait+exitWait, and
+// never for the restart's whole StartTimeout.
 func (a *Adapter) Close() error {
 	a.mu.Lock()
 	in := a.cur
 	a.cur = nil
 	a.failures = 0
 	a.nextTry = time.Time{}
+	a.gen++
+	run := a.starting
+	a.starting = nil
 	a.mu.Unlock()
+	if run != nil {
+		run.cancel()
+		t := time.NewTimer(shutdownWait + exitWait)
+		select {
+		case <-run.done:
+		case <-t.C:
+		}
+		t.Stop()
+	}
 	if in == nil {
 		return nil
 	}
@@ -344,9 +417,15 @@ func (a *Adapter) Connection() string { return protocol.ConnectionServer }
 // Capabilities are the capabilities the handshake declared that a plugin may have.
 func (a *Adapter) Capabilities() []provider.Capability { return slices.Clone(a.caps) }
 
-// Describe says the provider is a plugin, with its label, version and protocol version.
+// Describe says the provider is a plugin, with its label, version and protocol version, and, for a started plugin,
+// how its program is confined (SandboxLandlock or SandboxNone; "" for NewConn, which runs no program).
 func (a *Adapter) Describe() provider.Descriptor {
+	sandbox := ""
+	if a.spec != nil {
+		sandbox = sandboxKind()
+	}
 	return provider.Descriptor{
+		Sandbox:         sandbox,
 		Name:            a.name,
 		Label:           a.label,
 		Connection:      protocol.ConnectionServer,
@@ -505,7 +584,8 @@ func (a *Adapter) ListModels(ctx context.Context, credential string) (provider.M
 }
 
 // RefreshCredential swaps a refused credential for a fresh one, "" when it cannot be refreshed
-// (credential_refresh). A new credential larger than maxCredential is refused as BAD_RESPONSE.
+// (credential_refresh). A new credential outside the core's bounds (minCredential to maxCredential bytes) is refused
+// as BAD_RESPONSE.
 func (a *Adapter) RefreshCredential(ctx context.Context, credential string) (string, error) {
 	if err := a.require(provider.CapCredentialRefresh); err != nil {
 		return "", err
@@ -514,7 +594,7 @@ func (a *Adapter) RefreshCredential(ctx context.Context, credential string) (str
 	if err := a.call(ctx, pluginsdk.MethodRefreshCredential, credential, pluginsdk.CredentialParams{Credential: credential}, &r); err != nil {
 		return "", err
 	}
-	if len(r.Credential) > maxCredential {
+	if r.Credential != "" && (len(r.Credential) < minCredential || len(r.Credential) > maxCredential) {
 		return "", &provider.Error{Code: provider.CodeBadResponse}
 	}
 	return r.Credential, nil

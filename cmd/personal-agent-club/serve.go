@@ -103,6 +103,9 @@ func runServe(args []string, d deps) int {
 			fmt.Fprintln(d.stderr, "serve:", err)
 			return 1
 		}
+		// Plugins started by the registry stop on every way out, also before a club takes the registry over (its
+		// Close closes it again, which does nothing more).
+		defer reg.Close()
 		dir, err := datadir.Open(*data, *keyFile)
 		if errors.Is(err, datadir.ErrInUse) {
 			fmt.Fprintln(d.stderr, inUse("serve", *data))

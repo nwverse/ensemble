@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/ensemble/internal/provider"
@@ -71,20 +72,61 @@ type wireErrorResponse struct {
 // errConnEnded is why calls fail once the connection is gone and no better reason is known.
 var errConnEnded = errors.New("the plugin's connection ended")
 
+// maxPluginID is the longest id a plugin's own request may carry, in bytes of its JSON form (a number) or of the
+// string. A longer one, or one that is neither, is a protocol violation and ends the connection: the host keeps each
+// id until its answer is written, and a plugin must not be able to make it keep megabytes.
+const maxPluginID = 64
+
+// maxQueuedReplies bounds the answers to a plugin's own requests waiting to be written. A plugin that keeps asking
+// without reading what the host writes fills it, and the connection ends.
+const maxQueuedReplies = 32
+
+// writeTimeout bounds one write to the plugin, in nanoseconds (atomic, so that tests can shorten it while other
+// connections run). A write that does not complete in time means the plugin stopped reading its stdin; the
+// connection ends, and the next call starts the program again.
+var writeTimeout atomic.Int64
+
+func init() { writeTimeout.Store(int64(10 * time.Second)) }
+
+// Frame states: queued, taken by the writer (being written or written), or withdrawn by its caller before the writer
+// took it. Only a frame that was taken may have reached the plugin.
+const (
+	frameQueued int32 = iota
+	frameTaken
+	frameWithdrawn
+)
+
+// frame is one line waiting for the writer.
+type frame struct {
+	line  []byte // the message and its newline
+	reply bool   // an answer to a plugin's own request, counted against maxQueuedReplies
+	state atomic.Int32
+	// written, when not nil, receives the write's outcome once the writer is done with the frame.
+	written chan error
+}
+
 // rpcConn is the host's side of one connection to a plugin: JSON-RPC 2.0 calls multiplexed over a pair of byte
 // streams, one JSON object per line.
+//
+// Every line the host writes goes through one writer goroutine, in the order it was queued: a request's "$/cancel"
+// is always written after the request itself, and a call can tell whether its request was taken by the writer (it
+// may have reached the plugin) or was still queued (it certainly did not).
 type rpcConn struct {
 	name        string
 	log         *slog.Logger
 	callTimeout time.Duration
 
-	w   io.Writer
-	wmu sync.Mutex // one line at a time
+	w io.Writer
 
 	// closeWrite ends the host's writing side only (the plugin's stdin), letting the plugin finish on its own;
 	// closeAll ends the connection both ways. Either may be nil.
 	closeWrite func() error
 	closeAll   func() error
+
+	qmu     sync.Mutex // guards the queue
+	queue   []*frame
+	replies int           // queued frames with reply set
+	wake    chan struct{} // signals the writer that the queue is not empty
 
 	mu      sync.Mutex
 	nextID  int64
@@ -103,10 +145,12 @@ func newRPCConn(name string, log *slog.Logger, callTimeout time.Duration, r io.R
 		w:           w,
 		closeWrite:  closeWrite,
 		closeAll:    closeAll,
+		wake:        make(chan struct{}, 1),
 		pending:     map[int64]chan *wireMessage{},
 		done:        make(chan struct{}),
 	}
 	go c.readLoop(r)
+	go c.writeLoop()
 	return c
 }
 
@@ -120,7 +164,8 @@ func (c *rpcConn) alive() bool {
 	}
 }
 
-// end ends the connection for reason, failing every call still waiting. Only the first reason is kept.
+// end ends the connection for reason, failing every call still waiting. Only the first reason is kept. Closing both
+// streams also unblocks a write the plugin does not read.
 func (c *rpcConn) end(reason error) {
 	c.endOnce.Do(func() {
 		c.err = reason
@@ -169,7 +214,12 @@ func (c *rpcConn) handle(line []byte) {
 	switch {
 	case m.Method != "" && hasID:
 		// The host offers nothing to call: a plugin has no way to reach Ensemble, the Hub or the owner.
-		go c.replyNotFound(m.ID)
+		if !validPluginID(m.ID) {
+			c.log.Warn("plugin: a request with an invalid id; ending the connection", "bytes", len(m.ID))
+			c.end(errors.New("the plugin sent a request with an invalid id"))
+			return
+		}
+		c.replyNotFound(m.ID)
 	case m.Method != "":
 		if m.Method == pluginsdk.NotifyLog {
 			c.logNotification(m.Params)
@@ -190,13 +240,32 @@ func (c *rpcConn) handle(line []byte) {
 	}
 }
 
+// validPluginID says whether id, the id of a plugin's own request, is a JSON number or a string, of at most
+// maxPluginID bytes.
+func validPluginID(id json.RawMessage) bool {
+	if len(id) > maxPluginID+2 { // a string's quotes, at most
+		return false
+	}
+	if id[0] == '"' {
+		var s string
+		return json.Unmarshal(id, &s) == nil && len(s) <= maxPluginID
+	}
+	var n json.Number
+	return len(id) <= maxPluginID && json.Unmarshal(id, &n) == nil
+}
+
+// replyNotFound queues "method not found" for a plugin's request. Too many answers waiting mean the plugin asks
+// without reading: the connection ends.
 func (c *rpcConn) replyNotFound(id json.RawMessage) {
 	line, err := json.Marshal(wireErrorResponse{JSONRPC: "2.0", ID: id,
 		Error: wireError{Code: pluginsdk.CodeMethodNotFound, Message: "method not found"}})
 	if err != nil {
 		return
 	}
-	_ = c.writeLine(line)
+	if !c.enqueue(&frame{line: withNewline(line), reply: true}) && c.alive() {
+		c.log.Warn("plugin: requests to the host pile up unread; ending the connection", "limit", maxQueuedReplies)
+		c.end(errors.New("the plugin does not read the host's answers"))
+	}
 }
 
 func (c *rpcConn) logNotification(params json.RawMessage) {
@@ -216,61 +285,116 @@ func (c *rpcConn) logNotification(params json.RawMessage) {
 	c.log.Log(context.Background(), level, "plugin log", "message", clipBytes(p.Message, maxLogMessage))
 }
 
-// writeLine writes one message and its newline in a single write, so that concurrent writers never interleave.
-func (c *rpcConn) writeLine(line []byte) error {
+func withNewline(line []byte) []byte {
 	buf := make([]byte, 0, len(line)+1)
-	buf = append(append(buf, line...), '\n')
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	_, err := c.w.Write(buf)
-	return err
+	return append(append(buf, line...), '\n')
 }
 
-// write writes line, giving up when ctx ends or the connection does. A plugin that stops reading its stdin would
-// otherwise hold the caller forever once the pipe's buffer is full; the write itself then goes on in the background
-// and ends with the connection.
-func (c *rpcConn) write(ctx context.Context, line []byte) error {
-	errc := make(chan error, 1)
-	go func() { errc <- c.writeLine(line) }()
+// enqueue puts f at the end of the writer's queue. It is false when the connection ended, or when f is a reply and
+// maxQueuedReplies are waiting already.
+func (c *rpcConn) enqueue(f *frame) bool {
+	c.qmu.Lock()
+	if !c.alive() || (f.reply && c.replies >= maxQueuedReplies) {
+		c.qmu.Unlock()
+		return false
+	}
+	c.queue = append(c.queue, f)
+	if f.reply {
+		c.replies++
+	}
+	c.qmu.Unlock()
 	select {
-	case err := <-errc:
-		if err != nil {
-			// A host that cannot write to the plugin cannot use the connection any more.
-			c.end(fmt.Errorf("writing to the plugin: %w", err))
+	case c.wake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// next takes the first frame of the queue, nil when it is empty.
+func (c *rpcConn) next() *frame {
+	c.qmu.Lock()
+	defer c.qmu.Unlock()
+	if len(c.queue) == 0 {
+		return nil
+	}
+	f := c.queue[0]
+	c.queue[0] = nil
+	c.queue = c.queue[1:]
+	if f.reply {
+		c.replies--
+	}
+	return f
+}
+
+// withdraw takes f back before the writer took it, and says whether it did: a withdrawn frame is never written.
+func (f *frame) withdraw() bool { return f.state.CompareAndSwap(frameQueued, frameWithdrawn) }
+
+// writeLoop writes the queued frames one at a time, in order, until the connection ends. A write that does not
+// complete within writeTimeout ends the connection, which closes the streams and so unblocks the write.
+func (c *rpcConn) writeLoop() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-c.wake:
 		}
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.done:
-		return c.err
+		for f := c.next(); f != nil; f = c.next() {
+			if !c.alive() {
+				// What is left stays queued: its callers withdraw it, certain that it never reached the plugin.
+				return
+			}
+			if !f.state.CompareAndSwap(frameQueued, frameTaken) {
+				continue // withdrawn
+			}
+			limit := time.Duration(writeTimeout.Load())
+			stall := time.AfterFunc(limit, func() {
+				c.log.Warn("plugin: the plugin does not read what the host writes; ending the connection", "timeout", limit)
+				c.end(fmt.Errorf("the plugin did not read for %v", limit))
+			})
+			_, err := c.w.Write(f.line)
+			stall.Stop()
+			if err != nil {
+				// A host that cannot write to the plugin cannot use the connection any more.
+				c.end(fmt.Errorf("writing to the plugin: %w", err))
+			}
+			if f.written != nil {
+				f.written <- err
+			}
+			if err != nil {
+				return
+			}
+		}
 	}
 }
 
-// notify sends a notification, best effort, without waiting for the write.
+// notify queues a notification, best effort, without waiting for the write.
 func (c *rpcConn) notify(method string, params any) {
 	line, err := json.Marshal(wireNotification{JSONRPC: "2.0", Method: method, Params: params})
-	if err != nil || !c.alive() {
+	if err != nil {
 		return
 	}
-	go func() { _ = c.writeLine(line) }()
+	c.enqueue(&frame{line: withNewline(line)})
 }
 
 // call calls method with params and decodes its result into result (nil: the result is not read). secret is the
 // credential the call carries, kept out of every error returned.
 //
-// The errors keep the core's send semantics. A call that never reached the plugin (the connection was gone, the
-// request too large) fails with an *provider.Error: nothing was accepted. A plugin's explicit refusal
-// (pluginsdk.CodeRefused with a well-formed reason) is an *provider.Error too. Everything after the request may have
-// reached the plugin (a crash, a broken pipe, a timeout, a canceled ctx, any other error, a malformed answer) is a
-// plain error: for a send it means unconfirmed, and the core never sends it again on its own.
+// The errors keep the core's send semantics. A call that never reached the plugin fails with an *provider.Error:
+// nothing was accepted. That is the case when the connection was gone, the request too large, ctx already ended
+// before the call, or ctx or the connection ended while the request still waited for the writer (it is then never
+// written). A plugin's explicit refusal (pluginsdk.CodeRefused with a well-formed reason) is an *provider.Error too.
+// Everything after the writer took the request may have reached the plugin (a crash, a broken pipe, a stalled write,
+// a timeout, a canceled ctx, any other error, a malformed answer) and is a plain error: for a send it means
+// unconfirmed, and the core never sends it again on its own. When ctx ends after the request was taken, "$/cancel"
+// is queued behind it, so the plugin always reads the request before its cancel.
 func (c *rpcConn) call(ctx context.Context, method, secret string, params, result any) error {
+	if ctx.Err() != nil || !c.alive() {
+		return &provider.Error{Code: provider.CodeUnavailable, Retryable: true}
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.callTimeout)
 		defer cancel()
-	}
-	if !c.alive() {
-		return &provider.Error{Code: provider.CodeUnavailable, Retryable: true}
 	}
 	c.mu.Lock()
 	c.nextID++
@@ -293,28 +417,41 @@ func (c *rpcConn) call(ctx context.Context, method, secret string, params, resul
 		forget()
 		return &provider.Error{Code: codeTooLarge}
 	}
-	if err := c.write(ctx, line); err != nil {
+	f := &frame{line: withNewline(line), written: make(chan error, 1)}
+	if !c.enqueue(f) {
 		forget()
-		if ctx.Err() != nil {
-			c.notify(pluginsdk.NotifyCancel, map[string]int64{"id": id})
-			return fmt.Errorf("plugin %s: %s: %w", c.name, method, ctx.Err())
-		}
-		return fmt.Errorf("plugin %s: %s: the request may not have arrived: %s", c.name, method, c.reason(err))
+		return &provider.Error{Code: provider.CodeUnavailable, Retryable: true}
 	}
 
+	written := f.written
 	var m *wireMessage
-	select {
-	case m = <-ch:
-	case <-ctx.Done():
-		forget()
-		c.notify(pluginsdk.NotifyCancel, map[string]int64{"id": id})
-		return fmt.Errorf("plugin %s: %s: %w", c.name, method, ctx.Err())
-	case <-c.done:
-		// An answer read just before the connection ended still counts.
+	for m == nil {
 		select {
+		case err := <-written:
+			if err != nil {
+				forget()
+				return fmt.Errorf("plugin %s: %s: the request may not have arrived: %s", c.name, method, c.reason(err))
+			}
+			written = nil // now wait for the answer only
 		case m = <-ch:
-		default:
+		case <-ctx.Done():
 			forget()
+			if f.withdraw() {
+				return &provider.Error{Code: provider.CodeUnavailable, Retryable: true}
+			}
+			c.notify(pluginsdk.NotifyCancel, map[string]int64{"id": id})
+			return fmt.Errorf("plugin %s: %s: %w", c.name, method, ctx.Err())
+		case <-c.done:
+			// An answer read just before the connection ended still counts.
+			select {
+			case m = <-ch:
+				continue
+			default:
+			}
+			forget()
+			if f.withdraw() {
+				return &provider.Error{Code: provider.CodeUnavailable, Retryable: true}
+			}
 			return fmt.Errorf("plugin %s: %s: no answer: %s", c.name, method, c.reason(c.err))
 		}
 	}

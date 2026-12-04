@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/names"
+	"github.com/nwverse/ensemble/internal/plugin"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
@@ -945,8 +946,15 @@ func (a *accounts) pluginRows(r *ext.UIRequest, l lang, at string) []wire.Compon
 		}
 		label := pluginLabel(l, d)
 		subtitle := strings.TrimSpace(l.t("第三方插件 · ", "Third-party plugin · ") + d.Name + " " + d.Version)
+		var badge *wire.Badge
+		if d.Sandbox == plugin.SandboxNone {
+			// This system cannot confine the plugin's program: it can read what the extension itself can.
+			subtitle += l.t(" · 未隔离：可读取扩展自身能读取的文件", " · Not isolated: it can read the files the extension can")
+			badge = &wire.Badge{Text: l.t("未隔离", "Not isolated"), Tone: wire.ToneCaution}
+		}
 		st := pageState{Page: pagePair, Provider: d.Name}
 		c := withAvatar(r, l, nil, d.Name, wire.Component{Type: "row", Key: "pair-" + d.Name, Icon: "plus", Title: label, Subtitle: subtitle,
+			Badge:  badge,
 			Action: &wire.Action{ID: "open", Push: &wire.Push{UI: at, Title: l.t("添加 ", "Add ") + label, State: ext.EncodeState(st)}}})
 		if c.Avatar != nil {
 			// A plugin has no tile of its own: its letter is its label's, the name the row shows.

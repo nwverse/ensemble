@@ -84,6 +84,9 @@ Flags:
 		fmt.Fprintln(d.stderr, "import:", err)
 		return 1
 	}
+	// Plugins started by the registry stop on every way out, also before a club takes the registry over (its
+	// Close closes it again, which does nothing more).
+	defer reg.Close()
 	opts := core.ImportOptions{OnlyProviders: only}
 	// The plan first, without the lock and writing nothing: a bundle that would be refused never creates or touches
 	// the data directory.

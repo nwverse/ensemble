@@ -60,6 +60,12 @@ func Configure(h Host, opts *core.Options, log *slog.Logger) error {
 	cfg.HostVersion, cfg.Log = opts.Version, log
 	if h.DataDir != "" {
 		cfg.PluginPaths = append([]string{filepath.Join(h.DataDir, PluginsDir)}, cfg.PluginPaths...)
+		// No plugin may reach the data directory (beyond its own directory in it), where the key and every
+		// account's sealed credentials are; providers adds the Persona directory.
+		cfg.PluginProtect = append(cfg.PluginProtect, h.DataDir)
+	}
+	if h.KeyFile != "" {
+		cfg.PluginProtect = append(cfg.PluginProtect, filepath.Dir(h.KeyFile))
 	}
 	reg, err := providers.Registry(cfg)
 	if err != nil {
