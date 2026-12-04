@@ -242,7 +242,7 @@ func (s *Space) RefreshAccountModels(ctx context.Context, p protocol.AccountPara
 	if err != nil {
 		return protocol.Account{}, err
 	}
-	ml, ok := adapter.(provider.ModelLister)
+	ml, ok := provider.As[provider.ModelLister](adapter, provider.CapModels)
 	if !ok || !provider.SupportsModels(adapter) {
 		return protocol.Account{}, protocol.Unsupported("this provider does not support listing models").
 			Because(provider.CodeModelUnavailable)
@@ -277,7 +277,7 @@ func (s *Space) RefreshAccountModels(ctx context.Context, p protocol.AccountPara
 // refreshModels best-effort refreshes an account's cached model catalog during sync, throttled by modelRefreshTTLMs
 // unless force is true (manual sync). Returns true when the visible catalog changed.
 func (s *Space) refreshModels(ctx context.Context, accountID string, adapter provider.Adapter, cred string, force, high bool) bool {
-	ml, ok := adapter.(provider.ModelLister)
+	ml, ok := provider.As[provider.ModelLister](adapter, provider.CapModels)
 	if !ok || !provider.SupportsModels(adapter) {
 		return false
 	}

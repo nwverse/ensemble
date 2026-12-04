@@ -382,7 +382,7 @@ type MCPSettingsOpener interface {
 // RemoteMCPOf is what a's service offers for remote MCP servers: the adapter's own answer when it has one, else the
 // researched matrix's, else unsupported.
 func RemoteMCPOf(a Adapter) MCPSupport {
-	if r, ok := a.(MCPConnectorReader); ok {
+	if r, ok := As[MCPConnectorReader](a, CapMCPRead); ok {
 		if s := r.RemoteMCP(); s.Level != "" {
 			if s.Provider == "" {
 				s.Provider = a.Name()

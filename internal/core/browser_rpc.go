@@ -20,7 +20,7 @@ func (c *Club) BrowserMachines(ctx context.Context) (protocol.BrowserMachinesRes
 		if a.Connection() != protocol.ConnectionBrowser {
 			continue
 		}
-		l, ok := a.(provider.BrowserMachineLister)
+		l, ok := provider.As[provider.BrowserMachineLister](a, provider.CapBrowserMachines)
 		if !ok {
 			continue
 		}
@@ -71,7 +71,7 @@ func (s *Space) OpenBrowser(ctx context.Context, p protocol.OpenBrowserParams) (
 	if err != nil {
 		return protocol.OpenBrowserResult{}, err
 	}
-	opener, ok := adapter.(provider.BrowserOpener)
+	opener, ok := provider.As[provider.BrowserOpener](adapter, provider.CapBrowserOpen)
 	if !ok || adapter.Connection() != protocol.ConnectionBrowser {
 		return protocol.OpenBrowserResult{}, protocol.Unsupported("this provider does not run in a computer browser")
 	}

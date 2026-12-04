@@ -83,7 +83,7 @@ func (s *Space) reapBrowserTabs(ctx context.Context, idleOnly bool) int {
 	now := s.club.Now()
 	byMachine := map[string][]provider.ResidentTab{}
 	for _, ad := range s.club.opts.Registry.Adapters() {
-		closer, ok := ad.(provider.IdleTabCloser)
+		closer, ok := provider.As[provider.IdleTabCloser](ad, provider.CapIdleTabs)
 		if !ok {
 			continue
 		}
@@ -309,7 +309,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 	// stored while the account may still be synced, and by a compare-and-put that holds only while the vault still
 	// has the credential it was made from, so a credential replaced meanwhile (a new sign-in, a re-pairing) is never
 	// overwritten with the old one and one deleted with its account is never recreated.
-	if p, ok := adapter.(provider.CredentialPinner); ok {
+	if p, ok := provider.As[provider.CredentialPinner](adapter, provider.CapCredentialPin); ok {
 		if fresh, changed := p.PinCredential(cred, acct.ExternalAccountID); changed && s.syncable(ctx, id) {
 			if stored, err := s.vault.CompareAndPut(ctx, id, cred, fresh); err == nil && stored {
 				cred = fresh
@@ -738,7 +738,7 @@ const storedWindow = 64
 // storedHints is storedTexts for a provider that asks for it (provider.StoredTextsWanter), nil for the others. What
 // the store cannot tell is only a hint lost: the sync goes on without it.
 func (s *Space) storedHints(ctx context.Context, a provider.Adapter, key string) (known map[string]int, partial map[string]string) {
-	if w, ok := a.(provider.StoredTextsWanter); !ok || !w.WantsStoredTexts() {
+	if w, ok := provider.As[provider.StoredTextsWanter](a, provider.CapStoredTexts); !ok || !w.WantsStoredTexts() {
 		return nil, nil
 	}
 	known, partial, err := s.storedTexts(ctx, key)

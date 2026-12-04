@@ -54,7 +54,7 @@ func (s *Space) pendingActionHandler(ctx context.Context, sessionKey string) (st
 	if err != nil {
 		return store.Session{}, store.Account{}, nil, nil, "", err
 	}
-	h, ok := adapter.(provider.PendingActionHandler)
+	h, ok := provider.As[provider.PendingActionHandler](adapter, provider.CapPendingActions)
 	if !ok || !h.SupportsPendingActions() {
 		return store.Session{}, store.Account{}, nil, nil, "", protocol.Unsupported("this provider does not support in-page confirmation cards").
 			Because(protocol.ReasonProviderUnavailable)

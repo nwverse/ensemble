@@ -19,7 +19,7 @@ func (s *Space) AccountMachine(ctx context.Context, id string) (machineID, backe
 	if !ok {
 		return "", ""
 	}
-	m, ok := adapter.(provider.MachineBound)
+	m, ok := provider.As[provider.MachineBound](adapter, provider.CapMachine)
 	if !ok {
 		return "", ""
 	}
@@ -41,7 +41,7 @@ func (s *Space) OpenAccountBrowser(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	opener, ok := adapter.(provider.BrowserOpener)
+	opener, ok := provider.As[provider.BrowserOpener](adapter, provider.CapBrowserOpen)
 	if !ok {
 		return protocol.Unsupported("this account does not run in a computer browser")
 	}

@@ -262,7 +262,7 @@ func (s *Space) refreshQuota(ctx context.Context, accountID string, adapter prov
 	if accountID == "" || cred == "" {
 		return
 	}
-	qr, ok := adapter.(provider.QuotaReader)
+	qr, ok := provider.As[provider.QuotaReader](adapter, provider.CapQuota)
 	if !ok {
 		if force {
 			s.clearExhaustedQuota(accountID)

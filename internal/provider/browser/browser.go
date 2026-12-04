@@ -414,7 +414,42 @@ var (
 	_ provider.StartSupporter       = (*Adapter)(nil)
 	_ provider.PendingActionHandler = (*Adapter)(nil)
 	_ provider.StoredTextsWanter    = (*Adapter)(nil)
+	_ provider.Provider             = (*Adapter)(nil)
+	_ provider.CapabilityDeclarer   = (*Adapter)(nil)
+	_ provider.Describer            = (*Adapter)(nil)
 )
+
+// Capabilities declares what a browser-backed provider offers: exactly the capability interfaces Adapter has (its
+// tests check the two agree), written out so that a capability is offered because it was decided. It is one list for
+// every site, since they share the type; what a site cannot do it turns off with its Supports* answers (SupportsStart,
+// SupportsModels, SupportsBoxState, SupportsComputer, MountsRepos, …), which the core keeps asking.
+func (a *Adapter) Capabilities() []provider.Capability {
+	return []provider.Capability{
+		provider.CapQuota,
+		provider.CapBoxState,
+		provider.CapComputer,
+		provider.CapStart,
+		provider.CapStartOptions,
+		provider.CapModels,
+		provider.CapPendingActions,
+		provider.CapStoredTexts,
+		provider.CapCredentialPin,
+		provider.CapCredentialForget,
+		provider.CapMachine,
+		provider.CapBrowserOpen,
+		provider.CapBrowserMachines,
+		provider.CapIdleTabs,
+		provider.CapRepos,
+		provider.CapMCPRead,
+		provider.CapMCPSettings,
+	}
+}
+
+// Describe is how a browser-backed provider introduces itself, by its site's label; provider.Describe fills in its
+// name, connection and capabilities.
+func (a *Adapter) Describe() provider.Descriptor {
+	return provider.Descriptor{Label: a.site.Label, Origin: provider.OriginBuiltin}
+}
 
 // WantsStoredTexts reports whether the site reads long messages in parts and so wants to know what is stored of them
 // (provider.ListOptions.Known and Partial): Gemini Tasks only.

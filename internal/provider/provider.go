@@ -361,7 +361,7 @@ type ModelSupporter interface {
 
 // SupportsModels reports whether a can discover and select models.
 func SupportsModels(a Adapter) bool {
-	if _, ok := a.(ModelLister); !ok {
+	if _, ok := As[ModelLister](a, CapModels); !ok {
 		return false
 	}
 	if ms, ok := a.(ModelSupporter); ok {
@@ -437,7 +437,7 @@ type PendingActionHandler interface {
 
 // SupportsPendingActions reports whether a can inspect and resolve in-page pending confirmation cards.
 func SupportsPendingActions(a Adapter) bool {
-	h, ok := a.(PendingActionHandler)
+	h, ok := As[PendingActionHandler](a, CapPendingActions)
 	return ok && h.SupportsPendingActions()
 }
 
@@ -451,7 +451,7 @@ type StartSupporter interface {
 // CanStart reports whether a can open a new session with its first message (SessionCreator, and SupportsStart when
 // it tells).
 func CanStart(a Adapter) bool {
-	if _, ok := a.(SessionCreator); !ok {
+	if _, ok := As[SessionCreator](a, CapStart); !ok {
 		return false
 	}
 	if ss, ok := a.(StartSupporter); ok {

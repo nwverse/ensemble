@@ -53,7 +53,7 @@ func (s *Space) SettleUnconfirmed(ctx context.Context, sessionKey, next string) 
 	}
 	_, _ = s.syncAccount(ctx, sess.AccountID, sessionKey, false, true)
 	adapter, _ := s.club.opts.Registry.Get(sess.Provider)
-	if _, isConfirmer := adapter.(provider.SendConfirmer); isConfirmer {
+	if _, isConfirmer := provider.As[provider.SendConfirmer](adapter, provider.CapConfirmSend); isConfirmer {
 		for _, r := range rows {
 			s.confirm(ctx, r.ClientID, sess)
 		}

@@ -109,9 +109,27 @@ func New(o Options) (*Adapter, error) {
 }
 
 var (
-	_ provider.Adapter       = (*Adapter)(nil)
-	_ provider.HistoryWanter = (*Adapter)(nil)
+	_ provider.Adapter            = (*Adapter)(nil)
+	_ provider.HistoryWanter      = (*Adapter)(nil)
+	_ provider.Provider           = (*Adapter)(nil)
+	_ provider.CapabilityDeclarer = (*Adapter)(nil)
+	_ provider.Describer          = (*Adapter)(nil)
 )
+
+// Capabilities declares what muse2api offers: exactly the capability interfaces its type has (its tests check the
+// two agree), written out so that a capability is offered because it was decided, not because a method happened to
+// match an interface. It answers through a Groq adapter but keeps that adapter's tools to itself: the server speaks
+// only plain chat.
+func (a *Adapter) Capabilities() []provider.Capability {
+	return []provider.Capability{
+		provider.CapHistory,
+	}
+}
+
+// Describe is how muse2api introduces itself; provider.Describe fills in its name, connection and capabilities.
+func (a *Adapter) Describe() provider.Descriptor {
+	return provider.Descriptor{Label: "Muse2API", Origin: provider.OriginBuiltin}
+}
 
 func (a *Adapter) Name() string       { return Name }
 func (a *Adapter) Connection() string { return protocol.ConnectionServer }

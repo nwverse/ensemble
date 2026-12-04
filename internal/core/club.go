@@ -221,7 +221,10 @@ func (c *Club) after(d time.Duration, f func()) {
 	c.timers[t] = struct{}{}
 }
 
-// Close stops polling, follow-ups and watches, waits for those running, then runs Options.OnClose.
+// Close stops polling, follow-ups and watches, waits for those running, then runs Options.OnClose and closes the
+// registry's providers that hold something open (an out-of-process plugin's program), so a plugin stops with the club.
+// Closing a built-in provider is a no-op, so clubs that share a registry are unaffected; the registry is closed once,
+// however often Close is called, and a plugin closed this way would only start its program again if it were called.
 func (c *Club) Close() {
 	c.stop()
 	c.mu.Lock()
@@ -237,6 +240,10 @@ func (c *Club) Close() {
 	c.onClose.Do(func() {
 		if c.opts.OnClose != nil {
 			c.opts.OnClose()
+		}
+		// The club is going away whatever a provider answers, so a provider that fails to close is only logged.
+		if err := c.opts.Registry.Close(); err != nil {
+			c.opts.Log.Warn("closing providers", "err", err)
 		}
 	})
 }

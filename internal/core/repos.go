@@ -25,7 +25,7 @@ func (s *Space) repoMounter(ctx context.Context, id string) (provider.RepoMounte
 	if err != nil {
 		return nil, "", err
 	}
-	m, ok := adapter.(provider.RepoMounter)
+	m, ok := provider.As[provider.RepoMounter](adapter, provider.CapRepos)
 	if !ok || !m.MountsRepos() {
 		return nil, "", protocol.Unsupported("这个账号的 Agent 没有可挂载的仓库")
 	}

@@ -1,0 +1,118 @@
+package providers_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/provider/browser"
+	"github.com/nwverse/ensemble/internal/provider/cue"
+	"github.com/nwverse/ensemble/internal/provider/echo"
+	"github.com/nwverse/ensemble/internal/provider/grokbot"
+	"github.com/nwverse/ensemble/internal/provider/groq"
+	"github.com/nwverse/ensemble/internal/provider/muse2api"
+)
+
+// builtins is one of every provider compiled into Ensemble. Nothing here calls a service: the browser providers get
+// no driver at all, which is enough to ask what they are.
+func builtins(t *testing.T) []provider.Provider {
+	t.Helper()
+	m, err := muse2api.New(muse2api.Options{URL: "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), groq.New(groq.Options{}), m,
+		echo.New()}
+	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
+		out = append(out, browser.New(site, nil))
+	}
+	return out
+}
+
+// A built-in provider declares exactly the capabilities its type has, so that As answers for it just as the bare type
+// assertion it replaced did: a capability left out of the list would silently switch a feature off, and one named
+// without its interface would never be found.
+func TestBuiltinsDeclareWhatTheyImplement(t *testing.T) {
+	for _, a := range builtins(t) {
+		d, ok := a.(provider.CapabilityDeclarer)
+		if !ok {
+			t.Errorf("%s does not declare its capabilities", a.Name())
+			continue
+		}
+		declared, implemented := d.Capabilities(), provider.Implemented(a)
+		if !slices.Equal(declared, implemented) {
+			t.Errorf("%s declares %v, implements %v", a.Name(), declared, implemented)
+		}
+		for _, c := range declared {
+			if _, ok := provider.Lookup(c); !ok {
+				t.Errorf("%s declares %q, which is not in the catalog", a.Name(), c)
+			}
+		}
+		if _, ok := a.(provider.Describer); !ok {
+			t.Errorf("%s does not describe itself", a.Name())
+		}
+	}
+}
+
+// What each built-in provider can use now. It is the survey of what the services can do, as the core sees it: a
+// change here is a change in what the owner is offered, and should be deliberate.
+func TestBuiltinsEffectiveCapabilities(t *testing.T) {
+	type C = provider.Capability
+	browserAlways := []C{provider.CapCredentialPin, provider.CapCredentialForget, provider.CapMachine,
+		provider.CapBrowserOpen, provider.CapBrowserMachines, provider.CapIdleTabs}
+	want := map[string][]C{
+		"cue": {provider.CapMCPRead},
+		"grok_bot": {provider.CapQuota, provider.CapBoxState, provider.CapConfirmSend, provider.CapLiveState,
+			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin},
+		"groq":     {provider.CapTools, provider.CapHistory},
+		"muse2api": {provider.CapHistory},
+		"echo":     {provider.CapConfirmSend, provider.CapLiveState, provider.CapStart},
+		"muse": slices.Concat([]C{provider.CapQuota, provider.CapPendingActions}, browserAlways,
+			[]C{provider.CapMCPSettings}),
+		"claude_duet": slices.Concat([]C{provider.CapQuota}, browserAlways,
+			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings}),
+		"gemini_tasks": slices.Concat([]C{provider.CapQuota, provider.CapBoxState, provider.CapComputer,
+			provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapPendingActions,
+			provider.CapStoredTexts}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings}),
+		"dots": slices.Concat([]C{provider.CapQuota}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings}),
+	}
+	seen := map[string]bool{}
+	for _, a := range builtins(t) {
+		seen[a.Name()] = true
+		w, ok := want[a.Name()]
+		if !ok {
+			t.Errorf("no golden capabilities for %s", a.Name())
+			continue
+		}
+		if got := provider.Effective(a); !slices.Equal(got, w) {
+			t.Errorf("%s: Effective = %v, want %v", a.Name(), got, w)
+		}
+		d := provider.Describe(a)
+		if d.Origin != provider.OriginBuiltin || d.Label == "" {
+			t.Errorf("%s: Describe = %+v", a.Name(), d)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("%s was not built", name)
+		}
+	}
+	// Every provider name built into Ensemble is one of these, so no plugin can stand in for a provider this test
+	// does not cover.
+	for _, name := range provider.Builtin {
+		if !seen[name] {
+			t.Errorf("built-in %s is not covered", name)
+		}
+	}
+}
+
+func TestBuiltinLabels(t *testing.T) {
+	want := map[string]string{"cue": "Cue (Manus)", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
+		"echo": "Echo", "muse": browser.SiteMuse.Label, "claude_duet": browser.SiteClaudeDuet.Label,
+		"gemini_tasks": browser.SiteGeminiTasks.Label, "dots": browser.SiteDots.Label}
+	for _, a := range builtins(t) {
+		if got := provider.Describe(a).Label; got != want[a.Name()] {
+			t.Errorf("%s: label %q, want %q", a.Name(), got, want[a.Name()])
+		}
+	}
+}

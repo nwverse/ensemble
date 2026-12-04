@@ -626,7 +626,7 @@ func (s *Space) Send(ctx context.Context, p protocol.SendParams) (protocol.Messa
 }
 
 func wantsHistory(a provider.Adapter) bool {
-	h, ok := a.(provider.HistoryWanter)
+	h, ok := provider.As[provider.HistoryWanter](a, provider.CapHistory)
 	return ok && h.WantsHistory()
 }
 
@@ -737,7 +737,7 @@ func cmpOr(a, b string) string {
 // refresh swaps a refused credential once, shared by every caller that hit it: when another caller already stored
 // a fresh one that is answered; a refused refresh answers "".
 func (s *Space) refresh(ctx context.Context, accountID string, adapter provider.Adapter, used string) string {
-	r, ok := adapter.(provider.CredentialRefresher)
+	r, ok := provider.As[provider.CredentialRefresher](adapter, provider.CapCredentialRefresh)
 	if !ok {
 		return ""
 	}
@@ -808,7 +808,7 @@ func (s *Space) followUp(sess store.Session) {
 // goes idle after a change, after the watch limit, or when the club closes; the follow-ups stay as the fallback.
 func (s *Space) watchReply(sess store.Session) {
 	adapter, _ := s.club.opts.Registry.Get(sess.Provider)
-	w, ok := adapter.(provider.Watcher)
+	w, ok := provider.As[provider.Watcher](adapter, provider.CapWatch)
 	if !ok || s.club.opts.WatchLimit < 0 {
 		return
 	}
@@ -854,7 +854,7 @@ func (s *Space) watchReply(sess store.Session) {
 // again.
 func (s *Space) confirmLater(row store.Outbox, sess store.Session) {
 	adapter, _ := s.club.opts.Registry.Get(sess.Provider)
-	if _, ok := adapter.(provider.SendConfirmer); !ok {
+	if _, ok := provider.As[provider.SendConfirmer](adapter, provider.CapConfirmSend); !ok {
 		return
 	}
 	for _, d := range s.club.opts.FollowUps {
@@ -868,7 +868,7 @@ func (s *Space) confirm(ctx context.Context, clientID string, sess store.Session
 		return
 	}
 	adapter, _ := s.club.opts.Registry.Get(sess.Provider)
-	c, isConfirmer := adapter.(provider.SendConfirmer)
+	c, isConfirmer := provider.As[provider.SendConfirmer](adapter, provider.CapConfirmSend)
 	cred, found, err := s.vault.Get(ctx, sess.AccountID)
 	if !isConfirmer || err != nil || !found {
 		return
@@ -1275,7 +1275,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 	}
 	if oldCred != "" && s.club != nil && s.club.opts.Registry != nil {
 		if adapter, ok := s.club.opts.Registry.Get(acct.Provider); ok {
-			if fg, ok := adapter.(provider.CredentialForgetter); ok {
+			if fg, ok := provider.As[provider.CredentialForgetter](adapter, provider.CapCredentialForget); ok {
 				fg.ForgetCredential(oldCred)
 			}
 		}

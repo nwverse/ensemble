@@ -52,7 +52,26 @@ func New(o Options) *Adapter {
 	return &Adapter{client: o.Client, origin: strings.TrimRight(o.Origin, "/")}
 }
 
-var _ provider.Adapter = (*Adapter)(nil)
+var (
+	_ provider.Adapter            = (*Adapter)(nil)
+	_ provider.Provider           = (*Adapter)(nil)
+	_ provider.CapabilityDeclarer = (*Adapter)(nil)
+	_ provider.Describer          = (*Adapter)(nil)
+)
+
+// Capabilities declares what Cue offers: exactly the capability interfaces its type has (its tests check the two
+// agree), written out so that a capability is offered because it was decided, not because a method happened to match
+// an interface.
+func (a *Adapter) Capabilities() []provider.Capability {
+	return []provider.Capability{
+		provider.CapMCPRead,
+	}
+}
+
+// Describe is how Cue introduces itself; provider.Describe fills in its name, connection and capabilities.
+func (a *Adapter) Describe() provider.Descriptor {
+	return provider.Descriptor{Label: "Cue (Manus)", Origin: provider.OriginBuiltin}
+}
 
 func (a *Adapter) Name() string       { return Name }
 func (a *Adapter) Connection() string { return protocol.ConnectionServer }

@@ -101,7 +101,31 @@ var (
 	_ provider.Watcher             = (*Adapter)(nil)
 	_ provider.DeviceLogin         = (*Adapter)(nil)
 	_ provider.QuotaReader         = (*Adapter)(nil)
+	_ provider.BoxStater           = (*Adapter)(nil)
+	_ provider.Provider            = (*Adapter)(nil)
+	_ provider.CapabilityDeclarer  = (*Adapter)(nil)
+	_ provider.Describer           = (*Adapter)(nil)
 )
+
+// Capabilities declares what Grok Bot offers: exactly the capability interfaces its type has (its tests check the two
+// agree), written out so that a capability is offered because it was decided, not because a method happened to match
+// an interface.
+func (a *Adapter) Capabilities() []provider.Capability {
+	return []provider.Capability{
+		provider.CapQuota,
+		provider.CapBoxState,
+		provider.CapConfirmSend,
+		provider.CapLiveState,
+		provider.CapCredentialRefresh,
+		provider.CapWatch,
+		provider.CapDeviceLogin,
+	}
+}
+
+// Describe is how Grok Bot introduces itself; provider.Describe fills in its name, connection and capabilities.
+func (a *Adapter) Describe() provider.Descriptor {
+	return provider.Descriptor{Label: "Grok Bot", Origin: provider.OriginBuiltin}
+}
 
 func (a *Adapter) Name() string       { return Name }
 func (a *Adapter) Connection() string { return protocol.ConnectionServer }

@@ -83,7 +83,7 @@ func (s *Space) OpenMCPSettings(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	opener, ok := adapter.(provider.MCPSettingsOpener)
+	opener, ok := provider.As[provider.MCPSettingsOpener](adapter, provider.CapMCPSettings)
 	if !ok || !s.CanOpenMCPSettings(acct.Provider) {
 		return protocol.Unsupported("这个账号的 Agent 不能在电脑浏览器里打开连接器设置页")
 	}
@@ -113,7 +113,7 @@ func (s *Space) mcpReader(providerName string) (provider.Adapter, provider.MCPCo
 	if err != nil {
 		return nil, nil, false
 	}
-	r, ok := adapter.(provider.MCPConnectorReader)
+	r, ok := provider.As[provider.MCPConnectorReader](adapter, provider.CapMCPRead)
 	if !ok {
 		return adapter, nil, false
 	}
@@ -133,6 +133,6 @@ func (s *Space) CanOpenMCPSettings(providerName string) bool {
 	if !ok {
 		return false
 	}
-	_, opener := adapter.(provider.MCPSettingsOpener)
+	_, opener := provider.As[provider.MCPSettingsOpener](adapter, provider.CapMCPSettings)
 	return opener
 }

@@ -53,11 +53,30 @@ type session struct {
 func New() *Provider { return &Provider{accounts: map[string]*account{}, sends: map[string]int{}} }
 
 var (
-	_ provider.Adapter        = (*Provider)(nil)
-	_ provider.SendConfirmer  = (*Provider)(nil)
-	_ provider.LiveStater     = (*Provider)(nil)
-	_ provider.SessionCreator = (*Provider)(nil)
+	_ provider.Adapter            = (*Provider)(nil)
+	_ provider.SendConfirmer      = (*Provider)(nil)
+	_ provider.LiveStater         = (*Provider)(nil)
+	_ provider.SessionCreator     = (*Provider)(nil)
+	_ provider.Provider           = (*Provider)(nil)
+	_ provider.CapabilityDeclarer = (*Provider)(nil)
+	_ provider.Describer          = (*Provider)(nil)
 )
+
+// Capabilities declares what echo offers: exactly the capability interfaces its type has (its tests check the two
+// agree), written out so that a capability is offered because it was decided, not because a method happened to match
+// an interface.
+func (p *Provider) Capabilities() []provider.Capability {
+	return []provider.Capability{
+		provider.CapConfirmSend,
+		provider.CapLiveState,
+		provider.CapStart,
+	}
+}
+
+// Describe is how echo introduces itself; provider.Describe fills in its name, connection and capabilities.
+func (p *Provider) Describe() provider.Descriptor {
+	return provider.Descriptor{Label: "Echo", Origin: provider.OriginBuiltin}
+}
 
 func (p *Provider) Name() string       { return Name }
 func (p *Provider) Connection() string { return protocol.ConnectionServer }

@@ -24,7 +24,7 @@ func browserMachineKey(adapter provider.Adapter, cred string) string {
 	if adapter == nil || adapter.Connection() != protocol.ConnectionBrowser {
 		return ""
 	}
-	mb, ok := adapter.(provider.MachineBound)
+	mb, ok := provider.As[provider.MachineBound](adapter, provider.CapMachine)
 	if !ok {
 		return ""
 	}

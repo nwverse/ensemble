@@ -175,7 +175,7 @@ func (s *Space) AccountBoxState(ctx context.Context, accountID string) (provider
 	if err != nil {
 		return provider.BoxState{}, false, nil
 	}
-	bs, ok := adapter.(provider.BoxStater)
+	bs, ok := provider.As[provider.BoxStater](adapter, provider.CapBoxState)
 	if !ok {
 		return provider.BoxState{}, false, nil
 	}
@@ -216,7 +216,7 @@ func (s *Space) SupportsAccountComputer(ctx context.Context, accountID string) b
 	if err != nil {
 		return false
 	}
-	cr, ok := adapter.(provider.ComputerRunner)
+	cr, ok := provider.As[provider.ComputerRunner](adapter, provider.CapComputer)
 	return ok && cr.SupportsComputer()
 }
 
@@ -230,7 +230,7 @@ func (s *Space) RunAccountComputer(ctx context.Context, accountID, command strin
 	if err != nil {
 		return provider.ComputerRunResult{}, err
 	}
-	cr, ok := adapter.(provider.ComputerRunner)
+	cr, ok := provider.As[provider.ComputerRunner](adapter, provider.CapComputer)
 	if !ok || !cr.SupportsComputer() {
 		return provider.ComputerRunResult{}, protocol.Unsupported("this account does not have a dedicated remote computer runner")
 	}
