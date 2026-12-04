@@ -111,7 +111,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	var hubScopes atomic.Pointer[[]string]
 	hubScopes.Store(&[]string{})
 	panel := newTaskPanel(club, driver, hubTodoAPI(func() hubAPI { return *hubCreds.Load() }, func() []string { return *hubScopes.Load() }), "")
-	tool := toolsHandler(club, driver, panel)
+	var eventsOK atomic.Bool
+	waits := newWaitWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
+	tool := toolsHandler(club, driver, panel, waits)
 	return ext.Program{
 		ID:       ID,
 		Version:  version,
@@ -130,12 +132,16 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			hubCreds.Store(&hubAPI{URL: init.Hub.URL, Token: init.Hub.Token})
 			scopes := slices.Clone(init.Hub.Scopes)
 			hubScopes.Store(&scopes)
+			eventsOK.Store(eventsGranted(init.Granted, scopes))
 			var panelDone chan struct{}
 			if cfg.taskPanelEnabled() {
 				panel.setPath(panelStatePath(cmp.Or(init.Info().DataDir, ext.Env().Data)))
 				panelDone = make(chan struct{})
 				go panel.run(ctx, panelDone)
 			}
+			waits.setPath(waitStatePath(cmp.Or(init.Info().DataDir, ext.Env().Data)))
+			waitsDone := make(chan struct{})
+			go waits.run(ctx, waitsDone)
 			if cfg.browserProvidersEnabled() {
 				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteDots} {
 					if _, ok := club.Registry().Get(site.Provider); !ok {
@@ -190,7 +196,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			sub := club.Subscribe(core.DefaultSpace)
 			note.seed(ctx) // the log of alerts starts now: what waits already is remembered, not alerted
 			go note.run(ctx)
-			go forward(ctx, sub, hub, club, bridgeDone, note, panel, panelDone)
+			go forward(ctx, sub, hub, club, bridgeDone, note, panel, panelDone, waits, waitsDone)
 			// The connector as the manifest has it: the hub wants the program to say it has it.
 			var m struct {
 				Contributes struct {
@@ -237,7 +243,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 
 // forward sends the space's changes to the hub until the program ends, then closes the club. A change also redraws
 // the extension's pages where they are on screen (the hub coalesces these).
-func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *core.Club, bridgeDone <-chan struct{}, note *notifier, panel *taskPanel, panelDone <-chan struct{}) {
+func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *core.Club, bridgeDone <-chan struct{}, note *notifier, panel *taskPanel, panelDone <-chan struct{}, waits *waitWatch, waitsDone <-chan struct{}) {
 	defer club.Close()
 	defer sub.Close()
 	for {
@@ -250,6 +256,7 @@ func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *co
 			if panelDone != nil {
 				<-panelDone // and the task panel's runs are no longer looked at
 			}
+			<-waitsDone // nor the sessions waiting for confirmation
 			return
 		case <-sub.Ready():
 			for _, e := range sub.Take() {
@@ -260,6 +267,7 @@ func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *co
 			}
 			note.poke(ctx)
 			panel.poke()
+			waits.poke()
 		}
 	}
 }

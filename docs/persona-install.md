@@ -25,6 +25,24 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.26 adds
+
+- **A session waiting for confirmation is told at once.** When a session turns to waiting (a confirmation card on
+  its page, a permission or choice card), the Persona conversation that handed it the work (`club_agent_start`,
+  `club_agent_send`, or a choice sent back with `club_agent_action_resolve`: the calling conversation's id the hub puts
+  on `tools.call`) is woken with the hub's `assistant.event` (severity `warning`, key
+  `ensemble.waiting:<session_key>`). The event carries `session_key`, the session's title, the card's summary (and
+  command or options when the page could be read), `card_fingerprint`, `safe_eligible` and the `todo_id` the work was
+  handed with. A session no conversation handed work to (active within the last 6 hours), or whose conversation is gone
+  (`not_found`), or when `assistant.events` is not granted, gets a phone alert through the hub's notify route instead
+  (the service's name only, nothing of the chat). Each `card_fingerprint` is told once; a waiting state whose card
+  could not be read is told once until the session leaves waiting; a card handled and followed by a new one is told
+  again. Origins and what was told are kept in `wait-notify.json` in the extension's data directory.
+  - **New permission `assistant.events`**: an upgrade asks for consent again.
+  - `engines.persona` is now `>=202612010000`: hubs built from 2026-12-01 know `assistant.events` and route
+    `assistant.event` to a `conversation_id` (nwverse/persona#18969, merged 2026-11-30). An older hub refuses the
+    install, since it does not know the permission.
+
 ## What 0.7.25 adds
 
 - **Choices at the end of a reply are a pending action.** Muse's web page draws its quick replies as plain lines at

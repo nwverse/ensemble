@@ -59,10 +59,11 @@ type tools struct {
 	club    *core.Club
 	browser browser.Driver
 	panel   *taskPanel // nil: work handed out is not shown on Persona's to-do list
+	waits   *waitWatch // nil: a session waiting for confirmation is not told to the conversation that handed it work
 }
 
-func toolsHandler(club *core.Club, drv browser.Driver, panel *taskPanel) ext.Handler {
-	t := &tools{club: club, browser: drv, panel: panel}
+func toolsHandler(club *core.Club, drv browser.Driver, panel *taskPanel, waits *waitWatch) ext.Handler {
+	t := &tools{club: club, browser: drv, panel: panel, waits: waits}
 	return ext.Methods{
 		"status":           ext.Method(t.status),
 		"tools.list":       ext.Method(func(context.Context, wire.ConnectorParams) (wire.ConnectorTools, error) { return readTools, nil }),
@@ -1301,6 +1302,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		res, err := t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend)
 		if err == nil {
 			t.panel.dispatch(ctx, a.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
+			t.waits.origin(a.SessionKey, string(p.ConversationID), a.TodoID)
 		}
 		return res, err
 	case toolStart:
@@ -1383,6 +1385,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		}
 		if json.Unmarshal(res, &started) == nil && started.SessionKey != "" {
 			t.panel.dispatch(ctx, started.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
+			t.waits.origin(started.SessionKey, string(p.ConversationID), a.TodoID)
 		}
 		return wire.ConnectorCallResult{Text: "已新开会话：" + string(res)}, nil
 	case toolInterrupt:

@@ -341,6 +341,7 @@ func (t *tools) actionResolveDo(ctx context.Context, p wire.ConnectorDoParams) (
 		out, err := t.sendAuthorized(ctx, space, sess, reply, p.RequestID, "已选「"+optionLabel(snap, decision)+"」，作为回复发出。")
 		if err == nil {
 			t.panel.dispatch(ctx, sess.SessionKey, clientID(p.RequestID), "", reply)
+			t.waits.origin(sess.SessionKey, string(p.ConversationID), "")
 		}
 		return out, err
 	}

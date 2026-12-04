@@ -1359,14 +1359,15 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 		}
 	}
 	// v0.6.0 (build 202611160608) is the first stable hub with the catalog capability, fallback, inbox_item pages
-	// and push_level; checked against the hub's release index and git history when this was written.
-	if m.Engines.Persona != ">=202611160608" || m.Engines.Protocol != 1 {
+	// and push_level; 0.7.26 raises it to builds from 2026-12-01, which know the assistant.events permission and route
+	// assistant.event to a conversation_id (nwverse/persona#18969, merged 2026-11-30).
+	if m.Engines.Persona != ">=202612010000" || m.Engines.Protocol != 1 {
 		t.Errorf("engines: %+v", m.Engines)
 	}
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.25" {
+	if pac.Version() != "0.7.26" {
 		t.Errorf("version %s", pac.Version())
 	}
 }
