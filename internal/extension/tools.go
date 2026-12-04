@@ -674,7 +674,11 @@ type readMessage struct {
 	// returned, so there is no next_offset for the rest: read it again later.
 	IncompleteAtSource bool   `json:"incomplete_at_source,omitempty"`
 	Text               string `json:"text"`
-	Status             string `json:"local_status,omitempty"`
+	// Status is a send not echoed yet: pending, claimed, unconfirmed, sent or failed (never delivered); Error its
+	// code and Note, for a failed one, what to tell the user.
+	Status string `json:"local_status,omitempty"`
+	Error  string `json:"local_error,omitempty"`
+	Note   string `json:"local_note,omitempty"`
 }
 
 // readResult is club_agent_read's answer; messages come last so a cut further down the line keeps the rest.
@@ -783,6 +787,8 @@ func (t *tools) read(ctx context.Context, a readArgs) (wire.ConnectorCallResult,
 		scrapeCut, fullChars := false, 0
 		for _, b := range m.Blocks {
 			switch {
+			case m.Local != nil && b.Kind == core.SendFailedNoticeKind:
+				continue // said by local_status / local_note
 			case b.Text != "":
 				parts = append(parts, b.Text)
 			case b.Summary != "":
@@ -812,7 +818,10 @@ func (t *tools) read(ctx context.Context, a readArgs) (wire.ConnectorCallResult,
 		rm.IncompleteAtSource = scrapeCut
 		hasMoreText = hasMoreText || rm.NextOffset != nil
 		if m.Local != nil {
-			rm.Status = m.Local.Status
+			rm.Status, rm.Error = m.Local.Status, m.Local.Error
+			if m.Local.Status == protocol.LocalFailed {
+				rm.Note = core.SendFailedNotice(m.Local.Error) + "（不会自动重发；要不要重发由用户决定。）"
+			}
 		}
 		msgs = append(msgs, rm)
 	}

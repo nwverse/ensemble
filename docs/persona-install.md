@@ -25,6 +25,23 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.37 adds
+
+- **A send that never went out shows where it was sent, and says it failed.** `agentsrc.messages` and
+  `club_agent_read` put the sends not echoed yet (`local:<client id>`) among the session's messages by time, on the
+  page whose time they fall in, instead of after the newest message: a failed send of last week no longer sits at the
+  bottom of the chat looking as if it had just gone out. A failed one (`local.status: "failed"`, `local.error` its
+  code) also carries a second text block (`kind: "send_failed"`) that says 「⚠️ 发送失败：这条消息没有发出去…」, so an
+  app that does not read `local.status` yet still shows it as not sent; `club_agent_read` gives `local_status`,
+  `local_error` and `local_note` instead of that block. A send the owner cancelled is no longer listed.
+- `agentsrc.delete_message` also removes a failed send (what `club.outbox.dismiss` does), so the app's Delete takes a
+  failed message out of the chat; a send already cancelled, sent or still unconfirmed is refused as before.
+- **A send that fails with nobody waiting is told.** A send that fails after its sender had its answer (a send that
+  goes out after a restart, an unconfirmed send the service or a later check finds not delivered) wakes the Persona
+  conversation that handed the session work (`assistant.event`, key `ensemble.send_failed:<client id>`), or alerts
+  the phone without the message's words when there is none. It is never sent again by itself.
+- No new permissions.
+
 ## What 0.7.36 adds
 
 - **ChatGPT Work and ChatGPT chat, next to Dots.** One ChatGPT login is now three entries: **ChatGPT Dots** (as

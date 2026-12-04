@@ -399,46 +399,54 @@ func (w *waitWatch) toldLocked(seen *waitSeen, fp string) bool {
 // tell wakes the origin conversation, or alerts the phone. ok: it went; giveUp (when not ok): trying again changes
 // nothing.
 func (w *waitWatch) tell(ctx context.Context, org waitOrigin, card waitCard) (ok, giveUp bool) {
+	label := providerName("zh", card.Provider)
+	sum := sha256.Sum256([]byte(card.SessionKey + "\x00" + card.CardFingerprint))
+	alert := notification{ID: "ensemble-wait-" + hex.EncodeToString(sum[:8]), Title: label + " 在等你确认",
+		Body: label + " 的一个会话停在确认卡上，打开 Persona 看看要不要放行。", Level: "time-sensitive"}
+	return w.deliver(ctx, org, waitEvent(org, card), alert, "waiting session", card.SessionKey)
+}
+
+// deliver sends ev to the origin conversation, or alert to the phone when there is none (or it is gone, or events
+// are not granted). what names the occasion in the log. ok: it went; giveUp (when not ok): trying again changes
+// nothing.
+func (w *waitWatch) deliver(ctx context.Context, org waitOrigin, ev wire.AssistantEventParams, alert notification, what, sessionKey string) (ok, giveUp bool) {
 	if org.ConversationID != "" {
 		if send := w.event(); send != nil {
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			res, err := send(cctx, waitEvent(org, card))
+			res, err := send(cctx, ev)
 			cancel()
 			if err == nil {
-				w.log.Info("waiting session: conversation told", "session", card.SessionKey, "delivery", res.Delivery)
+				w.log.Info(what+": conversation told", "session", sessionKey, "delivery", res.Delivery)
 				return true, false
 			}
 			var e *ext.Error
 			if errors.As(err, &e) {
 				switch e.Code {
 				case wire.AssistantErrorCodeNotFound, wire.ErrorCodePermissionDenied, wire.AssistantErrorCodeInvalidParams:
-					w.log.Warn("waiting session: conversation not told, alerting the phone", "session", card.SessionKey, "code", e.Code)
-					return w.alert(ctx, card)
+					w.log.Warn(what+": conversation not told, alerting the phone", "session", sessionKey, "code", e.Code)
+					return w.alert(ctx, alert, what)
 				}
 			}
-			w.log.Warn("waiting session: conversation not told yet", "session", card.SessionKey, "err", err)
+			w.log.Warn(what+": conversation not told yet", "session", sessionKey, "err", err)
 			return false, false
 		}
 	}
-	return w.alert(ctx, card)
+	return w.alert(ctx, alert, what)
 }
 
-// alert sends the phone alert: the service and that a card waits, nothing of the chat (it shows on a lock screen).
-func (w *waitWatch) alert(ctx context.Context, card waitCard) (ok, giveUp bool) {
+// alert sends a phone alert: the service and what happened, nothing of the chat (it shows on a lock screen).
+func (w *waitWatch) alert(ctx context.Context, n notification, what string) (ok, giveUp bool) {
 	if w.push == nil {
 		return false, true
 	}
-	label := providerName("zh", card.Provider)
-	sum := sha256.Sum256([]byte(card.SessionKey + "\x00" + card.CardFingerprint))
-	err := w.push(ctx, notification{ID: "ensemble-wait-" + hex.EncodeToString(sum[:8]), Title: label + " 在等你确认",
-		Body: label + " 的一个会话停在确认卡上，打开 Persona 看看要不要放行。", Level: "time-sensitive"})
+	err := w.push(ctx, n)
 	if err == nil {
 		return true, false
 	}
 	if errors.Is(err, errNoHubAccess) {
 		return false, true
 	}
-	w.log.Warn("waiting session: alert not sent", "err", err)
+	w.log.Warn(what+": alert not sent", "err", err)
 	return false, false
 }
 

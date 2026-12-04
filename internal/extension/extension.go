@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
 	"github.com/nwverse/ensemble/internal/provider/web"
 	"github.com/nwverse/ensemble/internal/runtime"
+	"github.com/nwverse/ensemble/internal/store"
 )
 
 // ID is the extension's id; Contribution is its agent_sources contribution, the prefix of its session ids in
@@ -152,6 +153,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			waits.setPath(waitStatePath(cmp.Or(init.Info().DataDir, ext.Env().Data)))
 			waitsDone := make(chan struct{})
 			go waits.run(ctx, waitsDone)
+			club.SetSendFailed(func(space string, row store.Outbox) { waits.sendFailed(ctx, space, row) })
 			if cfg.browserProvidersEnabled() {
 				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
 					if _, ok := club.Registry().Get(site.Provider); !ok {

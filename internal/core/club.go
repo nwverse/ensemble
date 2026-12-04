@@ -73,6 +73,8 @@ type Club struct {
 	stop         context.CancelFunc
 	// unreadSync is the UnreadSync in force (SetUnreadSync), "" for the default.
 	unreadSync atomic.Value
+	// sendFailed is SetSendFailed's function, nil for none.
+	sendFailed atomic.Pointer[func(space string, row store.Outbox)]
 
 	mu      sync.Mutex
 	spaces  map[string]*Space
@@ -237,4 +239,15 @@ func (c *Club) Close() {
 			c.opts.OnClose()
 		}
 	})
+}
+
+// SetSendFailed sets who is told of a send that failed after its sender had its answer (a send recovered after a
+// restart, an unconfirmed send the provider or a later check found not delivered), which nobody else sees fail.
+// f must not block; nil tells nobody.
+func (c *Club) SetSendFailed(f func(space string, row store.Outbox)) {
+	if f == nil {
+		c.sendFailed.Store(nil)
+		return
+	}
+	c.sendFailed.Store(&f)
 }

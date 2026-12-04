@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -606,7 +607,7 @@ func TestWatchReadsTheSessionWhenTheProviderPushes(t *testing.T) {
 		t.Fatalf("read %d times", e.p.listedCount()-before)
 	}
 	page, _ := e.space.Messages(ctx, protocol.MessagesParams{SessionKey: SessionKey("grok_bot", a.AccountID, "bot/")})
-	if len(page.Messages) == 0 || page.Messages[0].ExternalID != "m3" {
+	if n := len(page.Messages); n == 0 || page.Messages[n-1].ExternalID != "m3" { // the answer after the send
 		t.Fatalf("%+v", page.Messages)
 	}
 }
@@ -711,6 +712,7 @@ func TestImportKeepsIDsSkipsBrowserAccountsAndSendsNothing(t *testing.T) {
 		t.Fatalf("%+v", list.Sessions)
 	}
 	page, _ := e.space.Messages(ctx, protocol.MessagesParams{SessionKey: key})
+	page.Messages = slices.DeleteFunc(page.Messages, func(m protocol.Message) bool { return m.Local != nil })
 	if page.Messages[0].ExternalID != "e-user" || page.Messages[0].Position != 10 || page.Messages[1].Position != 12 {
 		t.Fatalf("%+v", page.Messages)
 	}

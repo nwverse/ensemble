@@ -294,8 +294,8 @@ func (h *inbox) row(ctx context.Context, space *core.Space, c chat, since int64,
 	return r, nil
 }
 
-// thingOf is the row of a chat: msgs are its newest messages, oldest first, with the sends not echoed yet (Local) at
-// the end. The second answer is the choices the newest reply ends with (the extension's Inbox page draws them).
+// thingOf is the row of a chat: msgs are its newest messages, oldest first, with the sends not echoed yet (Local)
+// among them by time. The second answer is the choices the newest reply ends with (the extension's Inbox page draws them).
 func thingOf(c chat, msgs []protocol.Message, since int64, cfg inboxConfig) (wire.ConnectorInboxThing, []option, string) {
 	s, acct := c.sess, c.acct
 	name := accountNameWithEmail(acct)

@@ -408,16 +408,98 @@ func (s *Space) Messages(ctx context.Context, p protocol.MessagesParams) (protoc
 	if hasMore && len(rows) > 0 {
 		page.NextCursor = encodeCursor(rows[0])
 	}
-	if before == nil {
-		local, err := s.store.LocalMessages(ctx, sess.SessionKey, s.now()-localEchoWindowMs)
-		if err != nil {
-			return protocol.MessagePage{}, err
-		}
-		for _, o := range local {
-			page.Messages = append(page.Messages, localMessage(o))
+	local, err := s.store.LocalMessages(ctx, sess.SessionKey, s.now()-localEchoWindowMs)
+	if err != nil {
+		return protocol.MessagePage{}, err
+	}
+	page.Messages = mergeLocal(page.Messages, pageLocal(local, rows, hasMore, before))
+	return page, nil
+}
+
+// pageLocal is the part of the sends not echoed yet (oldest first) that belongs to a page of stored rows (oldest
+// first): those from the page's oldest row's time on (or from the start, on the last page) and, on a page asked
+// for before a cursor, before the cursor's time. Each send so shows on exactly one page, in time with the stored
+// messages around it, however old it is: a failed send of last week is not the newest message. A send the owner
+// cancelled (agentsrc.delete_message) is not shown at all.
+func pageLocal(local []store.Outbox, rows []store.Message, hasMore bool, before *store.Cursor) []store.Outbox {
+	var out []store.Outbox
+	for _, o := range local {
+		switch {
+		case o.Status == protocol.LocalFailed && o.LastError == CodeCancelled:
+		case hasMore && len(rows) > 0 && o.CreatedAt < rows[0].CreateTimeMs:
+		case before != nil && o.CreatedAt >= before.CreateTimeMs:
+		default:
+			out = append(out, o)
 		}
 	}
-	return page, nil
+	return out
+}
+
+// mergeLocal puts the sends (oldest first) among msgs (oldest first) by time; a send goes after the stored messages
+// of its own millisecond.
+func mergeLocal(msgs []protocol.Message, local []store.Outbox) []protocol.Message {
+	if len(local) == 0 {
+		return msgs
+	}
+	out := make([]protocol.Message, 0, len(msgs)+len(local))
+	i := 0
+	for _, o := range local {
+		for i < len(msgs) && msgs[i].CreateTimeMs <= o.CreatedAt {
+			out = append(out, msgs[i])
+			i++
+		}
+		out = append(out, listedLocalMessage(o))
+	}
+	return append(out, msgs[i:]...)
+}
+
+// CodeCancelled is the error code of a send the owner cancelled before it went out (agentsrc.delete_message).
+const CodeCancelled = "CANCELLED"
+
+// listedLocalMessage is a send as agentsrc.messages lists it. A failed one carries, besides local.status "failed",
+// a second text block that says so: an app that does not read local.status yet (or a hub that drops local.error)
+// still shows it as not sent rather than as a message waiting for its answer.
+func listedLocalMessage(o store.Outbox) protocol.Message {
+	m := localMessage(o)
+	if o.Status == protocol.LocalFailed {
+		m.Blocks = append(m.Blocks, protocol.Block{Type: "text", Kind: SendFailedNoticeKind, Text: SendFailedNotice(o.LastError)})
+	}
+	return m
+}
+
+// SendFailedNoticeKind is the Kind of the block listedLocalMessage adds to a failed send.
+const SendFailedNoticeKind = "send_failed"
+
+// SendFailedNotice is the words of a failed send's notice block.
+func SendFailedNotice(code string) string {
+	why := failedSendWhy(code)
+	if why != "" {
+		why = "（" + why + "）"
+	}
+	return "⚠️ 发送失败：这条消息没有发出去，对方没有收到" + why + "。可以重新发送，或删除这条。"
+}
+
+// failedSendWhy is a failed send's error code in a few words, with the code itself.
+func failedSendWhy(code string) string {
+	words := map[string]string{
+		provider.CodeNotFound:      "当时找不到这个会话",
+		"NOT_PAIRED":               "账号没有连接",
+		provider.CodeAuthFailed:    "账号登录失效",
+		provider.CodeHumanCheck:    "网站要求人工验证",
+		provider.CodeRateLimited:   "发送太频繁或额度用完",
+		provider.CodeUpstreamError: "对方服务出错",
+		provider.CodeBrowserBusy:   "浏览器正忙",
+		"HISTORY_UNAVAILABLE":      "读不到会话历史",
+		CodeUnconfirmedSettled:     "发出后一直没能确认送达，会话里也没有它",
+	}[code]
+	switch {
+	case code == "":
+		return ""
+	case words == "":
+		return "错误码 " + code
+	default:
+		return words + "，错误码 " + code
+	}
 }
 
 func nonNil(b []protocol.Block) []protocol.Block {
@@ -806,6 +888,10 @@ func (s *Space) confirm(ctx context.Context, clientID string, sess store.Session
 	}
 	if changed, _ := s.store.ConfirmOutbox(ctx, clientID, status, code, s.now()); changed {
 		s.notify([]string{sess.SessionKey})
+		if status == protocol.LocalFailed {
+			row.Status, row.LastError = status, code
+			s.sendFailed(row)
+		}
 		if status == protocol.LocalSent {
 			s.sync(ctx, sess.AccountID, sess.SessionKey)
 		}
@@ -832,7 +918,9 @@ func (s *Space) recover(ctx context.Context) error {
 	}
 	for _, row := range pending {
 		if sess, ok, _ := s.store.Session(ctx, row.SessionKey); ok {
-			s.dispatch(ctx, row, sess)
+			if settled := s.dispatch(ctx, row, sess); settled.Status == protocol.LocalFailed {
+				s.sendFailed(settled)
+			}
 			keys = append(keys, row.SessionKey)
 		}
 	}
@@ -842,10 +930,20 @@ func (s *Space) recover(ctx context.Context) error {
 	return nil
 }
 
+// sendFailed tells Options.SendFailed of row, a send that failed with nobody waiting for its answer.
+func (s *Space) sendFailed(row store.Outbox) {
+	s.log().Warn("send failed after its answer", "space", s.name, "session", row.SessionKey, "code", row.LastError)
+	if f := s.club.sendFailed.Load(); f != nil {
+		(*f)(s.name, row)
+	}
+}
+
 // Recover reruns outbox recovery (what opening a space does after a restart).
 func (s *Space) Recover(ctx context.Context) error { return s.recover(ctx) }
 
-// DeleteMessage is agentsrc.delete_message: it cancels a send that has not gone out yet.
+// DeleteMessage is agentsrc.delete_message: it cancels a send that has not gone out yet, and removes one that failed
+// (what club.outbox.dismiss does), so the app's Delete on a failed message takes it out of the chat. A send already
+// cancelled, sent or still unconfirmed is refused.
 func (s *Space) DeleteMessage(ctx context.Context, p protocol.DeleteMessageParams) error {
 	if p.ClientID == "" {
 		return badInput("client_id is required")
@@ -857,6 +955,15 @@ func (s *Space) DeleteMessage(ctx context.Context, p protocol.DeleteMessageParam
 	ok, err := s.store.CancelOutbox(ctx, p.ClientID, sess.SessionKey, s.now())
 	if err != nil {
 		return err
+	}
+	if !ok {
+		if row, found, err := s.store.Outbox(ctx, p.ClientID); err != nil {
+			return err
+		} else if found && row.SessionKey == sess.SessionKey && row.Status == protocol.LocalFailed && row.LastError != CodeCancelled {
+			if ok, err = s.store.DismissOutbox(ctx, p.ClientID, sess.SessionKey); err != nil {
+				return err
+			}
+		}
 	}
 	if !ok {
 		return protocol.Conflict("no pending send with that client_id").Because(protocol.ReasonNotPending)

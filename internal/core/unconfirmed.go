@@ -80,6 +80,8 @@ func (s *Space) SettleUnconfirmed(ctx context.Context, sessionKey, next string) 
 			if ok, _ := s.store.ConfirmOutbox(ctx, r.ClientID, protocol.LocalFailed, CodeUnconfirmedSettled, now); ok {
 				res.Settled++
 				changed = true
+				r.Status, r.LastError, r.UpdatedAt = protocol.LocalFailed, CodeUnconfirmedSettled, now
+				s.sendFailed(r)
 			}
 		default:
 			if !res.Remaining {
