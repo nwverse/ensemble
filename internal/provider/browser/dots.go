@@ -172,6 +172,24 @@ type dotItem struct {
 	// the picture scaled down in the page; "" for none, or when AvatarKey names a picture the Adapter already has.
 	Avatar    string `json:"avatar"`
 	AvatarKey string `json:"avatar_key"`
+	// LastReadAt is when the owner last read the Dot's room, LatestAt when its newest item came (the room preview's
+	// last_read_at and message_preview.latest_item_timestamp); the room is unread in ChatGPT while LatestAt is after
+	// LastReadAt. Either "" leaves its unread state unknown.
+	LastReadAt string `json:"last_read_at"`
+	LatestAt   string `json:"latest_at"`
+}
+
+// dotUnread is a listed Dot's unread state as ChatGPT shows it: 1 while its room's newest item is after its read
+// mark, 0 once read; known is false when the list did not say both.
+func dotUnread(d dotItem) (unread int, known bool) {
+	read, latest := parseTimeMs(d.LastReadAt), parseTimeMs(d.LatestAt)
+	if read <= 0 || latest <= 0 {
+		return 0, false
+	}
+	if latest > read {
+		return 1, true
+	}
+	return 0, true
 }
 
 // dotsAvatarMax bounds one Dot's picture as a data URL (names.ownPictureMax is 64 KB; a 128x128 WebP is about 9 KB;
@@ -264,12 +282,14 @@ func (dotsSite) listSessions(ctx context.Context, a *Adapter, credential string)
 	script := dotsScript(dotsOrigin+"/", map[string]any{"have": have, "max": dotsAvatarMax, "budget": dotsAvatarBudget},
 		dotsAvatarJS+`
     const s = await __session();
-    const t = await __api(s, "/backend-api/tbo?limit=25&include_room_preview=false");
+    const t = await __api(s, "/backend-api/tbo?limit=25&include_room_preview=true");
     const have = new Set(ARGS.have || []);
     let budget = ARGS.budget;
     const items = [];
     for (const d of (t.items || [])) {
-      const item = { id: d.id, display_name: d.display_name || "", messaging_room_id: d.messaging_room_id || "", status: d.status || "", updated_at: d.updated_at || "", avatar: "", avatar_key: "" };
+      const rp = d.messaging_room_preview || {};
+      const item = { id: d.id, display_name: d.display_name || "", messaging_room_id: d.messaging_room_id || "", status: d.status || "", updated_at: d.updated_at || "", avatar: "", avatar_key: "",
+        last_read_at: rp.last_read_at || "", latest_at: (rp.message_preview && rp.message_preview.latest_item_timestamp) || "" };
       if (item.id && item.messaging_room_id && (!item.status || item.status === "active")) {
         const p = await __dotAvatar(s, d, have, Math.min(ARGS.max, budget));
         item.avatar_key = p.key || "";
@@ -303,7 +323,10 @@ func (dotsSite) listSessions(ctx context.Context, a *Adapter, credential string)
 		}
 		avatar := a.dotAvatar(d)
 		pending := avatar == "" && d.AvatarKey != "" && d.Avatar == ""
+		unread, known := dotUnread(d)
 		out = append(out, provider.RemoteSession{
+			Unread:         unread,
+			UnreadKnown:    known,
 			ExternalID:     d.ID,
 			Title:          title,
 			Kind:           kind,
@@ -634,4 +657,29 @@ func whamWindowName(seconds int64, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+// clearUnread marks the Dot's room read as ChatGPT does when the owner opens it: POST
+// /backend-api/messaging/rooms/<room>/read {last_read_at} from the signed-in page, the room's read mark set to now.
+// Nothing is sent and the room's messages are untouched.
+func (dotsSite) clearUnread(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) error {
+	var r struct {
+		Error string `json:"error"`
+	}
+	script := dotsScript(dotsOrigin+"/", map[string]any{"dot": session.ExternalID, "room": session.Ref["room"]}, `
+    const s = await __session();
+    let room = ARGS.room || "";
+    if (!room) {
+      const d = await __api(s, "/backend-api/tbo/" + encodeURIComponent(ARGS.dot));
+      room = (d && d.messaging_room_id) || "";
+    }
+    if (!room) throw new Error("no dot");
+    await __api(s, "/backend-api/messaging/rooms/" + encodeURIComponent(room) + "/read", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ last_read_at: new Date().toISOString() }) });
+    return {};
+`)
+	if err := a.run(ctx, credential, script, &r); err != nil {
+		return err
+	}
+	return dotsError(r.Error)
 }

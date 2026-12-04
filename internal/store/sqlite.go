@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   is_hidden integer DEFAULT 0 NOT NULL,
   preview_text text DEFAULT '' NOT NULL,
   preview_is_mine integer DEFAULT 0 NOT NULL,
-  updated_at integer NOT NULL
+  updated_at integer NOT NULL,
+  platform_unread integer DEFAULT -1 NOT NULL,
+  platform_unread_at integer DEFAULT 0 NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_sessions_rank_idx
   ON agent_sessions (on_top_rank_time_ms DESC, rank_time_ms DESC, session_key DESC);
@@ -129,6 +131,9 @@ type SQLite struct {
 	// selectAccount is the column list accounts are read with: accountColumns, or, for a store opened read-only
 	// before a writer added name_source (0.6.0's), the same with '' in its place.
 	selectAccount string
+	// selectSession is the column list sessions are read with: sessionColumns, or, for a store opened read-only before
+	// a writer added the platform unread columns (0.7.33's), the same with "unknown" in their place.
+	selectSession string
 }
 
 var _ Store = (*SQLite)(nil)
@@ -162,7 +167,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	// One connection: writes are serialized in-process, and another process (an import) waits on busy_timeout.
 	db.SetMaxOpenConns(1)
-	s := &SQLite{db: db, selectAccount: accountColumns}
+	s := &SQLite{db: db, selectAccount: accountColumns, selectSession: sessionColumns}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
@@ -206,7 +211,7 @@ func OpenSQLiteReadOnly(path string, immutable bool) (*SQLite, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: schema version %d, this program reads %d", path, version, schemaVersion)
 	}
-	s := &SQLite{db: db, selectAccount: accountColumns}
+	s := &SQLite{db: db, selectAccount: accountColumns, selectSession: sessionColumns}
 	named, err := s.hasNameSource()
 	if err != nil {
 		_ = db.Close()
@@ -215,6 +220,14 @@ func OpenSQLiteReadOnly(path string, immutable bool) (*SQLite, error) {
 	if !named {
 		// Not migrated yet (read-only never migrates): read every account's name source as "" (legacy).
 		s.selectAccount = strings.Replace(accountColumns, "name_source", "'' AS name_source", 1)
+	}
+	platform, err := s.hasPlatformUnread()
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if !platform {
+		s.selectSession = strings.NewReplacer("s.platform_unread_at", "0", "s.platform_unread", "-1").Replace(sessionColumns)
 	}
 	return s, nil
 }
@@ -247,8 +260,31 @@ func (s *SQLite) migrate() error {
 			return err
 		}
 	}
+	// The service's own unread state (platform_unread: -1 unknown) is added the same way, without a version bump: an
+	// older program ignores the columns, and a session it writes anew reads "unknown" until the next list.
+	platform, err := s.hasPlatformUnread()
+	if err != nil {
+		return err
+	}
+	if !platform {
+		for _, q := range []string{
+			`ALTER TABLE agent_sessions ADD COLUMN platform_unread integer NOT NULL DEFAULT -1`,
+			`ALTER TABLE agent_sessions ADD COLUMN platform_unread_at integer NOT NULL DEFAULT 0`,
+		} {
+			if _, err := s.db.Exec(q); err != nil {
+				return err
+			}
+		}
+	}
 	_, err = s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
 	return err
+}
+
+// hasPlatformUnread says whether agent_sessions has the platform_unread columns.
+func (s *SQLite) hasPlatformUnread() (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('agent_sessions') WHERE name IN ('platform_unread', 'platform_unread_at')`).Scan(&n)
+	return n == 2, err
 }
 
 // hasNameSource says whether agent_accounts has the name_source column.
@@ -448,7 +484,7 @@ func (s *SQLite) RemoveAccount(ctx context.Context, id string, deleteData bool, 
 
 const sessionColumns = `s.session_key, s.account_id, s.provider, s.external_id, s.title, s.kind, s.parent_session_key,
   s.can_send, s.ref_json, s.rank_time_ms, s.on_top_rank_time_ms, s.unread_count, s.read_time_ms, s.is_hidden,
-  s.preview_text, s.preview_is_mine, s.updated_at`
+  s.preview_text, s.preview_is_mine, s.updated_at, s.platform_unread, s.platform_unread_at`
 
 func scanSession(r scanner) (Session, error) {
 	var x Session
@@ -456,9 +492,13 @@ func scanSession(r scanner) (Session, error) {
 	var ref string
 	var canSend, hidden, mine int
 	err := r.Scan(&x.SessionKey, &x.AccountID, &x.Provider, &x.ExternalID, &x.Title, &x.Kind, &parent, &canSend, &ref,
-		&x.RankTimeMs, &x.OnTopRankTimeMs, &x.UnreadCount, &x.ReadTimeMs, &hidden, &x.PreviewText, &mine, &x.UpdatedAt)
+		&x.RankTimeMs, &x.OnTopRankTimeMs, &x.UnreadCount, &x.ReadTimeMs, &hidden, &x.PreviewText, &mine, &x.UpdatedAt,
+		&x.PlatformUnread, &x.PlatformUnreadAt)
 	if err != nil {
 		return x, err
+	}
+	if x.PlatformUnreadKnown = x.PlatformUnread >= 0; !x.PlatformUnreadKnown {
+		x.PlatformUnread = 0
 	}
 	x.ParentSessionKey, x.CanSend, x.IsHidden, x.PreviewIsMine = parent.String, canSend != 0, hidden != 0, mine != 0
 	x.Ref, x.AvatarURL = readRef(ref)
@@ -495,12 +535,20 @@ func refJSON(ref map[string]string, avatar string) string {
 func putSession(ctx context.Context, q querier, x Session) error {
 	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO agent_sessions (session_key, account_id, provider, external_id,
 		title, kind, parent_session_key, can_send, ref_json, rank_time_ms, on_top_rank_time_ms, unread_count,
-		read_time_ms, is_hidden, preview_text, preview_is_mine, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, x.SessionKey, x.AccountID, x.Provider, x.ExternalID,
+		read_time_ms, is_hidden, preview_text, preview_is_mine, updated_at, platform_unread, platform_unread_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, x.SessionKey, x.AccountID, x.Provider, x.ExternalID,
 		x.Title, x.Kind, nullString(x.ParentSessionKey), boolInt(x.CanSend), refJSON(x.Ref, x.AvatarURL), x.RankTimeMs,
 		x.OnTopRankTimeMs, x.UnreadCount, x.ReadTimeMs, boolInt(x.IsHidden), x.PreviewText, boolInt(x.PreviewIsMine),
-		x.UpdatedAt)
+		x.UpdatedAt, platformUnreadColumn(x), x.PlatformUnreadAt)
 	return err
+}
+
+// platformUnreadColumn is platform_unread's value: the count, or -1 when the service's unread state is unknown.
+func platformUnreadColumn(x Session) int {
+	if !x.PlatformUnreadKnown {
+		return -1
+	}
+	return max(x.PlatformUnread, 0)
 }
 
 func sessionByKey(ctx context.Context, q querier, key string) (Session, bool, error) {
@@ -524,11 +572,13 @@ func (s *SQLite) UpsertSessions(ctx context.Context, sessions []Session, now int
 			if !ok {
 				next.ReadTimeMs, next.UpdatedAt = max(now, in.RankTimeMs), now
 				next.OnTopRankTimeMs, next.UnreadCount, next.IsHidden, next.PreviewText, next.PreviewIsMine = 0, 0, false, "", false
+				newPlatformUnread(&next, now)
 			} else {
 				next = old
 				next.Title, next.Kind, next.ParentSessionKey, next.CanSend = in.Title, in.Kind, in.ParentSessionKey, in.CanSend
 				next.AvatarURL, next.Ref = in.AvatarURL, cloneRef(in.Ref)
 				next.RankTimeMs = max(old.RankTimeMs, in.RankTimeMs)
+				keepPlatformUnread(&next, in, now)
 				if !sessionChanged(old, next) {
 					continue
 				}
@@ -659,7 +709,7 @@ func refreshSession(ctx context.Context, tx *sql.Tx, key string, now int64) erro
 const listedAccount = `JOIN agent_accounts a ON a.account_id = s.account_id AND a.status IN ('active', 'paused', 'error')`
 
 func (s *SQLite) Session(ctx context.Context, key string) (Session, bool, error) {
-	x, err := scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM agent_sessions s `+listedAccount+`
+	x, err := scanSession(s.db.QueryRowContext(ctx, `SELECT `+s.selectSession+` FROM agent_sessions s `+listedAccount+`
 		WHERE s.session_key = ?`, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
@@ -688,7 +738,7 @@ func (s *SQLite) Sessions(ctx context.Context, limit int) ([]Session, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	return s.sessions(ctx, `SELECT `+sessionColumns+` FROM agent_sessions s `+listedAccount+`
+	return s.sessions(ctx, `SELECT `+s.selectSession+` FROM agent_sessions s `+listedAccount+`
 		WHERE s.is_hidden = 0
 		ORDER BY (s.on_top_rank_time_ms <> 0) DESC, s.on_top_rank_time_ms DESC,
 		  (CASE WHEN s.on_top_rank_time_ms = 0 THEN s.rank_time_ms ELSE 0 END) DESC, s.session_key DESC
@@ -696,7 +746,7 @@ func (s *SQLite) Sessions(ctx context.Context, limit int) ([]Session, error) {
 }
 
 func (s *SQLite) AccountSessions(ctx context.Context, id string) ([]Session, error) {
-	return s.sessions(ctx, `SELECT `+sessionColumns+` FROM agent_sessions s WHERE s.account_id = ?
+	return s.sessions(ctx, `SELECT `+s.selectSession+` FROM agent_sessions s WHERE s.account_id = ?
 		ORDER BY s.rank_time_ms DESC, s.session_key DESC`, id)
 }
 
@@ -761,6 +811,47 @@ func (s *SQLite) Messages(ctx context.Context, key string, limit int, before *Cu
 func (s *SQLite) MarkRead(ctx context.Context, key string, now int64) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE agent_sessions SET read_time_ms = max(read_time_ms, ?1, rank_time_ms),
 		unread_count = 0, updated_at = ?1 WHERE session_key = ?2`, now, key)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLite) MarkReadThrough(ctx context.Context, key string, through, now int64) (bool, error) {
+	changed := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		changed = false
+		x, ok, err := sessionByKey(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrNotFound
+		}
+		if through <= x.ReadTimeMs {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_sessions SET read_time_ms = ?, updated_at = ? WHERE session_key = ?`,
+			through, now, key); err != nil {
+			return err
+		}
+		if err := refreshSession(ctx, tx, key, now); err != nil {
+			return err
+		}
+		y, _, err := sessionByKey(ctx, tx, key)
+		changed = err == nil && y.UnreadCount < x.UnreadCount
+		return err
+	})
+	return changed, err
+}
+
+func (s *SQLite) SetPlatformUnread(ctx context.Context, key string, unread int, at int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE agent_sessions SET platform_unread = ?1,
+		platform_unread_at = max(platform_unread_at, ?2), updated_at = max(updated_at, ?2) WHERE session_key = ?3`,
+		max(unread, 0), at, key)
 	if err != nil {
 		return err
 	}

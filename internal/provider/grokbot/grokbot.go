@@ -222,6 +222,7 @@ func (a *Adapter) ListSessions(ctx context.Context, credential string) ([]provid
 	if !web.IsArray(roster["agents"]) {
 		return nil, &provider.Error{Code: "INVALID_ROSTER_RESPONSE"}
 	}
+	unread := a.unreadCounts(ctx, credential, roster)
 	var out []provider.RemoteSession
 	for _, bot := range web.Records(roster["agents"]) {
 		id := web.Text(bot["agentId"])
@@ -259,6 +260,9 @@ func (a *Adapter) ListSessions(ctx context.Context, credential string) ([]provid
 				Ref: map[string]string{"botId": id, "sessionId": sessionID}}
 			if !main {
 				s.Title, s.Kind, s.ParentExternalID = name+" · "+prefix16(sessionID, 8), protocol.KindSide, mainID
+			} else if n, ok := unread[id]; ok {
+				// The app keeps one unread count per bot (its sidebar's badge): the main session carries it.
+				s.Unread, s.UnreadKnown = n, true
 			}
 			if room {
 				s.Ref["room"] = "1"
@@ -272,6 +276,52 @@ func (a *Adapter) ListSessions(ctx context.Context, credential string) ([]provid
 	}
 	return out, nil
 }
+
+// unreadCounts are the bots' unread counts as the Grok Bot app shows them (ListGrokBotAgentStatuses' client state:
+// unreadCount, lastViewedAtMs), by bot id, in one request; nil when the statuses cannot be read, which leaves every
+// bot's unread state unknown rather than failing the list.
+func (a *Adapter) unreadCounts(ctx context.Context, credential string, roster map[string]any) map[string]int {
+	var ids []string
+	for _, bot := range web.Records(roster["agents"]) {
+		if id := web.Text(bot["agentId"]); botID.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	body, err := a.data(ctx, credential, "ListGrokBotAgentStatuses", map[string]any{"agentIds": ids})
+	if err != nil {
+		return nil
+	}
+	out := map[string]int{}
+	for _, st := range web.Records(body["statuses"]) {
+		client := web.Record(st["client"])
+		id := web.Text(st["agentId"])
+		if len(client) == 0 || !botID.MatchString(id) {
+			continue
+		}
+		n, _ := web.Integer(client["unreadCount"])
+		out[id] = int(max(n, 0))
+	}
+	return out
+}
+
+// ClearUnread marks the session's bot read, as opening it in the Grok Bot app does (SetGrokBotAgentClientState
+// {agentId, markRead: true}, the app's own call): the app keeps one unread count per bot, so it clears the bot's.
+// Nothing is sent and nothing in the bot changes.
+func (a *Adapter) ClearUnread(ctx context.Context, credential string, s provider.SessionRef) error {
+	bot := s.Ref["botId"]
+	if !botID.MatchString(bot) {
+		return nil
+	}
+	_, err := a.data(ctx, credential, "SetGrokBotAgentClientState", map[string]any{"agentId": bot, "markRead": true})
+	return err
+}
+
+// ReportsUnread: the main session of each bot carries its unread count. SupportsUnreadClear: ClearUnread works.
+func (a *Adapter) ReportsUnread() bool       { return true }
+func (a *Adapter) SupportsUnreadClear() bool { return true }
 
 func firstMillis(vs ...any) int64 {
 	for _, v := range vs {

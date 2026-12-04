@@ -286,12 +286,17 @@ type Session struct {
 	ParentSessionKey string `json:"parentSessionKey,omitempty"`
 	CanSend          bool   `json:"canSend"`
 	UnreadCount      int    `json:"unreadCount"`
-	RankTimeMs       int64  `json:"rankTimeMs"`
-	AvatarURL        string `json:"avatarUrl,omitempty"`
-	PreviewText      string `json:"previewText,omitempty"`
-	PreviewIsMine    bool   `json:"previewIsMine,omitempty"`
-	OnTopRankTimeMs  int64  `json:"onTopRankTimeMs,omitempty"`
-	Quota            *Quota `json:"quota,omitempty"`
+	// PlatformUnreadCount is the service's own unread count for the session (what its app shows), nil when the
+	// service keeps none or no list reported it yet; PlatformUnreadAtMs is since when it shows that (club's own
+	// additions). UnreadCount is Ensemble's own.
+	PlatformUnreadCount *int   `json:"platformUnreadCount,omitempty"`
+	PlatformUnreadAtMs  int64  `json:"platformUnreadAtMs,omitempty"`
+	RankTimeMs          int64  `json:"rankTimeMs"`
+	AvatarURL           string `json:"avatarUrl,omitempty"`
+	PreviewText         string `json:"previewText,omitempty"`
+	PreviewIsMine       bool   `json:"previewIsMine,omitempty"`
+	OnTopRankTimeMs     int64  `json:"onTopRankTimeMs,omitempty"`
+	Quota               *Quota `json:"quota,omitempty"`
 	// Model is the model last selected for this session when known (club's own addition).
 	Model string `json:"model,omitempty"`
 	// Status is the session's normalized run state when known: running, waiting (waiting for user confirmation/input),

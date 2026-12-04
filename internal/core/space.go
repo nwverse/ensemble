@@ -64,6 +64,8 @@ type Space struct {
 	burstReqSeen      map[string]int64
 	consumedReqLeases map[string]consumedLeaseEntry
 	audits            []AuditEntry
+
+	unread unreadClears // guarded by mu
 }
 
 func newSpace(name string, c *Club, st store.Store, v vault.Vault) *Space {
@@ -306,11 +308,16 @@ func sessionView(r store.Session) protocol.Session {
 		pendingSummary = strings.TrimSpace(r.Ref["pending_action_summary"])
 		pendingFP = strings.TrimSpace(r.Ref["pending_action_fingerprint"])
 	}
-	return protocol.Session{SessionKey: r.SessionKey, AccountID: r.AccountID, Provider: r.Provider, Title: r.Title,
+	v := protocol.Session{SessionKey: r.SessionKey, AccountID: r.AccountID, Provider: r.Provider, Title: r.Title,
 		Kind: r.Kind, ParentSessionKey: r.ParentSessionKey, CanSend: r.CanSend, UnreadCount: r.UnreadCount,
 		RankTimeMs: r.RankTimeMs, AvatarURL: sessionAvatar(r), PreviewText: prefix16(r.PreviewText, previewChars),
 		PreviewIsMine: r.PreviewIsMine, OnTopRankTimeMs: r.OnTopRankTimeMs, Model: strings.TrimSpace(r.Ref["model"]),
 		Status: status, PendingActionSummary: pendingSummary, PendingActionFingerprint: pendingFP}
+	if r.PlatformUnreadKnown {
+		n := r.PlatformUnread
+		v.PlatformUnreadCount, v.PlatformUnreadAtMs = &n, r.PlatformUnreadAt
+	}
+	return v
 }
 
 // sessionAvatar is a conversation's picture on Persona's Agents page (agentsrc.sessions avatarUrl, which the hub
@@ -520,6 +527,7 @@ func (s *Space) Send(ctx context.Context, p protocol.SendParams) (protocol.Messa
 	if err := s.store.MarkRead(ctx, sess.SessionKey, now); err != nil {
 		return protocol.Message{}, err
 	}
+	s.noteEnsembleRead(ctx, sess, now)
 	settled := s.dispatchWithModel(ctx, row, sess, effectiveModel)
 	s.notify([]string{sess.SessionKey})
 	adapter, _ := s.club.opts.Registry.Get(sess.Provider)
@@ -883,9 +891,11 @@ func (s *Space) MarkRead(ctx context.Context, p protocol.MarkReadParams) error {
 	if err != nil {
 		return err
 	}
-	if err := s.store.MarkRead(ctx, sess.SessionKey, s.now()); err != nil {
+	now := s.now()
+	if err := s.store.MarkRead(ctx, sess.SessionKey, now); err != nil {
 		return err
 	}
+	s.noteEnsembleRead(ctx, sess, now)
 	s.notify([]string{sess.SessionKey})
 	return nil
 }

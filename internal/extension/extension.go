@@ -59,6 +59,15 @@ type Config struct {
 	InboxViaSubscription bool   `json:"inbox_via_subscription"`
 	InboxPush            *bool  `json:"inbox_push"`
 	TriageRules          string `json:"triage_rules"`
+	// UnreadSync is how a session's Ensemble unread and its service's own unread follow each other (core.UnreadSync:
+	// two_way, platform_to_ensemble, ensemble_to_platform, independent); "" or an unknown value is the default.
+	UnreadSync string `json:"unread_sync"`
+}
+
+// unreadSync is the unread sync mode the settings ask for.
+func (c Config) unreadSync() core.UnreadSync {
+	m, _ := core.ParseUnreadSync(c.UnreadSync)
+	return m
 }
 
 func (c Config) browserProvidersEnabled() bool {
@@ -126,6 +135,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			}
 			runtimeOn.Store(cfg.assistantRuntimeEnabled())
 			cfgPtr.Store(&cfg)
+			club.SetUnreadSync(cfg.unreadSync())
 			if slices.Contains(init.Hub.Scopes, "notify") { // only when the owner granted it
 				hubAPIPtr.Store(&hubAPI{URL: init.Hub.URL, Token: init.Hub.Token})
 			}

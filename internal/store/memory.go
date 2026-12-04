@@ -162,6 +162,7 @@ func (m *Memory) UpsertSessions(_ context.Context, sessions []Session, now int64
 			s.ReadTimeMs = max(now, s.RankTimeMs)
 			s.UpdatedAt = now
 			s.Ref = cloneRef(s.Ref)
+			newPlatformUnread(&s, now)
 			m.sessions[s.SessionKey] = s
 			changed++
 			continue
@@ -170,6 +171,7 @@ func (m *Memory) UpsertSessions(_ context.Context, sessions []Session, now int64
 		next.Title, next.Kind, next.ParentSessionKey, next.CanSend = s.Title, s.Kind, s.ParentSessionKey, s.CanSend
 		next.AvatarURL, next.Ref = s.AvatarURL, cloneRef(s.Ref)
 		next.RankTimeMs = max(old.RankTimeMs, s.RankTimeMs)
+		keepPlatformUnread(&next, s, now)
 		if sessionChanged(old, next) {
 			next.UpdatedAt = now
 			m.sessions[s.SessionKey] = next
@@ -189,7 +191,38 @@ func cloneRef(r map[string]string) map[string]string {
 func sessionChanged(old, next Session) bool {
 	return next.Title != old.Title || next.Kind != old.Kind || next.ParentSessionKey != old.ParentSessionKey ||
 		next.CanSend != old.CanSend || next.AvatarURL != old.AvatarURL || !maps.Equal(next.Ref, old.Ref) ||
-		next.RankTimeMs != old.RankTimeMs
+		next.RankTimeMs != old.RankTimeMs || next.PlatformUnread != old.PlatformUnread ||
+		next.PlatformUnreadKnown != old.PlatformUnreadKnown
+}
+
+// newPlatformUnread settles the service's unread state of a session written for the first time: as listed when the
+// list reported it (read now unless the list said when), else unknown.
+func newPlatformUnread(x *Session, now int64) {
+	if !x.PlatformUnreadKnown {
+		x.PlatformUnread, x.PlatformUnreadAt = 0, 0
+		return
+	}
+	x.PlatformUnread = max(x.PlatformUnread, 0)
+	if x.PlatformUnreadAt <= 0 {
+		x.PlatformUnreadAt = now
+	}
+}
+
+// keepPlatformUnread takes the service's unread state of a listed session when its list reported it; otherwise the
+// stored one stays (a list that could not tell this time says nothing about it). PlatformUnreadAt moves only when the
+// state changes, so a list that finds it as it was does not rewrite the row: it says since when the service shows it.
+func keepPlatformUnread(next *Session, in Session, now int64) {
+	if !in.PlatformUnreadKnown {
+		return
+	}
+	unread := max(in.PlatformUnread, 0)
+	if next.PlatformUnreadKnown && next.PlatformUnread == unread {
+		return
+	}
+	next.PlatformUnread, next.PlatformUnreadKnown, next.PlatformUnreadAt = unread, true, now
+	if in.PlatformUnreadAt > 0 {
+		next.PlatformUnreadAt = in.PlatformUnreadAt
+	}
 }
 
 func (m *Memory) UpsertMessages(_ context.Context, key string, messages []Message, now int64) (int, error) {
@@ -421,6 +454,38 @@ func (m *Memory) MarkRead(_ context.Context, key string, now int64) error {
 	s.ReadTimeMs = max(s.ReadTimeMs, now, s.RankTimeMs)
 	s.UnreadCount = 0
 	s.UpdatedAt = now
+	m.sessions[key] = s
+	return nil
+}
+
+func (m *Memory) MarkReadThrough(_ context.Context, key string, through, now int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[key]
+	if !ok {
+		return false, ErrNotFound
+	}
+	if through <= s.ReadTimeMs {
+		return false, nil
+	}
+	s.ReadTimeMs = through
+	m.sessions[key] = s
+	m.refresh(key, now)
+	return m.sessions[key].UnreadCount < s.UnreadCount, nil
+}
+
+func (m *Memory) SetPlatformUnread(_ context.Context, key string, unread int, at int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[key]
+	if !ok {
+		return ErrNotFound
+	}
+	if s.PlatformUnreadKnown && s.PlatformUnread == max(unread, 0) && s.PlatformUnreadAt >= at {
+		return nil
+	}
+	s.PlatformUnread, s.PlatformUnreadKnown, s.PlatformUnreadAt = max(unread, 0), true, max(s.PlatformUnreadAt, at)
+	s.UpdatedAt = max(s.UpdatedAt, at)
 	m.sessions[key] = s
 	return nil
 }

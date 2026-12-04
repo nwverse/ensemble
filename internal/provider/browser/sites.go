@@ -244,7 +244,11 @@ return await page.evaluate(async () => {
       const m = (el.getAttribute('href') || '').match(/^\/duet\/(chan_[A-Za-z0-9]+)(?:$|[?#])/);
       if (!m || seen.has(m[1])) continue;
       seen.add(m[1]);
-      chans.push({ id: m[1], title: (el.innerText || '').trim().split('\n')[0] || m[1] });
+      // A room row (data-part="room-row") shows the channel's unread as its new-dot; a row drawn otherwise says
+      // nothing about it.
+      const row = el.getAttribute('data-part') === 'room-row';
+      chans.push({ id: m[1], title: (el.innerText || '').trim().split('\n')[0] || m[1],
+        unreadKnown: row, unread: row && !!el.querySelector('[data-part="new-dot"]') ? 1 : 0 });
       if (chans.length >= 30) break;
     }
     await Promise.all(chans.map(async c => {
@@ -254,6 +258,16 @@ return await page.evaluate(async () => {
       } catch (e) {
         if (String(e.message) === "auth") throw e;
         c.last = "";
+      }
+      if (c.unread > 0) {
+        // The channel's own count (GET /v1/code/channels/<chan>: has_unread, unread_count), only for the unread ones.
+        try {
+          const ch = ((await __api("/v1/code/channels/" + encodeURIComponent(c.id))) || {}).channel || {};
+          if (ch.has_unread === false) c.unread = 0;
+          else c.unread = Math.max(1, parseInt(ch.unread_count, 10) || 1);
+        } catch (e) {
+          if (String(e.message) === "auth") throw e;
+        }
       }
     }));
     return { main, mainLast, channels: chans };
@@ -267,9 +281,11 @@ return await page.evaluate(async () => {
 		Main     string `json:"main"`
 		MainLast string `json:"mainLast"`
 		Channels []struct {
-			ID    string `json:"id"`
-			Title string `json:"title"`
-			Last  string `json:"last"`
+			ID          string `json:"id"`
+			Title       string `json:"title"`
+			Last        string `json:"last"`
+			Unread      int    `json:"unread"`
+			UnreadKnown bool   `json:"unreadKnown"`
 		} `json:"channels"`
 	}
 	if err := a.run(ctx, credential, script, &r); err != nil {
@@ -303,9 +319,35 @@ return await page.evaluate(async () => {
 			LastActivityMs:   parseTimeMs(c.Last),
 			CanSend:          true,
 			Ref:              map[string]string{"url": duetOrigin + "/duet/" + c.ID},
+			Unread:           max(c.Unread, 0),
+			UnreadKnown:      c.UnreadKnown,
 		})
 	}
 	return out, nil
+}
+
+// clearUnread marks a sidebar channel read as Claude Duet does when the owner opens it: POST
+// /v1/code/channels/<chan>/mark_read from the signed-in page. The main chat's unread is not read (the list's own
+// load of /duet shows it), so it is not cleared either. Nothing is sent and the channel is untouched.
+func (duetSite) clearUnread(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) error {
+	ch, main := duetChannel(session)
+	if main || !strings.HasPrefix(ch, "chan_") {
+		return nil
+	}
+	var r struct {
+		Error string `json:"error"`
+	}
+	script := duetScript(duetOrigin+"/duet", map[string]any{"chan": ch}, `
+    const r = await fetch("/v1/code/channels/" + encodeURIComponent(ARGS.chan) + "/mark_read", { method: "POST",
+      credentials: "include", headers: { "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: "{}" });
+    if (r.status === 401 || r.status === 403) throw new Error("auth");
+    if (!r.ok) throw new Error("http " + r.status);
+    return {};
+`)
+	if err := a.run(ctx, credential, script, &r); err != nil {
+		return err
+	}
+	return dotsError(r.Error)
 }
 
 // duetChannel is the channel a session reads and sends to: a sidebar channel's own id, or for the main chat the

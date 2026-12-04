@@ -149,7 +149,10 @@ const __mainID = () => __readScoped((typeof ARGS !== "undefined" && ARGS && ARGS
 const __ms = t => Array.isArray(t) ? t[0] * 1000 + Math.floor((t[1] || 0) / 1e6) : 0;
 const __tasks = async (statuses, n) => {
   const v = await __rpc("MaZiqc", [n || 30, null, [null, null, 1, null, null, null, null, null, null, 1, null, statuses]]);
-  return ((v && v[2]) || []).filter(c => typeof c[0] === "string").map(c => ({ id: c[0].replace(/^c_/, ""), title: c[1] || "", at: __ms(c[5]) }));
+  // c[6] is the conversation's unread metadata: [null, 1] while Gemini shows it unread (the sidebar's badge), null
+  // or [[id, ""], 0] once read.
+  return ((v && v[2]) || []).filter(c => typeof c[0] === "string").map(c => ({ id: c[0].replace(/^c_/, ""), title: c[1] || "", at: __ms(c[5]),
+    unread: Array.isArray(c[6]) && c[6][1] === 1 ? 1 : 0, unreadKnown: c.length > 6 && (c[6] === null || Array.isArray(c[6])) }));
 };
 const __allTasks = async n => {
   const out = [];
@@ -298,6 +301,10 @@ type geminiTask struct {
 	Title  string `json:"title"`
 	At     int64  `json:"at"`
 	Status string `json:"status"`
+	// Unread is 1 while Gemini shows the conversation unread (MaZiqc's unread metadata, the sidebar's badge), 0 once
+	// read; UnreadKnown says the row carried it.
+	Unread      int  `json:"unread"`
+	UnreadKnown bool `json:"unreadKnown"`
 }
 
 // listSessions is the main chat, the account's other conversations (side chats of main) and its tasks. The tasks
@@ -368,6 +375,7 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 		if id == mainID {
 			// The main chat's own conversation is main, not a side chat of it.
 			out[0].LastActivityMs = t.At
+			out[0].Unread, out[0].UnreadKnown = t.Unread, t.UnreadKnown
 			continue
 		}
 		title := geminiListedTitle(t.Title, "", "Gemini 对话")
@@ -379,6 +387,8 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 			LastActivityMs:   t.At,
 			CanSend:          true,
 			Ref:              map[string]string{"url": geminiAppURL(prefix, id)},
+			Unread:           t.Unread,
+			UnreadKnown:      t.UnreadKnown,
 		})
 	}
 	// Gemini's own tasks (an id the sidebar listed as a plain chat stays the side chat it was listed as, unless
@@ -390,7 +400,9 @@ func (geminiSite) listSessions(ctx context.Context, a *Adapter, credential strin
 		}
 		seen[id] = true
 		title := geminiListedTitle(t.Title, started[id].Title, geminiTaskTitle)
-		out = append(out, geminiTaskSession(prefix, id, title, t.At, t.Status))
+		ts := geminiTaskSession(prefix, id, title, t.At, t.Status)
+		ts.Unread, ts.UnreadKnown = t.Unread, t.UnreadKnown
+		out = append(out, ts)
 	}
 	// A task Ensemble just started that Gemini does not list yet (its sidebar lags behind the new conversation).
 	now := time.Now().UnixMilli()
@@ -1171,4 +1183,32 @@ return out;
 type geminiUsageWindow struct {
 	Used     *float64 `json:"used"`
 	ResetsAt float64  `json:"resetsAt"`
+}
+
+// clearUnread marks a conversation read as Gemini does when the owner opens it: the page's own MUAZcd RPC updating
+// only the conversation's unread_metadata ([null, [["unread_metadata"]], ["c_<id>", …, [["c_<id>", ""], 0]]]),
+// called from any loaded Gemini page of the account, so nothing is opened or reloaded. Nothing is sent and the
+// conversation is untouched.
+func (geminiSite) clearUnread(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) error {
+	target := a.geminiTarget(credential)
+	id := geminiTarget(session)
+	if id == "" {
+		return nil
+	}
+	var r struct {
+		Error    string `json:"error"`
+		AuthUser *int   `json:"authUser"`
+	}
+	script := geminiScriptFor(target, map[string]any{"task": id, "mainKey": target.mainKey}, `
+    const raw = ARGS.task === "main" ? __mainID() : ARGS.task;
+    if (!raw) return {};
+    const cid = "c_" + String(raw).replace(/^c_/, "");
+    await __rpc("MUAZcd", [null, [["unread_metadata"]], [cid, null, null, null, null, null, [[cid, ""], 0]]]);
+    return {};
+`)
+	if err := a.run(ctx, credential, script, &r); err != nil {
+		return err
+	}
+	a.noteAuthUser(target.cred, r.AuthUser)
+	return geminiError(r.Error)
 }

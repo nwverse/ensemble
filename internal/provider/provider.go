@@ -54,6 +54,13 @@ type RemoteSession struct {
 	// budget or a failed fetch. The club keeps the picture it already has rather than dropping it to the product's icon.
 	AvatarPending bool
 	Ref           map[string]string
+	// Unread is the service's own unread count for the session, as its app shows it (a Dot room's unread mark, a
+	// Gemini task's unread badge, a Duet channel's unread count, a Grok Bot's unread count); UnreadKnown says the list
+	// reported it at all. A service that marks a session unread without a count reports 1. A session whose unread
+	// state the service does not keep, or that this read could not tell, leaves UnreadKnown false: never 0 for "don't
+	// know", which would read as "read on the service".
+	Unread      int
+	UnreadKnown bool
 }
 
 // SessionRef is the session's address.
@@ -543,6 +550,57 @@ const (
 	// CodeFingerprintMismatch: the pending confirmation card on the page changed between read and resolve (TOCTOU guard).
 	CodeFingerprintMismatch = "FINGERPRINT_MISMATCH"
 )
+
+// UnreadClearer clears the service's own unread mark of a session, as opening it in the service's app does (Gemini's
+// unread_metadata update, a Dot room's read mark, a Duet channel's mark_read, a Grok Bot's client state): it never
+// sends a message, never changes what the session holds and never reloads a page over and over. A session the service
+// keeps no unread mark for answers nil.
+type UnreadClearer interface {
+	ClearUnread(ctx context.Context, credential string, session SessionRef) error
+}
+
+// UnreadSupporter lets an adapter that statically implements UnreadClearer (such as browser.Adapter, for every site
+// it drives) say what its site actually does: whether its lists report the service's unread state
+// (RemoteSession.UnreadKnown) and whether ClearUnread does anything there.
+type UnreadSupporter interface {
+	ReportsUnread() bool
+	SupportsUnreadClear() bool
+}
+
+// ReadClearsUnread is an adapter whose ListMessages opens the session in the service's app (Muse's thread page), so
+// reading a session in a sync already clears the service's own unread mark. A read mark that appears on the service
+// after such a read may be the sync's own, not the owner's, so it is never taken as the owner reading it there.
+type ReadClearsUnread interface {
+	ReadingClearsUnread() bool
+}
+
+// CanClearUnread reports whether a can clear the service's own unread mark (UnreadClearer, and SupportsUnreadClear
+// when it tells).
+func CanClearUnread(a Adapter) bool {
+	if _, ok := a.(UnreadClearer); !ok {
+		return false
+	}
+	if us, ok := a.(UnreadSupporter); ok {
+		return us.SupportsUnreadClear()
+	}
+	return true
+}
+
+// ReportsUnread reports whether a's lists say the service's own unread state (UnreadSupporter.ReportsUnread; an
+// adapter that does not tell is taken to report it when it can clear it).
+func ReportsUnread(a Adapter) bool {
+	if us, ok := a.(UnreadSupporter); ok {
+		return us.ReportsUnread()
+	}
+	_, ok := a.(UnreadClearer)
+	return ok
+}
+
+// ReadingClearsUnread reports whether a's ListMessages clears the service's own unread mark (ReadClearsUnread).
+func ReadingClearsUnread(a Adapter) bool {
+	r, ok := a.(ReadClearsUnread)
+	return ok && r.ReadingClearsUnread()
+}
 
 // MachineBound is a provider that runs on one of the owner's computers (a browser-driven one): the computer a
 // credential names, and the browser backend on it. Neither is a secret; "" when the credential names none.

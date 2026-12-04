@@ -25,6 +25,34 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.35 adds
+
+- **Two unread states per conversation, and a setting for how they follow each other.** Each conversation now keeps
+  Ensemble's own unread count (as before) next to the unread state the service's own app shows, read in the same list
+  request a sync already makes — Open Lark keeps a chat's local read position next to Feishu's the same way:
+  - Gemini: each conversation's and task's unread badge (`MaZiqc` row index 6, `[null, 1]` while unread).
+  - ChatGPT Dots: the room preview's `last_read_at` against its newest item (`include_room_preview=true`).
+  - Claude Duet: a sidebar channel's `new-dot`, with its `unread_count` (the main chat is not read).
+  - Grok Bot: each bot's `unreadCount` (`ListGrokBotAgentStatuses`), on its main session.
+  - Muse: a side chat row's `hasUnread`.
+  - ChatGPT chats, Cue (Manus), Groq and muse2api keep no unread state of their own; theirs stays unknown.
+- `club_agents_list` shows both: `unread` (Ensemble's), `platform_unread` and `platform_unread_since` (the service's,
+  left out while unknown), each account's `platform_unread` support (`read_and_clear`, `read`, `none`) and the
+  mode in force (`unread_sync`); `agentsrc.sessions` carries `platformUnreadCount` / `platformUnreadAtMs`.
+- **New setting 「未读状态怎么和各 AI 网页/App 同步」 (`unread_sync`)**: `two_way` (default), `platform_to_ensemble`,
+  `ensemble_to_platform`, `independent`. Two-way is the default because the owner asked for one unread state across
+  Ensemble and the apps, and the clearing it adds is light: only for a conversation the service shows unread when it
+  was read in Ensemble (`mark_read` or a send), one request from the signed-in page (Gemini `MUAZcd` on
+  `unread_metadata`, Dots `POST …/rooms/<room>/read`, Duet `POST …/channels/<chan>/mark_read`, Grok Bot
+  `SetGrokBotAgentClientState {markRead}`; Muse, which has no read call, opens the thread page once), at most one
+  every 10 seconds and 60 an hour per account, never a message sent, a conversation changed or a page reloaded over
+  and over. A read on the service clears Ensemble's unread only for what had come by the time the list read it; a
+  newer reply stays unread. Muse is read from the thread's own page, so a sync's read clears Muse's mark itself and
+  Muse's "read" is never taken as the owner's.
+- The store adds `agent_sessions.platform_unread` / `platform_unread_at` without a schema version bump: 0.7.34 and older still
+  open it (its rows read "unknown" again until the next list).
+- No new permissions.
+
 ## What 0.7.33 adds
 
 - **Muse approvals in its status panel reach Persona's approval card.** Muse's permission requests (a command for its

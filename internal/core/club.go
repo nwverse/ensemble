@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/ensemble/internal/protocol"
@@ -70,6 +71,8 @@ type Club struct {
 	browserGates *browserGates
 	ctx          context.Context
 	stop         context.CancelFunc
+	// unreadSync is the UnreadSync in force (SetUnreadSync), "" for the default.
+	unreadSync atomic.Value
 
 	mu      sync.Mutex
 	spaces  map[string]*Space

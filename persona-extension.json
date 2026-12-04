@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "personal-agent-club",
   "name": "Ensemble",
-  "version": "0.7.33",
+  "version": "0.7.35",
   "description": "把你在 Grok、Muse、Claude、Gemini、ChatGPT 等 AI 服务上的账号接进 Persona：它们的对话会出现在「Agents」页，你可以直接看、直接给它们发消息，也可以允许 Persona 助手替你读、替你发（每次发之前先在手机上问你）。设置里打开「把 AI 对话放进收件箱」后，它们的对话还会出现在 Persona 收件箱里，有新回复就冒出来，还能直接在收件箱里回复。第一次用：打开「我的 AI 助手」，照页面上的提示添加第一个账号。它在导航里（导航放不下时收在「更多」里）；也可以点概览页上的「我的 AI 助手 · 概况」卡片打开它（手机上这张卡片在 设置 › 扩展 里）。已接入的账号也可以在这个扩展的「账号」页里管理。",
   "publisher": "nwverse",
   "engines": {
@@ -157,6 +157,18 @@
         "title": "让这些账号可以当主助手",
         "description": "打开后，在账号页把「主助手」设为开启的账号，可以在 Persona 对话里被选来直接聊天、督办任务，由它来回答你。关掉后所有账号都不能当主助手，账号页会提示先回这里打开（已经开启的账号只能在那里关掉）。默认打开。",
         "default": true
+      },
+      "unread_sync": {
+        "type": "string",
+        "title": "未读状态怎么和各 AI 网页/App 同步",
+        "description": "每个对话有两份未读：Ensemble 里的，和那个服务自己网页/App 上的（Gemini 任务的未读标记、Dots 的未读、Claude Duet 频道的未读、Grok Bot 的未读数）。双向同步：在任一边读过，另一边也清掉；只跟随平台：在网页/App 里读过，Ensemble 也清掉，在 Ensemble 里读不动网页；只同步到平台：在 Ensemble 里读过，就替你在网页上清掉未读（只发一个已读请求，Muse 是打开一下那个对话；不发消息、不改对话，有限速），网页上读了不影响 Ensemble；各自独立：两边互不影响。默认双向同步。ChatGPT 普通对话、Cue、Groq 这些服务自己没有未读标记，不受影响。",
+        "default": "two_way",
+        "oneOf": [
+          {"const": "two_way", "title": "双向同步（默认）"},
+          {"const": "platform_to_ensemble", "title": "只跟随平台：网页/App 读了，Ensemble 也清"},
+          {"const": "ensemble_to_platform", "title": "只同步到平台：Ensemble 读了，网页/App 也清"},
+          {"const": "independent", "title": "各自独立，互不影响"}
+        ]
       },
       "task_panel": {
         "type": "boolean",

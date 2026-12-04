@@ -165,6 +165,19 @@ type sitePendingActionHandler interface {
 	resolvePendingAction(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, decision, expectedFingerprint string) (provider.ResolveActionResult, error)
 }
 
+// siteUnreadClearer is an optional capability of a siteImpl whose lists report the service's own unread state
+// (RemoteSession.UnreadKnown) and that clears it the way the service's app does when the owner opens the session
+// (provider.UnreadClearer): one request from the signed-in page, never a message sent or a session changed.
+type siteUnreadClearer interface {
+	clearUnread(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) error
+}
+
+// siteReadClearsUnread is a siteImpl whose message reads open the session in the service's app, which clears the
+// service's own unread mark (provider.ReadClearsUnread): Muse's.
+type siteReadClearsUnread interface {
+	readingClearsUnread() bool
+}
+
 // Built-in site presets.
 var (
 	SiteMuse = Site{
@@ -784,6 +797,33 @@ func (a *Adapter) ReadQuota(ctx context.Context, credential string) ([]provider.
 		return qr.readQuota(ctx, a, credential)
 	}
 	return nil, nil
+}
+
+// ClearUnread clears the service's own unread mark of a session the way its app does (provider.UnreadClearer); a
+// site that keeps none does nothing.
+func (a *Adapter) ClearUnread(ctx context.Context, credential string, session provider.SessionRef) error {
+	if c, ok := a.site.impl.(siteUnreadClearer); ok {
+		return c.clearUnread(ctx, a, credential, session)
+	}
+	return nil
+}
+
+// ReportsUnread says the site's lists report the service's own unread state (provider.UnreadSupporter).
+func (a *Adapter) ReportsUnread() bool {
+	_, ok := a.site.impl.(siteUnreadClearer)
+	return ok
+}
+
+// SupportsUnreadClear says ClearUnread does something on this site (provider.UnreadSupporter).
+func (a *Adapter) SupportsUnreadClear() bool {
+	_, ok := a.site.impl.(siteUnreadClearer)
+	return ok
+}
+
+// ReadingClearsUnread says reading a session's messages opens it in the service's app (provider.ReadClearsUnread).
+func (a *Adapter) ReadingClearsUnread() bool {
+	r, ok := a.site.impl.(siteReadClearsUnread)
+	return ok && r.readingClearsUnread()
 }
 
 // IdleTabs lists currently open, healthy, idle tab slots managed by this Adapter (provider.IdleTabCloser).

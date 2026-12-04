@@ -79,6 +79,19 @@ const __museRowThread = (row) => {
   }
   return null;
 };
+// __museRowUnread is whether Muse shows a thread row unread (the row's hasUnread prop, the sidebar's dot), null when
+// the row's props do not say; the walk stays within the row as __museRowThread's does.
+const __museRowUnread = (row) => {
+  const fk = Object.keys(row).find(k => k.startsWith("__reactFiber"));
+  let f = fk ? row[fk] : null;
+  for (let d = 0; f && d < 40; d++, f = f.return) {
+    const sn = f.stateNode;
+    if (sn && sn !== row && sn instanceof Element) break;
+    const p = f.memoizedProps;
+    if (p && typeof p === "object" && typeof p.hasUnread === "boolean") return p.hasUnread;
+  }
+  return null;
+};
 const __museOn = (thread) => {
   if (!thread) return location.pathname === "/";
   if (location.pathname.toLowerCase() !== "/thread/" + thread) return false;
@@ -261,7 +274,7 @@ return await page.evaluate((ARGS) => {
       const v = __norm((s.getAttribute('role') === 'status' ? s.textContent : '') + ' ' + (s.getAttribute('aria-label') || '') + ' ' + (s === named ? '' : (s.getAttribute('title') || '')));
       if (v && v.length <= 120 && /需要.{0,8}(批准|审核)|需要获批|needs?\s+(your\s+)?(approval|review)/i.test(v)) { waiting = true; break; }
     }
-    threads.push({ id: t.id, title, when, waiting });
+    threads.push({ id: t.id, title, when, waiting, unread: __museRowUnread(row) });
     if (threads.length >= ARGS.max) break;
   }
   return { threads, mainCard };
@@ -275,6 +288,7 @@ return await page.evaluate((ARGS) => {
 			Title   string `json:"title"`
 			When    string `json:"when"`
 			Waiting bool   `json:"waiting"`
+			Unread  *bool  `json:"unread"`
 		} `json:"threads"`
 	}
 	if err := a.run(ctx, credential, script, &r); err != nil {
@@ -308,7 +322,7 @@ return await page.evaluate((ARGS) => {
 		if title == "" {
 			title = museUntitled
 		}
-		out = append(out, provider.RemoteSession{
+		rs := provider.RemoteSession{
 			ExternalID:       id,
 			Title:            title,
 			Kind:             protocol.KindSide,
@@ -317,7 +331,14 @@ return await page.evaluate((ARGS) => {
 			ActivityApprox:   true,
 			CanSend:          true,
 			Ref:              museThreadRef(id, t.Waiting),
-		})
+		}
+		if t.Unread != nil {
+			rs.UnreadKnown = true
+			if *t.Unread {
+				rs.Unread = 1
+			}
+		}
+		out = append(out, rs)
 	}
 	return out, nil
 }
@@ -330,6 +351,37 @@ func museThreadRef(id string, waiting bool) map[string]string {
 		ref["status"] = "waiting"
 	}
 	return ref
+}
+
+// readingClearsUnread: Muse is read from the thread's own page (listMessages opens it), which Muse takes as the
+// owner opening it, so a sync's read clears Muse's unread mark itself.
+func (museSite) readingClearsUnread() bool { return true }
+
+// clearUnread marks a side chat read as Muse does when the owner opens it: Muse has no read call the page can make
+// (its backend is an encrypted socket), so the thread's page is opened once, as a sync's read does, and nothing
+// else: nothing is typed, sent or clicked.
+func (museSite) clearUnread(ctx context.Context, a *Adapter, credential string, session provider.SessionRef) error {
+	thread, url, err := museThread(a, session)
+	if err != nil || thread == "" {
+		return nil
+	}
+	script := siteScript(url, "", map[string]any{"thread": thread}, fmt.Sprintf(`
+%s;
+return await page.evaluate((ARGS) => {
+%s
+%s
+%s
+  if (!__museSignedIn()) return { error: %s };
+  return __museOn(ARGS.thread) ? {} : { error: "no thread" };
+}, ARGS);
+`, museWaitJS(20000), challengeJS, museAuthJS, museThreadJS, museSignedOutJS))
+	var r struct {
+		Error string `json:"error"`
+	}
+	if err := a.run(ctx, credential, script, &r); err != nil {
+		return err
+	}
+	return dotsError(r.Error)
 }
 
 // museUntitled is the title of every side chat the panel gives none. The row carries nothing else that is both

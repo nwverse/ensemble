@@ -369,8 +369,11 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		activity := map[string]int64{}
 		approx := map[string]bool{}
 		var liveRemote map[string]bool
+		var listed []provider.RemoteSession
+		var listAt int64
 		if only == "" {
 			var remote []provider.RemoteSession
+			listAt = s.now()
 			if err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
 				var lerr error
 				remote, lerr = adapter.ListSessions(ctx, cred)
@@ -378,6 +381,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			}); err != nil {
 				return err
 			}
+			listed = remote
 			liveRemote = make(map[string]bool, len(remote))
 			for _, r := range remote {
 				liveRemote[r.ExternalID] = true
@@ -469,6 +473,13 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		}
 		if !s.syncable(ctx, id) {
 			return nil
+		}
+		if only == "" {
+			read, err := s.reconcileUnread(ctx, adapter, acct, listAt, listed)
+			if err != nil {
+				return storeError{err}
+			}
+			touched = append(touched, read...)
 		}
 		active, empty, now := protocol.AccountActive, "", s.now()
 		patch := store.AccountPatch{Status: &active, LastError: &empty}
@@ -579,7 +590,8 @@ func sessionRows(acct store.Account, remote []provider.RemoteSession) []store.Se
 	for i, r := range remote {
 		rows[i] = store.Session{SessionKey: SessionKey(acct.Provider, acct.AccountID, r.ExternalID), AccountID: acct.AccountID,
 			Provider: acct.Provider, ExternalID: r.ExternalID, Title: r.Title, Kind: cmpOr(r.Kind, protocol.KindMain),
-			CanSend: r.CanSend, AvatarURL: r.AvatarURL, Ref: r.Ref, RankTimeMs: r.LastActivityMs}
+			CanSend: r.CanSend, AvatarURL: r.AvatarURL, Ref: r.Ref, RankTimeMs: r.LastActivityMs,
+			PlatformUnread: max(r.Unread, 0), PlatformUnreadKnown: r.UnreadKnown}
 		if r.ParentExternalID != "" {
 			rows[i].ParentSessionKey = SessionKey(acct.Provider, acct.AccountID, r.ParentExternalID)
 		}

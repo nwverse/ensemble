@@ -81,6 +81,14 @@ type Session struct {
 	PreviewText      string
 	PreviewIsMine    bool
 	UpdatedAt        int64
+	// PlatformUnread is the service's own unread count for the session (what its app shows: a badge, a dot, a
+	// count), as the service's list last reported it; PlatformUnreadKnown says a list ever reported it (a service
+	// that keeps no unread state, or one no list read yet, leaves it false) and PlatformUnreadAt is when it was read
+	// (Unix ms). UnreadCount is Ensemble's own unread count, which these never change by themselves: core's unread
+	// sync decides, by the space's unread sync mode, whether one side's read clears the other.
+	PlatformUnread      int
+	PlatformUnreadKnown bool
+	PlatformUnreadAt    int64
 }
 
 // Message is one stored message.
@@ -251,7 +259,8 @@ type Store interface {
 	RemoveAccount(ctx context.Context, accountID string, deleteData bool, now int64) error
 
 	// UpsertSessions writes the sessions an account lists; it returns how many were new or changed. A new session
-	// starts read, so a backfill does not light up as unread.
+	// starts read, so a backfill does not light up as unread. A session listed without PlatformUnreadKnown keeps the
+	// service's unread state it had.
 	UpsertSessions(ctx context.Context, sessions []Session, now int64) (int, error)
 	// UpsertMessages writes one page of a session's messages and refreshes the session's rank, preview and unread
 	// count; it returns how many were new or changed. A message without a time keeps the time it was first seen.
@@ -267,6 +276,13 @@ type Store interface {
 	// Messages is the page of limit messages before the cursor (nil: the newest), oldest first.
 	Messages(ctx context.Context, sessionKey string, limit int, before *Cursor) (page []Message, hasMore bool, err error)
 	MarkRead(ctx context.Context, sessionKey string, now int64) error
+	// MarkReadThrough marks read the session's messages up to through (Unix ms) only: its read time becomes at
+	// least through and its unread count is counted again, so a reply newer than through stays unread. changed says
+	// the unread count went down.
+	MarkReadThrough(ctx context.Context, sessionKey string, through, now int64) (changed bool, err error)
+	// SetPlatformUnread records the service's own unread count for the session as read at `at` (a clear that the
+	// service accepted); the session is not found when it does not exist.
+	SetPlatformUnread(ctx context.Context, sessionKey string, unread int, at int64) error
 	// Counts are an account's sessions and messages, removed or not.
 	Counts(ctx context.Context, accountID string) (Counts, error)
 	// CountUserMessagesSince returns how many user messages or confirmed sends this account has since `since` (Unix ms),
