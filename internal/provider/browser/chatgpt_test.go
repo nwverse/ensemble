@@ -135,11 +135,11 @@ func TestChatGPTStartRefusesWhatItCannotDoAsAsked(t *testing.T) {
 		{"no mode switch", true, "", map[string]any{"error": "mode"}, provider.CodeTaskMode, ""},
 		{"signed out", false, "", map[string]any{"error": "auth"}, provider.CodeAuthFailed, ""},
 		{"nothing typed", false, "", map[string]any{"error": "not sent", "cause": "no composer"}, provider.CodeUpstreamError, ""},
-		{"filed in the other mode", true, "", map[string]any{"sent": true, "conversation": "c-new", "id": "u1", "origin": "", "originKnown": true}, provider.CodeTaskMode, ""},
+		{"filed in the other mode", true, "", map[string]any{"sent": true, "conversation": "6b13aaaa-0000-83e8-0000-000000000001", "id": "u1", "origin": "", "originKnown": true}, provider.CodeTaskMode, ""},
 		{"no conversation seen", true, "", map[string]any{"sent": false, "unknown": true, "cause": "no conversation"}, provider.CodeStartUnconfirmed, ""},
-		{"not read back", false, "", map[string]any{"sent": false, "conversation": "c-new"}, provider.CodeStartUnconfirmed, ""},
-		{"work started", true, "GPT-6.2 Sol", map[string]any{"sent": true, "conversation": "c-new", "id": "u1", "origin": "tpp", "originKnown": true, "model": "gpt-6.2-sol-wm"}, "", protocol.KindTask},
-		{"chat started", false, "6 Pro", map[string]any{"sent": true, "conversation": "c-new", "id": "u1", "origin": "", "originKnown": true, "model": "gpt-6-pro"}, "", protocol.KindSide},
+		{"not read back", false, "", map[string]any{"sent": false, "conversation": "6b13aaaa-0000-83e8-0000-000000000001"}, provider.CodeStartUnconfirmed, ""},
+		{"work started", true, "GPT-6.2 Sol", map[string]any{"sent": true, "conversation": "6b13aaaa-0000-83e8-0000-000000000001", "id": "u1", "origin": "tpp", "originKnown": true, "model": "gpt-6.2-sol-wm"}, "", protocol.KindTask},
+		{"chat started", false, "6 Pro", map[string]any{"sent": true, "conversation": "6b13aaaa-0000-83e8-0000-000000000001", "id": "u1", "origin": "", "originKnown": true, "model": "gpt-6-pro"}, "", protocol.KindSide},
 	} {
 		fd := &fakeDriver{answer: func(RunRequest) (RunResult, error) { return hubOutput(t, tc.value), nil }}
 		site := SiteChatGPTChat
@@ -174,8 +174,8 @@ func TestChatGPTStartRefusesWhatItCannotDoAsAsked(t *testing.T) {
 			continue
 		}
 		v := tc.value.(map[string]any)
-		if sess.ExternalID != "c-new" || sess.Kind != tc.kind || sess.Ref["model"] != v["model"] || sess.Ref["mode"] != wantMode ||
-			sess.Ref["url"] != "https://chatgpt.com/c/c-new" || sess.Title != "回复 OK" || !sess.CanSend {
+		if sess.ExternalID != "6b13aaaa-0000-83e8-0000-000000000001" || sess.Kind != tc.kind || sess.Ref["model"] != v["model"] || sess.Ref["mode"] != wantMode ||
+			sess.Ref["url"] != "https://chatgpt.com/c/6b13aaaa-0000-83e8-0000-000000000001" || sess.Title != "回复 OK" || !sess.CanSend {
 			t.Errorf("%s: session %+v", tc.name, sess)
 		}
 		if res.Status != provider.Sent || res.ExternalID != "u1" || res.Model != v["model"] || len(res.Messages) != 1 || res.Messages[0].Role != protocol.RoleUser {
@@ -460,7 +460,7 @@ func TestChatGPTKnowsWhatItStartedAndWhatTheSidebarShows(t *testing.T) {
 	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
 	fd := &fakeDriver{answer: func(req RunRequest) (RunResult, error) {
 		if strings.Contains(req.Script, "const ARGS0 = ") {
-			return hubOutput(t, map[string]any{"sent": true, "conversation": "6b12ef21", "via": "sidebar", "model": "gpt-6.2-sol-wm"}), nil
+			return hubOutput(t, map[string]any{"sent": true, "conversation": "6b12ef21-28c4-83e8-b983-2804bfd913ba", "via": "sidebar", "model": "gpt-6.2-sol-wm"}), nil
 		}
 		return hubOutput(t, map[string]any{"items": []any{}, "looked": []map[string]any{
 			{"id": "c-side-work", "title": "侧栏工作", "origin": "tpp", "update_time": "2026-12-04T10:00:00Z"},
@@ -470,11 +470,11 @@ func TestChatGPTKnowsWhatItStartedAndWhatTheSidebarShows(t *testing.T) {
 	ads := NewChatGPTGroup(fd)
 	work, chat := ads[1], ads[2]
 	sess, res, err := work.CreateSessionWithOptions(ctx, cred, "回复 OK", provider.StartOptions{})
-	if err != nil || res.Status != provider.Sent || sess.ExternalID != "6b12ef21" || sess.Kind != protocol.KindTask || res.ExternalID != "" {
+	if err != nil || res.Status != provider.Sent || sess.ExternalID != "6b12ef21-28c4-83e8-b983-2804bfd913ba" || sess.Kind != protocol.KindTask || res.ExternalID != "" {
 		t.Fatalf("start = %+v, %+v, %v", sess, res, err)
 	}
 	ws, err := work.ListSessions(ctx, cred)
-	if err != nil || len(ws) != 2 || ws[0].ExternalID != "6b12ef21" || ws[0].Title != "回复 OK" || ws[1].ExternalID != "c-side-work" {
+	if err != nil || len(ws) != 2 || ws[0].ExternalID != "6b12ef21-28c4-83e8-b983-2804bfd913ba" || ws[0].Title != "回复 OK" || ws[1].ExternalID != "c-side-work" {
 		t.Fatalf("work sessions = %+v, %v", ws, err)
 	}
 	cs, err := chat.ListSessions(ctx, cred)
@@ -483,7 +483,7 @@ func TestChatGPTKnowsWhatItStartedAndWhatTheSidebarShows(t *testing.T) {
 	}
 	// What is known is handed to the next read, so a sidebar conversation is looked up once.
 	last := fd.gotReqs[len(fd.gotReqs)-1].Script
-	if !strings.Contains(last, `"6b12ef21"`) || !strings.Contains(last, `"c-side-work"`) {
+	if !strings.Contains(last, `"6b12ef21-28c4-83e8-b983-2804bfd913ba"`) || !strings.Contains(last, `"c-side-work"`) {
 		t.Fatalf("the read does not hand on what is known")
 	}
 }
@@ -564,5 +564,32 @@ func TestChatGPTEntriesKeepNoPlatformUnread(t *testing.T) {
 		if err := a.ClearUnread(ctx, cred, provider.SessionRef{ExternalID: ss[0].ExternalID}); err != nil || len(fd.gotReqs) != n {
 			t.Fatalf("%s: ClearUnread ran a script (%v)", a.Name(), err)
 		}
+	}
+}
+
+// Chat mode first routes a new conversation to a placeholder address (/c/local-…) before ChatGPT names it: a start
+// that only saw that is unconfirmed, never a session under the placeholder. The page's own id checks take only UUIDs.
+func TestChatGPTStartNeverReturnsAPlaceholderID(t *testing.T) {
+	ctx := context.Background()
+	cred := EncodeCredential(Credential{MachineID: "mac-1"})
+	for _, conv := range []string{"local-chatgpt", "local-1a2b3c4d", "6b12ef21", ""} {
+		a := New(SiteChatGPTChat, &fakeDriver{answer: func(RunRequest) (RunResult, error) {
+			return hubOutput(t, map[string]any{"sent": true, "conversation": conv, "via": "address", "model": "gpt-6-pro"}), nil
+		}})
+		sess, _, err := a.CreateSessionWithOptions(ctx, cred, "回复 OK", provider.StartOptions{Model: "6 Pro"})
+		if codeOf(err) != provider.CodeStartUnconfirmed || sess.ExternalID != "" {
+			t.Errorf("%q: %+v, %v", conv, sess, err)
+		}
+	}
+	real := "6b1321b7-50a0-83e8-9a1a-ae8bd309ed3d"
+	a := New(SiteChatGPTChat, &fakeDriver{answer: func(RunRequest) (RunResult, error) {
+		return hubOutput(t, map[string]any{"sent": true, "conversation": real, "id": "u1", "originKnown": true, "model": "gpt-6-pro"}), nil
+	}})
+	if sess, _, err := a.CreateSessionWithOptions(ctx, cred, "回复 OK", provider.StartOptions{Model: "6 Pro"}); err != nil || sess.ExternalID != real {
+		t.Fatalf("real id: %+v, %v", sess, err)
+	}
+	// In the page: the address, the streamed conversation_id and the sidebar take a UUID only.
+	if strings.Count(chatgptPageJS+chatgptSidebarJS, chatgptConvIDPattern) < 3 || strings.Contains(chatgptPageJS+chatgptSidebarJS, "[0-9A-Za-z-]{8,}") {
+		t.Fatal("a page check still takes any id")
 	}
 }

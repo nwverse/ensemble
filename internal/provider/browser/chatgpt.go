@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -87,6 +88,12 @@ func (c chatgptSite) belongs(origin string) bool {
 	}
 	return origin == ""
 }
+
+// chatgptConvIDRe is a ChatGPT conversation id (a UUID): never the page's own placeholder (/c/local-…) for a
+// conversation the server has not named yet.
+var chatgptConvIDRe = regexp.MustCompile(`^` + chatgptConvIDPattern + `$`)
+
+const chatgptConvIDPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
 
 func chatgptConvURL(id string) string { return dotsOrigin + "/c/" + id }
 
@@ -271,7 +278,7 @@ const __cgptSidebar = () => {
   const out = [];
   const seen = new Set();
   for (const a of document.querySelectorAll('nav a[href], aside a[href]')) {
-    const m = /^\/c\/([0-9A-Za-z-]{8,})$/.exec(a.getAttribute("href") || "");
+    const m = /^\/c\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/.exec(a.getAttribute("href") || "");
     if (!m || seen.has(m[1])) continue;
     seen.add(m[1]);
     out.push({ id: m[1], title: String(a.getAttribute("aria-label") || a.innerText || "").trim().split("\n")[0] });
@@ -714,7 +721,7 @@ const __cgptHookSends = () => page.evaluate(() => {
             const { done, value } = await rd.read();
             if (done) break;
             got += dec.decode(value, { stream: true });
-            const m = /"conversation_id"\s*:\s*"([0-9A-Za-z-]{8,})"/.exec(got);
+            const m = /"conversation_id"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"/.exec(got);
             if (m) { (window.__ensembleConvIds = window.__ensembleConvIds || []).push(m[1]); break; }
           }
           rd.cancel().catch(() => {});
@@ -727,7 +734,7 @@ const __cgptHookSends = () => page.evaluate(() => {
 // __cgptNewConv is the new conversation's id, {id, via}, from the address, the send's answer or a new sidebar link.
 const __cgptNewConv = (before) => page.evaluate((before) => {
 ` + chatgptSidebarJS + `
-  const at = /\/c\/([0-9A-Za-z-]{8,})/.exec(String(location.pathname || ""));
+  const at = /\/c\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:[/?#]|$)/.exec(String(location.pathname || ""));
   if (at) return { id: at[1], via: "address" };
   const ids = window.__ensembleConvIds || [];
   if (ids.length) return { id: ids[0], via: "answer" };
@@ -926,7 +933,9 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
 	}
 	conv := strings.TrimSpace(r.Conversation)
-	if !r.Sent || conv == "" {
+	if !r.Sent || !chatgptConvIDRe.MatchString(conv) {
+		// No real conversation id (none seen, or the page's placeholder /c/local-… before ChatGPT assigns one): the
+		// message may have gone, but which conversation it is is not known. Never a made-up session.
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
 	}
 	if r.OriginKnown && !c.belongs(r.Origin) {

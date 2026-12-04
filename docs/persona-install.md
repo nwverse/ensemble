@@ -48,7 +48,8 @@ codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on 
 - A start knows its new conversation without any list: from the page's address (`/c/<id>`), the `conversation_id`
   the send's own answer streams back, or the new link in the sidebar (Work mode may keep its address for a while).
   Once the page shows it, the start is sent even if the message does not read back yet, and the entry lists it at
-  once.
+  once. Only a real conversation id (a UUID) counts: chat mode first routes a new conversation to a placeholder
+  `/c/local-…`, and a start that saw nothing else answers `START_UNCONFIRMED` rather than a made-up session.
 - A 429 on a read (ChatGPT's lists, a conversation, the models; Dots' list and rooms) is a read's own limit
   (`provider.Error.ReadLimit`): it no longer shows the account as exhausted nor refuses `club_agent_start` /
   `club_agent_send` with 「额度已用尽」. A 429 on a send still does. A sync skips only the session whose read was
