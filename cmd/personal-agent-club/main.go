@@ -64,6 +64,8 @@ func defaultDeps(stdout, stderr io.Writer) deps {
 	return deps{stdout: stdout, stderr: stderr, ctx: context.Background(), registry: func(demoEcho bool) (*provider.Registry, error) {
 		c := providers.FromEnv()
 		c.DemoEcho = demoEcho
+		// Each plugin is told the version it runs under in its handshake (version is set by now: runWith).
+		c.HostVersion = version
 		return providers.Registry(c)
 	}}
 }

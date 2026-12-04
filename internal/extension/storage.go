@@ -23,9 +23,11 @@ import (
 //	<data>/club.lock                       held while the program runs (an offline import is refused meanwhile)
 //	<data>/spaces/default/club.db          the one space this shell serves: SQLite (WAL)
 //	<data>/spaces/default/credentials.enc  its credentials, sealed with the key
+//	<data>/plugins/<name>/plugin.json      an out-of-process plugin the owner installed (internal/plugin)
 const (
 	KeyFileName = "club.key"
 	SpacesDir   = "spaces"
+	PluginsDir  = "plugins"
 )
 
 // Host is what the Persona shell hands the core: where its data goes, and the HTTP client every provider must use.
@@ -41,15 +43,24 @@ type Host struct {
 // SpaceDir is a space's directory under DataDir.
 func (h Host) SpaceDir(space string) string { return filepath.Join(h.DataDir, SpacesDir, space) }
 
-// Configure fills in opts from h: the providers (cue, grok_bot, groq) on h.HTTP, and, with a data directory, the
-// spaces on disk: the directory is opened (and locked) here and closed when the club closes (opts.OnClose). Without
-// one every space stays in memory and is empty again after a restart.
+// Configure fills in opts from h: the providers (cue, grok_bot, groq) on h.HTTP, the plugins in the data directory's
+// plugins directory (and PERSONAL_AGENT_CLUB_PLUGINS), and, with a data directory, the spaces on disk: the directory
+// is opened (and locked) here and closed when the club closes (opts.OnClose). Without one every space stays in
+// memory and is empty again after a restart. The club's registry stops the plugins' programs when it closes.
+//
+// A plugin goes out through the hub's egress proxy as h.HTTP does: the hub names it in HTTP_PROXY, HTTPS_PROXY and
+// NO_PROXY (or their lower-case spellings), which are among the few variables internal/plugin hands every plugin
+// from Ensemble's own environment, so nothing is added to PluginEnv here.
 func Configure(h Host, opts *core.Options, log *slog.Logger) error {
 	cfg := providers.FromEnv()
 	if cfg.Proxy != "" {
 		log.Warn("ignoring " + providers.EnvProxy + ": under the hub every provider request goes through the hub's egress proxy")
 	}
 	cfg.Proxy, cfg.Client = "", h.HTTP
+	cfg.HostVersion, cfg.Log = opts.Version, log
+	if h.DataDir != "" {
+		cfg.PluginPaths = append([]string{filepath.Join(h.DataDir, PluginsDir)}, cfg.PluginPaths...)
+	}
 	reg, err := providers.Registry(cfg)
 	if err != nil {
 		return err
@@ -61,6 +72,8 @@ func Configure(h Host, opts *core.Options, log *slog.Logger) error {
 	}
 	dir, err := datadir.Open(h.DataDir, h.KeyFile)
 	if err != nil {
+		// No club will close the registry: stop the plugins it started.
+		_ = reg.Close()
 		return err
 	}
 	opts.OpenSpace = dir.OpenSpace

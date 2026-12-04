@@ -921,12 +921,67 @@ func (a *accounts) addSections(r *ext.UIRequest, l lang, at string, providers []
 	}
 	keys.Items = append(keys.Items, m)
 	sections := []wire.Section{signIn, web, keys}
+	if plugins := a.pluginRows(r, l, at); len(plugins) > 0 {
+		sections = append(sections, wire.Section{Title: l.t("插件", "Plugins"),
+			Footer: l.t("插件是你自己装到 Persona 上的第三方程序，这些账号由它来连接；凭据只会交给对应的插件。",
+				"A plugin is a third-party program you installed on your Persona that connects these accounts; a credential goes only to its plugin."),
+			Items: plugins})
+	}
 	if available[echo.Name] {
 		sections = append(sections, wire.Section{Title: l.t("先试试", "Try it first"), Items: []wire.Component{
 			row(echo.Name, l.t("不用真账号：你发什么它就回什么，不连任何网站。", "No real account: it answers with what you send and reaches nothing."),
 				pageState{Page: pagePair, Provider: echo.Name})}})
 	}
 	return sections
+}
+
+// pluginRows are the ways to add an account at an out-of-process plugin (provider.OriginPlugin), in the order they
+// were registered: each is paired by pasting a credential (pairView). None when no plugin is registered.
+func (a *accounts) pluginRows(r *ext.UIRequest, l lang, at string) []wire.Component {
+	var rows []wire.Component
+	for _, d := range a.club.Registry().Describe() {
+		if d.Origin != provider.OriginPlugin {
+			continue
+		}
+		label := pluginLabel(l, d)
+		subtitle := strings.TrimSpace(l.t("第三方插件 · ", "Third-party plugin · ") + d.Name + " " + d.Version)
+		st := pageState{Page: pagePair, Provider: d.Name}
+		c := withAvatar(r, l, nil, d.Name, wire.Component{Type: "row", Key: "pair-" + d.Name, Icon: "plus", Title: label, Subtitle: subtitle,
+			Action: &wire.Action{ID: "open", Push: &wire.Push{UI: at, Title: l.t("添加 ", "Add ") + label, State: ext.EncodeState(st)}}})
+		if c.Avatar != nil {
+			// A plugin has no tile of its own: its letter is its label's, the name the row shows.
+			c.Avatar.Text = string([]rune(label)[:1])
+		}
+		rows = append(rows, c)
+	}
+	return rows
+}
+
+// pluginLabel is how a plugin's descriptor names it: its own label, else its id made readable (providerName).
+func pluginLabel(l lang, d provider.Descriptor) string {
+	if d.Label != "" && d.Label != d.Name {
+		return d.Label
+	}
+	return providerName(l, d.Name)
+}
+
+// plugin is p's descriptor and adapter, and whether p is an out-of-process plugin (provider.OriginPlugin).
+func (a *accounts) plugin(p string) (provider.Descriptor, provider.Adapter, bool) {
+	ad, ok := a.club.Registry().Get(p)
+	if !ok {
+		return provider.Descriptor{}, nil, false
+	}
+	d := provider.Describe(ad)
+	return d, ad, d.Origin == provider.OriginPlugin
+}
+
+// providerName is providerName(l, p), or a plugin's own label: a plugin is not in the label table (names.Brand), and
+// never has a built-in provider's name, so the table's entries are never overridden.
+func (a *accounts) providerName(l lang, p string) string {
+	if d, _, ok := a.plugin(p); ok {
+		return pluginLabel(l, d)
+	}
+	return providerName(l, p)
 }
 
 // siteHost is a site's address as people write it ("claude.ai").
@@ -1575,7 +1630,7 @@ func (a *accounts) available(p string) bool {
 }
 
 func (a *accounts) pairView(l lang, st pageState) *wire.View {
-	name := providerName(l, st.Provider)
+	name := a.providerName(l, st.Provider)
 	title := l.t("添加 ", "Add ") + name
 	if !a.available(st.Provider) {
 		why := l.t("这个版本没有带上 ", "This version does not include ") + name + l.t("。", ".")
@@ -1601,6 +1656,15 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 	case echo.Name:
 		keyLabel = l.t("随便填一串字", "Any text")
 		keyHelp = l.t("演示账号不连任何网站：填一串以 echo- 开头的字就行，比如 echo-test-001。", "The demo reaches nothing: any text starting with echo-, like echo-test-001.")
+	default:
+		if _, ad, ok := a.plugin(st.Provider); ok {
+			// What to paste is the plugin's to say (its handshake's credential_hint), in its own words.
+			keyLabel = l.t("凭据", "Credential")
+			keyHelp = l.t("按 ", "Paste what ") + name + l.t(" 插件的说明粘贴凭据。", "'s plugin asks for.")
+			if h, ok := ad.(interface{ CredentialHint() string }); ok && strings.TrimSpace(h.CredentialHint()) != "" {
+				keyHelp = strings.TrimSpace(h.CredentialHint())
+			}
+		}
 	}
 	footer := l.t("密钥（API Key）是对方网站给你的一串字符，凭它就能代表你使用服务。它只在添加时提交一次，加密保存在你的 Persona 上，只会发给 ",
 		"A key (API key) is a string the service gives you that acts on your behalf. It is sent once, kept encrypted on your Persona and sent only to ") + sendsTo +
