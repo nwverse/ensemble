@@ -54,6 +54,9 @@ func TestTilesFollowTheTable(t *testing.T) {
 		if s.Mark == "grokbot" {
 			checkGrokBotMark(t, img, hexColor(s.Color))
 		}
+		if s.Mark == "chatgpt" || s.Mark == "chatgpt_work" || s.Mark == "chatgpt_chat" {
+			checkChatGPTMark(t, img, hexColor(s.Color), s.Mark)
+		}
 	}
 	entries, _ := fs.ReadDir(tileFiles, "tiles")
 	for _, e := range entries {
@@ -68,16 +71,21 @@ func TestTilesFollowTheTable(t *testing.T) {
 			t.Errorf("%s has no color", p)
 			continue
 		}
-		if other, dup := seen[b.color]; dup {
-			t.Errorf("%s and %s share %s", p, other, b.color)
-		}
-		seen[b.color] = p
 		c := hexColor(b.color)
 		if r := (1.05) / (luminance(c) + 0.05); r < 4.5 {
 			t.Errorf("%s: white on %s is %.1f:1, under 4.5:1", p, b.color, r)
 		}
+		if b.mark != "" {
+			// Bundled vector mark tiles (Grok Bot, ChatGPT entries) are told apart by their official silhouettes and
+			// corner badges rather than letter-tile ground colors, and ChatGPT entries intentionally share #0D0D0D.
+			continue
+		}
+		if other, dup := seen[b.color]; dup {
+			t.Errorf("%s and %s share %s", p, other, b.color)
+		}
+		seen[b.color] = p
 		for q, o := range brands {
-			if q > p && o.color != "" {
+			if q > p && o.color != "" && o.mark == "" {
 				if d := deltaE(c, hexColor(o.color)); d < 25 {
 					t.Errorf("%s %s and %s %s look alike (ΔE %.0f)", p, b.color, q, o.color, d)
 				}
@@ -91,6 +99,8 @@ func TestTilesFollowTheTable(t *testing.T) {
 func TestTileRefs(t *testing.T) {
 	for _, c := range []struct{ lang, provider, ref string }{
 		{"zh-Hans", "dots", "tile/dots"}, {"en", "dots", "tile/dots"},
+		{"zh-Hans", "chatgpt_work", "tile/chatgpt_work"}, {"en", "chatgpt_work", "tile/chatgpt_work"},
+		{"zh-Hans", "chatgpt_chat", "tile/chatgpt_chat"}, {"en", "chatgpt_chat", "tile/chatgpt_chat"},
 		{"zh-Hans", "muse2api", "tile/muse2api.zh"}, {"en", "muse2api", "tile/muse2api"},
 		{"", "echo", "tile/echo.zh"}, {"en", "echo", "tile/echo"},
 		{"zh-Hans", "my_site", ""},
@@ -141,6 +151,49 @@ func checkGrokBotMark(t *testing.T, img image.Image, bg [3]uint8) {
 	for _, pt := range [][2]int{{70, 46}, {95, 34}} {
 		if got := rgb(img, pt[0], pt[1]); got != bg {
 			t.Errorf("grok_bot eye cutout (%d,%d) = %v, want %v", pt[0], pt[1], got, bg)
+		}
+	}
+}
+
+// checkChatGPTMark verifies the bundled ChatGPT favicon tiles (dots, chatgpt_work, chatgpt_chat): uniform dark margin
+// on all four corners/edges, hollow center hexagon of the OpenAI blossom surrounded by white petals, and the
+// circular-safe corner badge (amber briefcase for Work, blue bubble for Chat, none for plain Dots).
+func checkChatGPTMark(t *testing.T, img image.Image, bg [3]uint8, mark string) {
+	t.Helper()
+	// Outer margin on all four corners and cardinal edges so circular and rounded-square avatars never clip.
+	for _, pt := range [][2]int{{2, 2}, {125, 2}, {2, 125}, {125, 125}, {64, 4}, {64, 123}, {4, 64}, {123, 64}} {
+		if got := rgb(img, pt[0], pt[1]); got != bg {
+			t.Errorf("%s margin (%d,%d) = %v, want %v", mark, pt[0], pt[1], got, bg)
+		}
+	}
+	// Hollow center hexagon of the ChatGPT blossom is dark background.
+	if got := rgb(img, 64, 64); got != bg {
+		t.Errorf("%s blossom center (64,64) = %v, want %v", mark, got, bg)
+	}
+	// Check corner badge circle (centered at 93,93, r_inner=19): ring pixel at (93,78) is badge color for Work/Chat,
+	// and center glyph pixel at (93,93) is white for Work/Chat.
+	badgeRing := rgb(img, 93, 78)
+	switch mark {
+	case "chatgpt_work":
+		want := hexColor("#D97706")
+		if badgeRing != want {
+			t.Errorf("%s corner badge color at (93,78) = %v, want %v", mark, badgeRing, want)
+		}
+		if got := rgb(img, 93, 94); got != ([3]uint8{255, 255, 255}) {
+			t.Errorf("%s briefcase glyph at (93,94) = %v, want white", mark, got)
+		}
+	case "chatgpt_chat":
+		want := hexColor("#2563EB")
+		if badgeRing != want {
+			t.Errorf("%s corner badge color at (93,78) = %v, want %v", mark, badgeRing, want)
+		}
+		if got := rgb(img, 93, 91); got != ([3]uint8{255, 255, 255}) {
+			t.Errorf("%s chat bubble glyph at (93,91) = %v, want white", mark, got)
+		}
+	case "chatgpt":
+		// Plain ChatGPT favicon has monochrome pixels only (R == G == B).
+		if badgeRing[0] != badgeRing[1] || badgeRing[1] != badgeRing[2] {
+			t.Errorf("%s plain favicon has colored pixel at (93,78): %v", mark, badgeRing)
 		}
 	}
 }

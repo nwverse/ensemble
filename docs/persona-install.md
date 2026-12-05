@@ -25,6 +25,22 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.39 adds
+
+- **ChatGPT favicon icons and Work / Chat / Dots badges.** ChatGPT Work (`chatgpt_work`), ChatGPT Chat (`chatgpt_chat`),
+  and ChatGPT Dots (`dots`, when no custom Dot picture is set) now ship bundled offline ChatGPT favicon PNG tiles
+  (`internal/names/tiles/dots.png`, `chatgpt_work.png`, `chatgpt_chat.png`, rendered from `chatgpt.com`'s official
+  blossom `favicon.svg` in white on `#0D0D0D`, with circular-safe corner badges — an amber briefcase for Work and a blue
+  chat bubble for Chat) instead of brown 「工」 / navy 「聊」 letter tiles or a remote Contentful cloud URL. A Dot's own
+  custom avatar (e.g. a scaled WebP or public URL) still takes precedence.
+- **Clear Work / Chat / Dots distinction across Persona UI without changing Persona App.** On account list rows
+  (`我的 AI 助手` and `账号`), where each `row` has a single `Badge` occupied by account status (`正常` / `要处理` / …),
+  ChatGPT rows display their mode in `row.Value` (`工作` / `聊天` / `Dots`, English `Work` / `Chat` / `Dots`) right
+  beside the status badge in addition to the favicon corner badge. On surfaces with an open badge slot — the Home
+  account detail `header.Badges`, the `账号` detail `服务` row, and the `添加账号` rows — they carry native colored
+  `wire.Badge` pills (`amber` / `blue` / `teal` on UI v6+, `neutral` tone on older apps).
+- No new permissions or configuration fields.
+
 ## What 0.7.38 adds
 
 - **Agent sources as plugins.** Providers are now one core interface (`provider.Provider`) plus named optional

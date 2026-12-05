@@ -678,7 +678,7 @@ func pairedSection(r *ext.UIRequest, l lang, c clock, at string, accts []protoco
 			line = compactLine(l, acct, c)
 		}
 		paired.Items = append(paired.Items, withAvatar(r, l, &acct, acct.Provider, wire.Component{Type: "row", Key: "acct-" + acct.AccountID, Icon: "person",
-			Title: accountTitle(l, acct), Subtitle: line, Badge: statusBadge(l, acct), Action: openAccount(l, at, acct)}))
+			Title: accountTitle(l, acct), Subtitle: line, Value: chatgptModeLabel(l, acct.Provider), Badge: statusBadge(l, acct), Action: openAccount(l, at, acct)}))
 	}
 	switch {
 	case len(paired.Items) == 0:
@@ -890,6 +890,9 @@ func (a *accounts) addSections(r *ext.UIRequest, l lang, at string, providers []
 	for _, s := range browserProviders {
 		c := row(s.Provider, l.t("用那台电脑上登录好的 ", "Through ")+siteHost(s.AppURL)+l.t("。", " signed in on that computer."),
 			pageState{Page: pageBrowserPair, Provider: s.Provider})
+		if b := chatgptModeBadge(r, l, s.Provider); b != nil {
+			c.Badge = b
+		}
 		if !available[s.Provider] {
 			c = off(c, l.t("要先在 ", "Switch on ")+settingsPath(l)+l.t(" 里打开「"+settingBrowser+"」。", " → \""+settingBrowser+"\"."))
 		}
@@ -1028,12 +1031,20 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	// settings page's 账号 it is always the 服务 row, with the avatar on it, as 0.6.3 drew it: the web app, drawing
 	// this page inside its Settings screen, shifted the whole screen up with a header atop a pushed page (a host bug;
 	// TestAccountPageHeadPerEntry pins this).
+	svcRow := wire.Component{Type: "row", Title: l.t("服务", "Service"), Value: providerName(l, acct.Provider)}
+	if b := chatgptModeBadge(r, l, acct.Provider); b != nil {
+		svcRow.Badge = b
+	}
 	info := wire.Section{Items: []wire.Component{
-		withAvatar(r, l, &acct, acct.Provider, wire.Component{Type: "row", Title: l.t("服务", "Service"), Value: providerName(l, acct.Provider)}),
+		withAvatar(r, l, &acct, acct.Provider, svcRow),
 	}}
 	if at == HomeUI && (r.UIVersion == 0 || r.UIVersion >= 4) {
-		info.Items[0] = wire.Component{Type: "header", Key: "head", Title: accountTitle(l, acct),
+		head := wire.Component{Type: "header", Key: "head", Title: accountTitle(l, acct),
 			Subtitle: providerName(l, acct.Provider), Avatar: avatarOf(r, l, &acct, acct.Provider)}
+		if b := chatgptModeBadge(r, l, acct.Provider); b != nil {
+			head.Badges = []wire.Badge{*b}
+		}
+		info.Items[0] = head
 	}
 	if acct.Email != "" && !strings.EqualFold(acct.OwnerName, acct.Email) {
 		// The name above may shorten or omit the email address; keep the full address here.
@@ -2213,6 +2224,41 @@ func accountTitleWithEmail(l lang, a protocol.Account) string {
 // providerName is a service's name as people know it, in l (names.Brand, the one label table).
 func providerName(l lang, p string) string {
 	return names.Brand(string(l), p)
+}
+
+// chatgptModeLabel returns a short mode label telling ChatGPT's three entries apart (工作/Work, 聊天/Chat, Dots),
+// used on account list rows where row.Badge is already occupied by statusBadge.
+func chatgptModeLabel(l lang, provider string) string {
+	switch provider {
+	case "chatgpt_work":
+		return l.t("工作", "Work")
+	case "chatgpt_chat":
+		return l.t("聊天", "Chat")
+	case "dots":
+		return "Dots"
+	}
+	return ""
+}
+
+// chatgptModeBadge returns a native Persona badge for ChatGPT entries on components with an open badge slot
+// (account detail header.Badges, 账号 detail service row, and add-account rows). Uses named colors from UI version 6+
+// (mutually exclusive with Tone per wire.CheckView) and neutral tone on older apps.
+func chatgptModeBadge(r *ext.UIRequest, l lang, provider string) *wire.Badge {
+	label := chatgptModeLabel(l, provider)
+	if label == "" {
+		return nil
+	}
+	if r != nil && (r.UIVersion == 0 || r.UIVersion >= 6) {
+		switch provider {
+		case "chatgpt_work":
+			return &wire.Badge{Text: label, Color: wire.ColorAmber}
+		case "chatgpt_chat":
+			return &wire.Badge{Text: label, Color: wire.ColorBlue}
+		case "dots":
+			return &wire.Badge{Text: label, Color: wire.ColorTeal}
+		}
+	}
+	return &wire.Badge{Text: label, Tone: wire.ToneNeutral}
 }
 
 func statusBadge(l lang, acct protocol.Account) *wire.Badge {

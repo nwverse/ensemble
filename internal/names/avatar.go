@@ -12,10 +12,10 @@ import (
 //
 //  1. Own: the account's or agent's own picture, when its service gives one (a Grok Bot's avatar from its roster).
 //  2. Product: the icon of the product the account is at, either by the https address the app loads it from (Icon) or
-//     by its bundled tile (Grok Bot's official round grokbot.svg mark from lobehub/lobe-icons, MIT, served as
-//     tiles/grok_bot.png via ui.image and as a PNG data URL via ProductAvatar). Only a product whose own icon could be
-//     established has one; the label's words never decide it (Grok Bot is not xAI's Grok, nor Claude Duet Claude, nor
-//     ChatGPT dots ChatGPT: each takes its own mark or app icon).
+//     by its bundled mark tile (Grok Bot's official round grokbot.svg mark from lobehub/lobe-icons, MIT, and
+//     ChatGPT's official blossom favicon from chatgpt.com for dots, chatgpt_work and chatgpt_chat, served via
+//     ui.image and as a PNG data URL via ProductAvatar). Only a product whose own icon could be established has one;
+//     the label's words never decide it (Grok Bot is not xAI's Grok, nor Claude Duet Claude).
 //  3. Tile: the service's bundled tile (TileRef, served by the pages), and the letters alone for an app that draws no
 //     ref.
 //
@@ -34,6 +34,10 @@ import (
 //     grokbot.svg, MIT License, Copyright (c) 2023 LobeHub) rendered in white on #191919 for crisp circular and
 //     light/dark adaptation without relying on an expiring App Store content-hash URL. Neither xAI's Grok nor Cursor's
 //     icon is ever used.
+//   - dots, chatgpt_work, chatgpt_chat: use bundled ChatGPT favicon mark tiles (tiles/dots.png, tiles/chatgpt_work.png,
+//     tiles/chatgpt_chat.png, generated from chatgpt.com's official blossom favicon.svg in white on #0D0D0D, with
+//     circular-safe corner badges for Work and Chat) so every ChatGPT entry renders offline without fetching external
+//     URLs; a Dot's own custom picture always takes precedence over the bundled favicon.
 //   - echo: the demo, no product.
 //   - muse2api: the owner's own relay, which drives muse.ai but is not the Muse app; it draws its letters, so it is
 //     not mistaken for Muse (web) next to it.
@@ -54,14 +58,6 @@ var icons = map[string]string{
 	"claude_duet": "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/f9/f7/bd/f9f7bda3-9da4-78a7-8fe0-f2fd3e41f134/AppIcon-0-0-1x_U007epad-0-1-85-220.png/180x180ib.png",
 	// Gemini (gemini.google.com/app): Google's product-branding path, named by product, not by release.
 	"gemini_tasks": "https://www.gstatic.com/images/branding/product/2x/gemini_96dp.png",
-	// ChatGPT dots (chatgpt.com/dots, where the Dots are): dots has no app and no icon of its own, only its wordmark
-	// and its characters, so its picture is the dot chatgpt.com's own dots page (chatgpt.com/features/dots) shows, the
-	// white cloud, from chatgpt.com's image CDN (Contentful, images.ctfassets.net). The image server pads it to a
-	// 180x180 square on the gray of the "o" in OpenAI's dots wordmark (#BAC1D3, openai.com's dots-o.svg): the cloud
-	// is white, and on a light page with no ground of its own it would vanish. Not chatgpt.com's icon, which is
-	// ChatGPT's. Should the page drop the image, the url fails and the apps draw the letters until this address is
-	// updated.
-	"dots": "https://images.ctfassets.net/8su2tbn87fck/4hQeAXYlr8nbucpAnVqwmd/249d9ac921d742f3b67f2c96c73d991e/image.png?w=180&h=180&fit=pad&bg=rgb:bac1d3&fm=png",
 }
 
 // Icon is the remote https official icon of provider's product, "" when none is set (including products that ship a

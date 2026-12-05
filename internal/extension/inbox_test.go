@@ -1367,7 +1367,7 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.38" {
+	if pac.Version() != "0.7.39" {
 		t.Errorf("version %s", pac.Version())
 	}
 }
@@ -1403,9 +1403,13 @@ func TestInboxAvatarFallsBackFromDataURLToProductIcon(t *testing.T) {
 			sess: protocol.Session{SessionKey: "agent:" + provider + ":a1:bot/", AccountID: "a1", Provider: provider, Title: "Helper", CanSend: true, RankTimeMs: now, AvatarURL: avatar},
 		}
 	}
-	got, _, _ := thingOf(base("dots", "data:image/webp;base64,UklGRg=="), nil, 0, inboxConfig{On: true})
-	if got.Avatar != names.Icon("dots") {
-		t.Fatalf("dots data URL avatar = %q, want %q", got.Avatar, names.Icon("dots"))
+	got, _, _ := thingOf(base("muse", "data:image/webp;base64,UklGRg=="), nil, 0, inboxConfig{On: true})
+	if got.Avatar != names.Icon("muse") {
+		t.Fatalf("muse data URL avatar = %q, want %q", got.Avatar, names.Icon("muse"))
+	}
+	got, _, _ = thingOf(base("dots", "data:image/webp;base64,UklGRg=="), nil, 0, inboxConfig{On: true})
+	if got.Avatar != "" {
+		t.Fatalf("dots data URL avatar = %q, want empty (bundled favicon tile is not an https URL)", got.Avatar)
 	}
 	got, _, _ = thingOf(base("grok_bot", "data:image/svg+xml;base64,PHN2Zy8+"), nil, 0, inboxConfig{On: true})
 	if got.Avatar != "" {

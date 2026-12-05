@@ -2,22 +2,14 @@
   {
     "file": "chatgpt_chat",
     "letters": "Cg",
-    "color": "#1E2A78"
-  },
-  {
-    "file": "chatgpt_chat.zh",
-    "letters": "聊",
-    "color": "#1E2A78"
+    "color": "#0D0D0D",
+    "mark": "chatgpt_chat"
   },
   {
     "file": "chatgpt_work",
     "letters": "Wk",
-    "color": "#8B5E3C"
-  },
-  {
-    "file": "chatgpt_work.zh",
-    "letters": "工",
-    "color": "#8B5E3C"
+    "color": "#0D0D0D",
+    "mark": "chatgpt_work"
   },
   {
     "file": "claude_duet",
@@ -32,7 +24,8 @@
   {
     "file": "dots",
     "letters": "Ch",
-    "color": "#047857"
+    "color": "#0D0D0D",
+    "mark": "chatgpt"
   },
   {
     "file": "echo",

@@ -55,12 +55,14 @@ func TestAvatarsHandedToPersona(t *testing.T) {
 		{"cue", nil, "", "https://manus.im/apple-icon.png"},
 		{"groq", nil, "", "https://groq.com/apple-touch-icon.png"},
 		{"muse", nil, "", "https://muse.ai/images/pwa_icons/maskable/180.png?v=3"},
-		{"dots", nil, "", names.Icon("dots")},
+		{"dots", nil, "", names.ProductAvatar("dots")},
+		{"chatgpt_work", nil, "", names.ProductAvatar("chatgpt_work")},
+		{"chatgpt_chat", nil, "", names.ProductAvatar("chatgpt_chat")},
 		// A Dot's own picture, as the page scaled it (a WebP data URL) or as a public address: it stands before the
-		// dots icon, for the account and its main conversation. One past names' 64 KB is dropped for the icon.
+		// bundled ChatGPT favicon, for the account and its main conversation. One past names' 64 KB is dropped for the favicon.
 		{"dots", []string{dotWebp}, dotWebp, dotWebp},
 		{"dots", []string{"https://cdn.example.com/dot.png"}, "https://cdn.example.com/dot.png", "https://cdn.example.com/dot.png"},
-		{"dots", []string{"data:image/webp;base64," + strings.Repeat("A", 64*1024)}, "", names.Icon("dots")},
+		{"dots", []string{"data:image/webp;base64," + strings.Repeat("A", 64*1024)}, "", names.ProductAvatar("dots")},
 		{"gemini_tasks", nil, "", "https://www.gstatic.com/images/branding/product/2x/gemini_96dp.png"},
 		{"muse2api", nil, "", ""},
 		{"echo", nil, "", ""},
@@ -102,8 +104,10 @@ func TestAvatarsHandedToPersona(t *testing.T) {
 	if icon := names.Icon("claude_duet"); !strings.HasPrefix(icon, "https://is1-ssl.mzstatic.com/") {
 		t.Errorf("Claude Duet's icon is not its own app's artwork: %s", icon)
 	}
-	if icon := names.Icon("dots"); !strings.HasPrefix(icon, "https://images.ctfassets.net/") {
-		t.Errorf("ChatGPT dots' icon is not its own dot: %s", icon)
+	for _, p := range []string{"dots", "chatgpt_work", "chatgpt_chat"} {
+		if icon := names.ProductAvatar(p); !strings.HasPrefix(icon, "data:image/png;base64,") {
+			t.Errorf("%s icon is not its bundled PNG favicon tile: %.48q", p, icon)
+		}
 	}
 }
 
@@ -146,5 +150,5 @@ func TestPendingDotAvatarIsKept(t *testing.T) {
 	avatar, pending = "", true
 	check("pending", dotWebp, dotWebp)
 	avatar, pending = "", false
-	check("gone", names.Icon("dots"), "")
+	check("gone", names.ProductAvatar("dots"), "")
 }
