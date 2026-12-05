@@ -185,9 +185,22 @@ func TestMuseRelayShowsItsLetters(t *testing.T) {
 	}
 }
 
-// No file in the repository is a picture except the generated tiles tiles.json lists (letter tiles and Grok Bot's
-// MIT-licensed lobehub/lobe-icons grokbot.svg mark tile): no other image file or embedded image data URL is committed.
-// docs/assets/ holds the README's screenshots (#79): documentation only, never packaged or embedded in the program.
+// pictureRuleDocsExempt reports whether a tracked image path is an intentional
+// documentation screenshot under docs/assets/, the one directory exempted from
+// TestNoPictureButTheTiles besides the generated tiles (which the caller maps
+// separately). The exemption is deliberately narrow: images anywhere else in
+// the tree still fail the rule (#82). docs/assets/ holds the README's
+// screenshots (#79): documentation only, never packaged or embedded in the
+// program.
+func pictureRuleDocsExempt(path string) bool {
+	return strings.HasPrefix(filepath.ToSlash(path), "docs/assets/")
+}
+
+// No file in the repository is a picture except (a) the generated tiles tiles.json lists (letter tiles and Grok
+// Bot's MIT-licensed lobehub/lobe-icons grokbot.svg mark tile) and (b) the intentional README/documentation
+// screenshots under docs/assets/ (added with the standalone Web Hub docs in #79; the base exemption landed in #83):
+// no other image file or embedded image data URL is committed. The exemption is limited to that documentation
+// directory; product/avatar imagery outside the generated tiles and docs/assets is still rejected (#82).
 func TestNoPictureButTheTiles(t *testing.T) {
 	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z").Output()
 	if err != nil {
@@ -206,12 +219,15 @@ func TestNoPictureButTheTiles(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
-		if tiles[f] || strings.HasPrefix(f, "docs/assets/") {
+		if tiles[f] {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(f))
 		switch ext {
 		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".icns", ".bmp":
+			if pictureRuleDocsExempt(f) {
+				continue // intentional README screenshots; see the rule comment above (#82, base exemption in #83)
+			}
 			t.Errorf("%s is a picture", f)
 			continue
 		}
@@ -226,6 +242,33 @@ func TestNoPictureButTheTiles(t *testing.T) {
 		if i := bytes.Index(data, []byte("data:image/")); i >= 0 && bytes.Contains(data[i:min(len(data), i+40)], []byte(";base64,")) &&
 			bytes.Contains(data[i:min(len(data), i+400)], []byte("iVBOR")) {
 			t.Errorf("%s embeds a picture", f)
+		}
+	}
+}
+
+// TestPictureRuleDocsExempt pins the narrow docs/assets exemption boundary so
+// the #82 fix cannot silently widen into a blanket image allowance.
+func TestPictureRuleDocsExempt(t *testing.T) {
+	exempt := []string{
+		"docs/assets/standalone-hub-en.png",
+		"docs/assets/standalone-fleet-gates.png",
+		"docs/assets/sub/diagram.jpg",
+	}
+	for _, p := range exempt {
+		if !pictureRuleDocsExempt(p) {
+			t.Errorf("expected %q to be exempt", p)
+		}
+	}
+	notExempt := []string{
+		"docs/other.png",  // docs/ but not docs/assets/
+		"docs/assets.png", // same prefix segment, not a directory
+		"internal/names/tiles/x.png",
+		"web/public/logo.svg",
+		"assets/shot.png",
+	}
+	for _, p := range notExempt {
+		if pictureRuleDocsExempt(p) {
+			t.Errorf("expected %q to remain rejected by the picture rule", p)
 		}
 	}
 }
