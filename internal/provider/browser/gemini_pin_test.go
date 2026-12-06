@@ -333,7 +333,8 @@ func TestGeminiAntiCrossAccountGuardBlocksPinnedLegacy(t *testing.T) {
 		"resolve":  geminiResolvePendingActionScriptFor(target, "abcdef123456", "allow", "fp-1"),
 		"computer": geminiComputerRunScriptFor(target, "ls -la"),
 		"models":   geminiListModelsScriptFor(target),
-		"mcp-read": a.mcpReadScript(cred, a.site.impl.(siteMCPReader)),
+		"mcp-read": a.mcpReadScript(cred, a.site.impl.(siteMCPReader), false),
+		"mcp-main": a.mcpReadScript(cred, a.site.impl.(siteMCPReader), true),
 		"mcp-open": geminiOpenMCPSettingsScript(t, cred),
 	} {
 		r := runMultiGeminiScript(t, script, env)

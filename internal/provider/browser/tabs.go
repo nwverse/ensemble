@@ -164,6 +164,30 @@ type tabLease struct {
 	read    bool
 	reload  bool
 	recycle bool
+	// mainProbe is a read that may navigate the space's own tab (a browser without temporary pages): it holds the
+	// tab like a recycling read, so no send starts in it meanwhile.
+	mainProbe bool
+}
+
+// beginMainProbe leases the space's tab for a read that navigates it and closes it afterwards, only when nothing is
+// using it: no run in flight, no send, no answer still being written (busy) and not brought up for the owner
+// (userOpen). ok is false otherwise, and the tab is left alone.
+func (t *tabs) beginMainProbe(key string) (tabLease, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	u := t.use[key]
+	if u == nil {
+		u = &tabUse{since: now}
+		t.use[key] = u
+	}
+	if u.inflight > 0 || u.closing != nil || u.sending != nil || u.busy || u.userOpen {
+		return tabLease{}, false
+	}
+	u.inflight++
+	u.runs++
+	u.closing = make(chan struct{})
+	return tabLease{key: key, read: true, mainProbe: true}, true
 }
 
 func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, error) {
@@ -221,6 +245,26 @@ func (t *tabs) dueLocked(u *tabUse, now time.Time) bool {
 	return false
 }
 
+// endUntouched ends a run that did not use the space's tab (it read in a temporary page, or did nothing): what is
+// known about the tab (open, busy, userOpen, reload, when it was last used) stays as it was.
+func (t *tabs) endUntouched(l tabLease) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u := t.use[l.key]
+	if u == nil {
+		return
+	}
+	u.inflight--
+	if !l.read && u.sending != nil {
+		close(u.sending)
+		u.sending = nil
+	}
+	if (l.recycle || l.mainProbe) && u.closing != nil {
+		close(u.closing)
+		u.closing = nil
+	}
+}
+
 func (t *tabs) end(l tabLease, failed, recycled bool) {
 	t.endWithState(l, failed, recycled, false, false)
 }
@@ -239,7 +283,7 @@ func (t *tabs) endWithState(l tabLease, failed, recycled, busy, userOpened bool)
 		close(u.sending)
 		u.sending = nil
 	}
-	if l.recycle && u.closing != nil {
+	if (l.recycle || l.mainProbe) && u.closing != nil {
 		close(u.closing)
 		u.closing = nil
 	}

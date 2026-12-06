@@ -21,7 +21,9 @@ func (s *Space) RemoteMCPSupport(providerName string) provider.MCPSupport {
 
 // AccountRemoteMCP is what the account's service offers for remote MCP servers and, when it offers them and the
 // agent's settings page can be read, what that page says now. read is false when nothing was read (unsupported, no
-// reader, paused): inv is then empty and every state unknown. The read clicks nothing and changes nothing.
+// reader, paused, no saved sign-in, a failed or unrecognized read): inv is then without connectors, every state
+// unknown, and inv.ProbeReason says why (provider.MCPProbe*), also next to an error. The read clicks nothing and
+// changes nothing.
 func (s *Space) AccountRemoteMCP(ctx context.Context, id string) (sup provider.MCPSupport, inv provider.MCPInventory, read bool, err error) {
 	acct, err := s.requireAccount(ctx, id)
 	if err != nil {
@@ -30,22 +32,26 @@ func (s *Space) AccountRemoteMCP(ctx context.Context, id string) (sup provider.M
 	sup = provider.MCPSupportFor(acct.Provider)
 	adapter, aerr := s.adapter(acct.Provider)
 	if aerr != nil {
-		return sup, provider.MCPInventory{}, false, nil
+		return sup, provider.MCPInventory{ProbeReason: provider.MCPProbeUnsupported}, false, nil
 	}
 	sup = provider.RemoteMCPOf(adapter)
 	if !sup.Usable() {
-		return sup, provider.MCPInventory{}, false, nil
+		return sup, provider.MCPInventory{ProbeReason: provider.MCPProbeUnsupported}, false, nil
 	}
 	_, reader, ok := s.mcpReader(acct.Provider)
-	if !ok || acct.Status == protocol.AccountPaused {
-		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL}, false, nil
+	if !ok {
+		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL, ProbeReason: provider.MCPProbeUnsupported}, false, nil
+	}
+	if acct.Status == protocol.AccountPaused {
+		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL, ProbeReason: provider.MCPProbePaused}, false, nil
 	}
 	cred, found, err := s.vault.Get(ctx, acct.AccountID)
 	if err != nil {
-		return sup, provider.MCPInventory{}, false, err
+		return sup, provider.MCPInventory{ProbeReason: provider.MCPProbeNoCredentials}, false, err
 	}
 	if !found {
-		return sup, provider.MCPInventory{}, false, protocol.Conflict("这个账号没有保存的登录").Because(provider.CodeAuthFailed)
+		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL, ProbeReason: provider.MCPProbeNoCredentials}, false,
+			protocol.Conflict("no saved sign-in for this account").Because(provider.CodeAuthFailed)
 	}
 	inv, err = callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (provider.MCPInventory, error) {
 		var out provider.MCPInventory
@@ -59,7 +65,14 @@ func (s *Space) AccountRemoteMCP(ctx context.Context, id string) (sup provider.M
 	if err != nil {
 		s.observe(acct.AccountID, err)
 		code := provider.CodeOf(err)
-		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL}, false,
+		reason := inv.ProbeReason
+		if reason == "" {
+			reason = provider.MCPProbeReasonOfCode(code)
+		}
+		if reason == "" {
+			reason = provider.MCPProbeBrowserError
+		}
+		return sup, provider.MCPInventory{SettingsURL: sup.SettingsURL, ProbeReason: reason}, false,
 			protocol.Failure(code, "remote MCP check failed: "+code).Because(code)
 	}
 	if inv.SettingsURL == "" {
@@ -68,6 +81,9 @@ func (s *Space) AccountRemoteMCP(ctx context.Context, id string) (sup provider.M
 	if !inv.Read {
 		// The page was not recognized: what was scraped from it is not to be trusted.
 		inv.Connectors = nil
+		if inv.ProbeReason == "" {
+			inv.ProbeReason = provider.MCPProbeUnrecognized
+		}
 	}
 	return sup, inv, inv.Read, nil
 }

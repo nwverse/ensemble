@@ -25,9 +25,14 @@ unsupported for that reason.
 | Muse (Meta) | `muse` | unsupported | — | — | — | Only directory connectors and Muse-written custom connectors; remote MCP is only in Muse Code (CLI). |
 | Muse relay | `muse2api` | unsupported | — | — | — | An OpenAI-compatible relay; no MCP. |
 
-How a probe decides: it reads the settings page in a temporary page of the account's browser task space (the
-account's own tab, where a send may be waiting for its answer, is never navigated; a browser without temporary pages
-reports `unknown`). A page off the settings path, signed out, or without the page's own words is "not read". A
+How a probe decides: it reads the settings page in a temporary page of the account's browser task space, so the
+account's own tab, where a send may be waiting for its answer, is not navigated. A browser without temporary pages
+(a single-tab or headless backend) reads in the account's own tab only when that tab is idle: no send or read running
+in it, no answer being written there and not opened for the owner; the tab is closed afterwards
+(`task.finish({keep: []})`) so the next read starts fresh. A tab in use is never navigated: the probe answers
+`probe_reason=browser_busy` instead. Gemini's list is read at `/u/<n>/apps` and, when that page is not recognized (or
+redirects there), at `/u/<n>/customize/connectors`; Claude's at `/customize/connectors` (and the older
+`/settings/connectors`). A page off those paths, signed out, or without the page's own words is "not read". A
 connector matches the server by its URL when the page shows one; otherwise by name, and for the GitHub preset only
 custom (MCP) connectors count — the services' built-in GitHub apps (Claude's GitHub integration, ChatGPT's and
 Gemini's GitHub apps, Manus's GitHub connector) do not give the agent GitHub MCP's tools. Connector names read off a
@@ -37,6 +42,38 @@ URL (`/readonly`, `/x/<toolset>`) is kept as asked, never widened to the read-wr
 States an account reports for a server: `connected`, `needs_oauth` (added, not signed in or lapsed), `not_configured`
 (the page lists none), `disabled`, `unknown` (the page was not read or not recognized — never taken for connected),
 `unsupported`.
+
+### Probe diagnostics
+
+Every account `club_agent_mcp_list` reports carries `probed` (a live read reached the settings page check, recognized
+or not), `recognized` (the page was recognized, so its states are trusted) and, whenever the state is not from a
+recognized page, `probe_reason` and, when the read reached a page, `probe_path`: the pathname it ended on, without
+query string or fragment, with id- or token-like segments replaced by `:id`. Neither ever carries page text or a
+credential. The `next` text then adds a diagnosis line naming the reason and what to do.
+
+| `probe_reason` | `probed` | Meaning |
+| --- | --- | --- |
+| `not_requested` | false | No live read was asked for (no `account_id` / `probe`) and none is cached. |
+| `no_temp_page` | false | The browser has no temporary pages and the account's tab was not used. |
+| `browser_busy` | false | The account's tab is in use (a send, an answer being written, open for the owner): left alone. |
+| `signed_out` | false | The service asked to sign in, or another account answered. |
+| `human_check` | false | A human verification page is in the way. |
+| `browser_error` | false | The browser or its driver failed before the page could be checked. |
+| `timeout` | true when `probe_path` is set | The page did not finish loading in time (or the read ran out of time). |
+| `redirected` | true | The page ended somewhere other than the settings paths. |
+| `unrecognized_page` | true | On the settings path, but none of the page's markers showed (a new layout or language). |
+| `paused` | false | The account is paused: its browser is not touched. |
+| `no_credentials` | false | The account has no saved sign-in. |
+| `unsupported` | false | The agent has no connectors, or its list cannot be read here. |
+
+### Agents without native repository mounts
+
+Only Claude Duet mounts repositories natively (Claude GitHub App, `club_agent_repos_list` / `club_agent_repo_bind`).
+`club_agent_repos_list` with the `account_id` of another agent that takes a remote MCP server (Gemini, ChatGPT Dots,
+Grok Bot, Cue) answers with `remote_mcp_guide` instead of a refusal: its support level, the last known remote MCP
+state for GitHub's server (`unknown` with `probe_reason=not_requested` until `club_agent_mcp_list` reads it) and the
+next steps: `club_agent_mcp_list`, `club_agent_mcp_connect`, then `mcp_repos` on `club_agent_start` /
+`club_agent_send`. It never opens a page itself. Agents with neither (Groq, Muse) are refused as before.
 
 ### Long idle connectors
 

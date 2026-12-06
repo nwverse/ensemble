@@ -264,7 +264,9 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		t.Fatalf("unrecognized page: %s %v", out, err)
 	}
 	text, _ = call(toolMCPList, map[string]any{"account_id": dAcct.AccountID})
-	if l = parse(text); l.Accounts[0].State != "unknown" || l.Accounts[0].Probed || len(l.Accounts[0].Connectors) != 0 || l.Accounts[0].Connector != nil {
+	// The page was reached (probed) but not recognized, and says why.
+	if l = parse(text); l.Accounts[0].State != "unknown" || !l.Accounts[0].Probed || l.Accounts[0].Recognized ||
+		l.Accounts[0].ProbeReason != provider.MCPProbeUnrecognized || len(l.Accounts[0].Connectors) != 0 || l.Accounts[0].Connector != nil {
 		t.Fatalf("unrecognized list %+v", l.Accounts)
 	}
 	// The service's own GitHub app is not GitHub's remote MCP.

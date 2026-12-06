@@ -117,11 +117,15 @@ func (t *tools) repoList(ctx context.Context, raw json.RawMessage) (wire.Connect
 		Error      string               `json:"error,omitempty"`
 	}
 	out := []listed{}
+	var viaMCP []string // accounts without native repositories whose agent takes a remote MCP server
 	for _, acct := range accts {
 		if a.AccountID != "" && acct.AccountID != a.AccountID {
 			continue
 		}
 		if !space.MountsRepos(ctx, acct.AccountID) {
+			if a.AccountID == "" && space.RemoteMCPSupport(acct.Provider).Usable() {
+				viaMCP = append(viaMCP, accountName(acct)+" ("+acct.AccountID+", "+acct.Provider+")")
+			}
 			continue
 		}
 		l := listed{AccountID: acct.AccountID, Name: accountName(acct), Provider: acct.Provider, Authorized: []string{},
@@ -151,6 +155,11 @@ func (t *tools) repoList(ctx context.Context, raw json.RawMessage) (wire.Connect
 		out = append(out, l)
 	}
 	if a.AccountID != "" && len(out) == 0 {
+		if g, ok, err := t.repoRemoteMCPGuide(ctx, a.AccountID, repos); err != nil {
+			return wire.ConnectorCallResult{}, err
+		} else if ok {
+			return g, nil
+		}
 		if _, _, _, err := t.repoAccount(ctx, a.AccountID, core.OpList, false, toolReposList); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
@@ -162,6 +171,11 @@ func (t *tools) repoList(ctx context.Context, raw json.RawMessage) (wire.Connect
 		if len(hidden) > 0 {
 			text += "\n另外，" + grantGuide(hidden)
 		}
+	}
+	if len(viaMCP) > 0 {
+		text += "\nThese agents do not mount repositories natively but can work on GitHub repositories through a remote MCP " +
+			"connector: " + strings.Join(viaMCP, "; ") + ". Call club_agent_repos_list with one of their account_id values for " +
+			"the steps (club_agent_mcp_list, club_agent_mcp_connect, then mcp_repos on club_agent_start / club_agent_send)."
 	}
 	return wire.ConnectorCallResult{Text: text}, nil
 }
@@ -302,4 +316,74 @@ func repoOutcomeWords(o repoOutcome) string {
 		return w
 	}
 	return string(o.State)
+}
+
+// repoRemoteGuide is club_agent_repos_list's answer for an account whose agent does not mount repositories natively
+// (only Claude Duet does) but takes a remote MCP server: how to give it repositories through GitHub's remote MCP
+// instead, with what the last read of its connector settings page said.
+type repoRemoteGuide struct {
+	AccountID    string             `json:"account_id"`
+	Name         string             `json:"name"`
+	Provider     string             `json:"provider"`
+	NativeRepos  bool               `json:"native_repos"`
+	RemoteMCP    mcpSupportView     `json:"remote_mcp"`
+	State        string             `json:"remote_mcp_state"`
+	CheckedAt    string             `json:"remote_mcp_checked_at,omitempty"`
+	ProbeReason  string             `json:"probe_reason,omitempty"`
+	Server       provider.MCPServer `json:"server"`
+	Repos        []string           `json:"repos,omitempty"`
+	NextSteps    []string           `json:"next_steps"`
+	StartExample map[string]any     `json:"start_example"`
+}
+
+// repoRemoteMCPGuide answers for an explicit account that does not mount repositories natively but whose agent takes
+// remote MCP servers: ok is false (and nothing is answered) for an account that mounts repositories, or whose agent
+// takes no remote MCP server, which keep the native answer and refusal. It never opens a page: the state is the last
+// read's (club_agent_mcp_list), else unknown.
+func (t *tools) repoRemoteMCPGuide(ctx context.Context, id string, repos []string) (wire.ConnectorCallResult, bool, error) {
+	space, acct, _, err := t.accountWithSpace(ctx, id, core.OpList, false, toolReposList)
+	if err != nil {
+		return wire.ConnectorCallResult{}, false, err
+	}
+	if space.MountsRepos(ctx, acct.AccountID) {
+		return wire.ConnectorCallResult{}, false, nil
+	}
+	sup := space.RemoteMCPSupport(acct.Provider)
+	if !sup.Usable() {
+		return wire.ConnectorCallResult{}, false, nil
+	}
+	server := provider.GitHubMCP()
+	g := repoRemoteGuide{AccountID: acct.AccountID, Name: accountName(acct), Provider: acct.Provider,
+		RemoteMCP: supportView(sup, server, space.CanProbeRemoteMCP(acct.Provider)), State: string(provider.MCPUnknown),
+		ProbeReason: provider.MCPProbeNotRequested, Server: server, Repos: repos}
+	if r, ok := mcpMemos.last(acct.AccountID); ok && r.Inv.Read {
+		g.State = string(r.Inv.StateOf(server))
+		g.CheckedAt = r.At.UTC().Format(time.RFC3339)
+		g.ProbeReason = ""
+	}
+	listStep := "1. Call club_agent_mcp_list with account_id=" + acct.AccountID + " to check whether GitHub's remote MCP (" +
+		server.URL + ") is connected on this account"
+	if !g.RemoteMCP.CanProbe {
+		listStep += " (this agent's connector list cannot be read here: confirm with the user)"
+	}
+	g.NextSteps = []string{
+		listStep + ".",
+		"2. If remote_mcp_state is not connected, call club_agent_mcp_connect with account_id=" + acct.AccountID +
+			" (the user confirms on the phone and finishes GitHub's OAuth on the settings page themselves; never ask for a token).",
+		"3. Once connected, pass the repositories as mcp_repos (owner/name, up to 10) on club_agent_start or club_agent_send: " +
+			"the agent then reads and writes them live through the connector.",
+	}
+	example := repos
+	if len(example) == 0 {
+		example = []string{"owner/name"}
+	}
+	if len(example) > 10 {
+		example = example[:10]
+	}
+	g.StartExample = map[string]any{"account_id": acct.AccountID, "text": "...", "mcp_repos": example}
+	b, _ := json.Marshal(map[string]any{"accounts": []any{}, "remote_mcp_guide": g})
+	text := providerName("en", acct.Provider) + " does not mount repositories natively (only Claude Duet does, through the Claude GitHub App), " +
+		"but it can work on GitHub repositories through a remote MCP connector (support level: " + string(sup.Level) +
+		"; remote MCP state: " + g.State + "). Next: " + strings.Join(g.NextSteps, " ") + "\n" + string(b)
+	return wire.ConnectorCallResult{Text: text}, true, nil
 }

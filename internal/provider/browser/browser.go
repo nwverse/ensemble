@@ -533,7 +533,21 @@ func didNotRun(err error) bool {
 	return errors.As(err, &nr)
 }
 
+// errMainTabInUse is runMainProbe's answer when the space's tab is in use (a send, an answer being written, open for
+// the owner): nothing ran and the tab was not touched.
+var errMainTabInUse = notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
+
+// runMainProbe runs a read script that navigates the space's own tab and closes it afterwards, for a browser without
+// temporary pages. It runs only when the tab is idle (tabs.beginMainProbe) and answers errMainTabInUse otherwise.
+func (a *Adapter) runMainProbe(ctx context.Context, rawCred, script string, out any) error {
+	return a.execMode(ctx, rawCred, script, out, true, true)
+}
+
 func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, read bool) error {
+	return a.execMode(ctx, rawCred, script, out, read, false)
+}
+
+func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any, read, mainProbe bool) error {
 	if a.driver == nil {
 		return notRun{&provider.Error{Code: provider.CodeUpstreamError}}
 	}
@@ -544,8 +558,13 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 	baseSlot, leaseKey := a.slotLeaseKey(cred)
 	a.tabs.bind(leaseKey, cred, baseSlot)
 	slot := a.activeSlot(cred, baseSlot)
-	lease, err := a.tabs.begin(ctx, leaseKey, read)
-	if err != nil {
+	var lease tabLease
+	if mainProbe {
+		var ok bool
+		if lease, ok = a.tabs.beginMainProbe(leaseKey); !ok {
+			return errMainTabInUse
+		}
+	} else if lease, err = a.tabs.begin(ctx, leaseKey, read); err != nil {
 		return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
 	}
 	if lease.reload {
@@ -555,12 +574,18 @@ func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, rea
 		script = recycleScript(script)
 	}
 	var answer struct {
-		Error       string `json:"error"`
-		TabRecycled bool   `json:"tabRecycled"`
-		Busy        bool   `json:"busy"`
+		Error        string `json:"error"`
+		TabRecycled  bool   `json:"tabRecycled"`
+		Busy         bool   `json:"busy"`
+		TabUntouched bool   `json:"tabUntouched"`
 	}
 	failed := true
 	defer func() {
+		if !failed && answer.TabUntouched && !answer.TabRecycled {
+			// The script never used the space's tab (a temporary page): its busy / userOpen state still holds.
+			a.tabs.endUntouched(lease)
+			return
+		}
 		a.tabs.endWithState(lease, failed || answer.Error != "", answer.TabRecycled, answer.Busy, false)
 	}()
 	timeout := a.timeout

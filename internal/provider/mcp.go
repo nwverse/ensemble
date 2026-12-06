@@ -319,6 +319,102 @@ type MCPInventory struct {
 	SignedIn bool `json:"signed_in"`
 	// DeveloperMode is ChatGPT's developer mode switch, when the page says (nil otherwise).
 	DeveloperMode *bool `json:"developer_mode,omitempty"`
+	// ProbeReason says why the page was not read (one of the MCPProbe* reasons; "" when it was). It never carries
+	// page text, a query string or a credential.
+	ProbeReason string `json:"probe_reason,omitempty"`
+	// ProbePath is the pathname the probe ended on (SanitizeProbePath), when it reached a page.
+	ProbePath string `json:"probe_path,omitempty"`
+}
+
+// Why a connector settings page was not read: secret-free, for operators and assistants to tell a browser without
+// temporary pages from a signed-out account, a redirect or a layout the markers do not cover.
+const (
+	MCPProbeNotRequested    = "not_requested"     // no live read was asked for and none is cached
+	MCPProbeNoTempPage      = "no_temp_page"      // the browser has no temporary pages and the main tab was not used
+	MCPProbeBrowserBusy     = "browser_busy"      // the account's tab is answering or open for the owner: left alone
+	MCPProbeRedirected      = "redirected"        // the page ended somewhere other than the settings page
+	MCPProbeUnrecognized    = "unrecognized_page" // on the settings path, but none of the page's markers showed
+	MCPProbeSignedOut       = "signed_out"        // the service asked to sign in (or another account answered)
+	MCPProbeHumanCheck      = "human_check"       // a human verification page stood in the way
+	MCPProbeTimeout         = "timeout"           // the page did not finish loading in time
+	MCPProbeBrowserError    = "browser_error"     // the browser or its driver failed
+	MCPProbePaused          = "paused"            // the account is paused: its browser is not touched
+	MCPProbeNoCredentials   = "no_credentials"    // the account has no saved sign-in
+	MCPProbeUnsupported     = "unsupported"       // the service has no connectors, or this adapter cannot read them
+	maxProbePathLen         = 96
+	probePathOpaqueSegment  = ":id"
+	probePathOpaqueMinChars = 16
+)
+
+// MCPProbeReasonOfCode is the probe reason for a read that failed with a provider error code.
+func MCPProbeReasonOfCode(code string) string {
+	switch code {
+	case "":
+		return ""
+	case CodeAuthFailed:
+		return MCPProbeSignedOut
+	case CodeHumanCheck:
+		return MCPProbeHumanCheck
+	case CodeBrowserBusy:
+		return MCPProbeBrowserBusy
+	case CodeUnavailable:
+		return MCPProbeUnsupported
+	}
+	return MCPProbeBrowserError
+}
+
+// SanitizeProbePath is a URL or pathname reduced to its pathname: no scheme, host, query string or fragment, long
+// opaque segments (ids, tokens) replaced by ":id", and bounded in length. "" when nothing path-like is left.
+func SanitizeProbePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+		if j := strings.IndexByte(s, '/'); j >= 0 {
+			s = s[j:]
+		} else {
+			s = "/"
+		}
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	if !strings.HasPrefix(s, "/") {
+		return ""
+	}
+	segs := strings.Split(s, "/")
+	for i, seg := range segs {
+		if opaqueSegment(seg) {
+			segs[i] = probePathOpaqueSegment
+			continue
+		}
+		ok := true
+		for _, r := range seg {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			segs[i] = probePathOpaqueSegment
+		}
+	}
+	s = strings.Join(segs, "/")
+	if len(s) > maxProbePathLen {
+		s = s[:maxProbePathLen]
+	}
+	return s
+}
+
+// opaqueSegment says whether a path segment looks like an id or a token rather than a page name: long and carrying
+// a digit, or very long.
+func opaqueSegment(seg string) bool {
+	if len(seg) >= 32 {
+		return true
+	}
+	if len(seg) < probePathOpaqueMinChars {
+		return false
+	}
+	return strings.ContainsAny(seg, "0123456789")
 }
 
 // Find is the connector for server: the same URL when the page shows one, else the same name (case-insensitive),

@@ -142,12 +142,20 @@ func supportView(s provider.MCPSupport, server provider.MCPServer, canProbe bool
 
 // mcpAccountView is one account's answer.
 type mcpAccountView struct {
-	AccountID  string                  `json:"account_id"`
-	Name       string                  `json:"name"`
-	Provider   string                  `json:"provider"`
-	Support    mcpSupportView          `json:"support"`
-	State      string                  `json:"state"`
-	Probed     bool                    `json:"probed"`
+	AccountID string         `json:"account_id"`
+	Name      string         `json:"name"`
+	Provider  string         `json:"provider"`
+	Support   mcpSupportView `json:"support"`
+	State     string         `json:"state"`
+	// Probed says a live read reached the settings page check (recognized or not); false when no read ran or it
+	// failed before the page could be checked (no temporary page, tab busy, signed out, paused, a browser error).
+	Probed bool `json:"probed"`
+	// Recognized says the page read was recognized as the connector settings page: only then are states trusted.
+	Recognized bool `json:"recognized"`
+	// ProbeReason says why the state is not from a recognized page (provider.MCPProbe*); "" when it is.
+	ProbeReason string `json:"probe_reason,omitempty"`
+	// ProbePath is the pathname the read ended on, without query string or fragment (provider.SanitizeProbePath).
+	ProbePath  string                  `json:"probe_path,omitempty"`
 	CheckedAt  string                  `json:"checked_at,omitempty"`
 	Connector  *provider.MCPConnector  `json:"connector,omitempty"`
 	Connectors []provider.MCPConnector `json:"connectors,omitempty"`
@@ -240,21 +248,39 @@ func (t *tools) mcpAccount(ctx context.Context, space *core.Space, acct protocol
 	read := false
 	switch {
 	case !sup.Usable():
+		v.ProbeReason = provider.MCPProbeUnsupported
 	case probe && canProbe:
 		var err error
 		sup, inv, read, err = space.AccountRemoteMCP(ctx, acct.AccountID)
 		if err != nil {
 			v.Error = t.problemWords(ctx, space, acct.AccountID, protocol.ReasonOf(err))
+			v.ProbeReason = inv.ProbeReason
+			if v.ProbeReason == "" {
+				v.ProbeReason = mcpReasonOfFailure(protocol.ReasonOf(err))
+			}
 		} else if read && inv.Read {
 			mcpMemos.remember(acct.AccountID, inv)
-			v.Probed, v.CheckedAt = true, time.Now().UTC().Format(time.RFC3339)
+			v.Probed, v.Recognized, v.CheckedAt = true, true, time.Now().UTC().Format(time.RFC3339)
 		} else {
 			read = false
+			v.ProbeReason, v.ProbePath = inv.ProbeReason, inv.ProbePath
+			if v.ProbeReason == "" {
+				v.ProbeReason = provider.MCPProbeUnrecognized
+			}
+			v.Probed = mcpReachedPage(v.ProbeReason, v.ProbePath)
+			if v.Probed {
+				v.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+			}
 		}
+	case probe:
+		v.ProbeReason = provider.MCPProbeUnsupported
 	default:
 		if r, ok := mcpMemos.last(acct.AccountID); ok {
 			inv, read = r.Inv, r.Inv.Read
 			v.CheckedAt = r.At.UTC().Format(time.RFC3339)
+			v.Recognized = read
+		} else {
+			v.ProbeReason = provider.MCPProbeNotRequested
 		}
 	}
 	state := mcpStateOf(sup, inv, read, server)
@@ -270,7 +296,73 @@ func (t *tools) mcpAccount(ctx context.Context, space *core.Space, acct protocol
 		}
 	}
 	v.Next = mcpNext(state, server)
+	if state == provider.MCPUnknown {
+		v.Next += " " + mcpDiagnosis(v.ProbeReason, v.ProbePath)
+	}
 	return v
+}
+
+// mcpReasonOfFailure is the probe reason for a failed read whose inventory did not say: by its error code.
+func mcpReasonOfFailure(code string) string {
+	switch code {
+	case protocol.ReasonAccountPaused:
+		return provider.MCPProbePaused
+	}
+	if r := provider.MCPProbeReasonOfCode(code); r != "" {
+		return r
+	}
+	return provider.MCPProbeBrowserError
+}
+
+// mcpReachedPage says whether a read that was not recognized got as far as a page: it ended somewhere (redirected),
+// on the settings path without its markers, or still loading there.
+func mcpReachedPage(reason, path string) bool {
+	switch reason {
+	case provider.MCPProbeRedirected, provider.MCPProbeUnrecognized:
+		return true
+	case provider.MCPProbeTimeout:
+		return path != ""
+	}
+	return false
+}
+
+// mcpDiagnosis is why a state is unknown and what to do about it, in words for the assistant. It names the reason and
+// the pathname only: never page text, a query string or a credential.
+func mcpDiagnosis(reason, path string) string {
+	var why string
+	switch reason {
+	case provider.MCPProbeNotRequested:
+		why = "no live check was requested and none is cached: call club_agent_mcp_list with account_id to read the settings page now."
+	case provider.MCPProbeNoTempPage:
+		why = "the browser cannot open a temporary page, and the account's own tab was not used: retry later, or ask the user to look at the settings page."
+	case provider.MCPProbeBrowserBusy:
+		why = "the account's browser tab is busy (an answer is being written, a send is running, or it is open for the user), so it was left alone: retry once it is idle."
+	case provider.MCPProbeRedirected:
+		why = "the settings page redirected elsewhere, so nothing on it was trusted: the service may have moved its connector settings; ask the user to check the settings page."
+	case provider.MCPProbeUnrecognized:
+		why = "the settings page loaded but its layout or language was not recognized, so nothing on it was trusted: ask the user to check the settings page."
+	case provider.MCPProbeSignedOut:
+		why = "the service asked to sign in (or another account answered): ask the user to sign in to this account in its browser, then check again."
+	case provider.MCPProbeHumanCheck:
+		why = "a human verification page is in the way: ask the user to solve it in that browser, then check again."
+	case provider.MCPProbeTimeout:
+		why = "the settings page did not finish loading in time: retry later."
+	case provider.MCPProbeBrowserError:
+		why = "the browser or its driver failed: retry later, or check that the computer running this account's browser is online."
+	case provider.MCPProbePaused:
+		why = "the account is paused, so its browser is not touched: resume it to check."
+	case provider.MCPProbeNoCredentials:
+		why = "the account has no saved sign-in: sign it in again, then check."
+	case provider.MCPProbeUnsupported:
+		why = "this account's settings page cannot be read here: ask the user to check it."
+	default:
+		why = "the settings page was not read."
+	}
+	out := "Diagnosis (probe_reason=" + reason + "): " + why
+	if path != "" {
+		out += " Page path: " + path + "."
+	}
+	return out
 }
 
 // mcpConnectArgs checks club_agent_mcp_connect's arguments: an account the assistant may write to, whose agent takes
@@ -396,6 +488,9 @@ func (t *tools) mcpDo(ctx context.Context, p wire.ConnectorDoParams) (wire.Conne
 				out.SettingsURL = inv.SettingsURL
 			}
 			notes = append(notes, "设置页没能读出来，连接状态未知。")
+			if inv.ProbeReason != "" {
+				notes = append(notes, "(probe_reason="+inv.ProbeReason+")")
+			}
 		}
 	}
 	if space.CanOpenMCPSettings(acct.Provider) {
