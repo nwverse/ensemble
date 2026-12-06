@@ -82,10 +82,10 @@ func checkRelPath(p string, max int) (string, error) {
 		return "", &toolError{Code: toolErrBlocked, Message: "path must be relative and stay inside the artifact folder"}
 	}
 	if safearchive.IsToolchainConfig(rel) {
-		return "", &toolError{Code: toolErrBlocked, Message: "editor, agent and git configuration (.vscode, .idea, .cursor, .claude, .mcp.json, .git, .gitmodules, .envrc) cannot be put"}
+		return "", &toolError{Code: toolErrBlocked, Message: "editor, agent and git configuration (.vscode, .idea, .cursor, .zed, .claude, .codex, .gemini, .mcp.json, .git, .gitmodules, .gitattributes, .gitconfig, .envrc) cannot be put"}
 	}
-	if strings.HasSuffix(strings.ToLower(rel), safearchive.QuarantineSuffix) {
-		return "", invalid("path must not end in %s", safearchive.QuarantineSuffix)
+	if safearchive.HasQuarantineName(rel) {
+		return "", invalid("no path element may end in %s", safearchive.QuarantineSuffix)
 	}
 	return rel, nil
 }

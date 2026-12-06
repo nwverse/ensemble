@@ -90,6 +90,7 @@ func (g *Gateway) resourceMetadataURL() string {
 }
 
 func (g *Gateway) oauth(w http.ResponseWriter, r *http.Request) {
+	setReadDeadline(w, smallReadTimeout)
 	switch r.URL.Path {
 	case "/oauth/register":
 		g.register(w, r)
@@ -175,10 +176,6 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if n, err := g.cfg.Store.countClients(r.Context()); err != nil || n >= maxClients {
-		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "client registry is full")
-		return
-	}
 	name := req.ClientName
 	if len([]rune(name)) > 100 {
 		name = string([]rune(name)[:100])
@@ -190,7 +187,13 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		secret = randomToken("egw_cs_", 32)
 		c.SecretHash = hashHex(secret)
 	}
-	if err := g.cfg.Store.putClient(r.Context(), c); err != nil {
+	// Registration needs no credentials, so the registry makes room by itself: clients that never paired are
+	// reclaimed, and only a registry of maxClients clients that all hold live tokens is full.
+	if err := g.cfg.Store.registerClient(r.Context(), c, maxClients, now); err != nil {
+		if errors.Is(err, errRegistryFull) {
+			oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "client registry is full")
+			return
+		}
 		oauthError(w, http.StatusInternalServerError, "server_error", "could not register")
 		return
 	}
@@ -223,14 +226,28 @@ func authorizeParamsOf(v url.Values) authorizeParams {
 		Resource: v.Get("resource"), Scope: v.Get("scope")}
 }
 
-// canonicalResource is a resource indicator compared with the gateway's: lower-case scheme and host, no trailing
-// slash.
+// canonicalResource is a resource indicator compared with the gateway's: lower-case scheme and host, the default
+// https port dropped, no trailing slash. User info, a query or a fragment make it no resource ("").
 func canonicalResource(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return ""
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimSuffix(u.EscapedPath(), "/")
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	if scheme == "https" && u.Port() == "443" {
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return scheme + "://" + host + strings.TrimSuffix(u.EscapedPath(), "/")
+}
+
+// resourceOK is whether a client's resource parameter names this gateway: absent, the protected resource itself, or
+// the issuer's root (clients that derive the resource from the server's origin). Each is bound to g.resource.
+func (g *Gateway) resourceOK(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	c := canonicalResource(raw)
+	return c != "" && (c == g.resource || c == g.issuer)
 }
 
 // checkAuthorize validates the request. A bad client or redirect is shown on the page (never redirected to); any
@@ -256,7 +273,7 @@ func (g *Gateway) checkAuthorize(r *http.Request, p authorizeParams) (redirectOK
 		return true, "invalid_request", "PKCE with code_challenge_method=S256 is required"
 	case !pkceRe.MatchString(p.CodeChallenge) || len(p.CodeChallenge) != 43:
 		return true, "invalid_request", "code_challenge must be a base64url SHA-256"
-	case p.Resource == "" || canonicalResource(p.Resource) != g.resource:
+	case !g.resourceOK(p.Resource):
 		return true, "invalid_target", "resource must be " + g.resource
 	case len(p.State) > maxStateBytes:
 		return true, "invalid_request", "state is too long"
@@ -304,6 +321,9 @@ func (g *Gateway) renderAuthorize(w http.ResponseWriter, r *http.Request, p auth
 	hidden := map[string]string{"client_id": p.ClientID, "redirect_uri": p.RedirectURI, "response_type": p.ResponseType,
 		"code_challenge": p.CodeChallenge, "code_challenge_method": p.CodeChallengeMethod, "state": p.State,
 		"resource": p.Resource, "scope": p.Scope}
+	// Only reached once checkAuthorize accepted the client and its redirect: the form may post, and be redirected, to
+	// exactly that redirect's origin.
+	w.Header().Set("Content-Security-Policy", authorizeCSP(p.RedirectURI))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = authorizePage.Execute(w, map[string]any{"ClientName": name, "Hidden": hidden, "Error": msg, "Redirect": p.RedirectURI,
@@ -332,6 +352,10 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		p := authorizeParamsOf(r.PostForm)
 		ok, code, desc := g.checkAuthorize(r, p)
+		if ok {
+			// The redirect is registered and allow-listed: the 302 to it must not be blocked by form-action.
+			w.Header().Set("Content-Security-Policy", authorizeCSP(p.RedirectURI))
+		}
 		if code != "" {
 			if !ok {
 				http.Error(w, desc, http.StatusBadRequest)
@@ -354,7 +378,7 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "server error", http.StatusInternalServerError)
 			return
 		}
-		if err := g.cfg.Accounts.CheckAccount(r.Context(), account); err != nil {
+		if err := CheckReadable(r.Context(), g.cfg.Accounts, account); err != nil {
 			redirectWith(w, r, p.RedirectURI, map[string]string{"error": "access_denied",
 				"error_description": "the account is removed, paused or its assistant control is off", "state": p.State, "iss": g.issuer})
 			return
@@ -430,8 +454,7 @@ func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 		return
 	}
-	resource := r.PostForm.Get("resource")
-	if resource != "" && canonicalResource(resource) != g.resource {
+	if !g.resourceOK(r.PostForm.Get("resource")) {
 		oauthError(w, http.StatusBadRequest, "invalid_target", "resource must be "+g.resource)
 		return
 	}
@@ -451,14 +474,14 @@ func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
 			case c.Resource != g.resource:
 				return errInvalidGrant
 			}
-			return g.cfg.Accounts.CheckAccount(r.Context(), c.AccountID)
+			return CheckReadable(r.Context(), g.cfg.Accounts, c.AccountID)
 		})
 	case "refresh_token":
 		out, _, err = g.cfg.Store.refresh(r.Context(), r.PostForm.Get("refresh_token"), now, func(t Token) error {
 			if t.ClientID != client.ClientID || t.Resource != g.resource {
 				return errInvalidGrant
 			}
-			return g.cfg.Accounts.CheckAccount(r.Context(), t.AccountID)
+			return CheckReadable(r.Context(), g.cfg.Accounts, t.AccountID)
 		})
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")

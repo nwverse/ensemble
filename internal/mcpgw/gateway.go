@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -116,8 +118,36 @@ func New(cfg Config) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Gateway{cfg: cfg, issuer: issuer, resource: issuer + "/mcp", redirects: redirects, sessionKey: key,
-		limits: newLimiter(), now: now, log: log}, nil
+	g := &Gateway{cfg: cfg, issuer: issuer, resource: issuer + "/mcp", redirects: redirects, sessionKey: key,
+		limits: newLimiter(), now: now, log: log}
+	g.sweepIncoming()
+	return g, nil
+}
+
+// sweepIncoming removes upload parts a crash left in <staging>/.incoming: any .part older than uploadingHold belongs to
+// a ticket whose reservation has already lapsed, so nothing will ever finish or count it.
+func (g *Gateway) sweepIncoming() {
+	if g.cfg.StagingDir == "" {
+		return
+	}
+	dir := filepath.Join(g.cfg.StagingDir, ".incoming")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := g.now().Add(-uploadingHold)
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".part") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err == nil {
+			g.log.Info("mcp gateway: removed a stale upload part", "file", e.Name())
+		}
+	}
 }
 
 // Resource is the protected resource's canonical URL (RFC 8707).
@@ -137,6 +167,34 @@ func (g *Gateway) Handler() http.Handler {
 	return securityHeaders(mux)
 }
 
+// baseCSP is every response's Content-Security-Policy. The authorization page widens form-action to exactly the one
+// redirect origin it has checked (authorizeCSP), because browsers apply form-action to the 302 the form's POST answers
+// with: without it the redirect to the client's callback is blocked after the pairing code was already spent.
+const baseCSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// authorizeCSP is baseCSP with form-action also allowing the origin of redirect, a URI CheckRedirectURI accepted.
+func authorizeCSP(redirect string) string {
+	u, err := url.Parse(redirect)
+	if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(u.Host, " ;,'\"") {
+		return baseCSP
+	}
+	return "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://" + u.Host +
+		"; base-uri 'none'; frame-ancestors 'none'"
+}
+
+// Request body deadlines: an upload may stream for minutes, everything else is a small form or JSON body. Variables
+// only so tests can shorten them.
+var (
+	uploadReadTimeout = 10 * time.Minute
+	smallReadTimeout  = 60 * time.Second
+)
+
+// setReadDeadline bounds how long the request body may take to arrive (a slow-loris client holding a claimed ticket
+// or a connection). Recorders in tests do not support it; that is ignored.
+func setReadDeadline(w http.ResponseWriter, d time.Duration) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(d))
+}
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -144,7 +202,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", baseCSP)
 		next.ServeHTTP(w, r)
 	})
 }

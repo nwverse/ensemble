@@ -26,7 +26,7 @@ type Limits struct {
 }
 
 // DefaultLimits are the gateway's.
-var DefaultLimits = Limits{MaxRatio: 30, MaxBytes: 1 << 30, MaxFiles: 5000, ScanBytes: 1 << 20}
+var DefaultLimits = Limits{MaxRatio: 30, MaxBytes: 1 << 30, MaxFiles: 5000, ScanBytes: 2 << 20}
 
 // Report is what an extraction did.
 type Report struct {
@@ -80,11 +80,15 @@ func Extract(archive, dest string, lim Limits) (Report, error) {
 	return x.rep, err
 }
 
-// target is where an entry goes: checked, toolchain configuration renamed.
+// target is where an entry goes: checked, toolchain configuration renamed. An entry already named *.quarantined is
+// refused: it could pose as a file this package quarantined, or collide with one.
 func (x *extractor) target(name string) (string, error) {
 	rel, err := SafeRel(strings.TrimPrefix(name, "./"))
 	if err != nil {
 		return "", err
+	}
+	if HasQuarantineName(rel) {
+		return "", fmt.Errorf("%w: an entry is already named *%s", ErrBlocked, QuarantineSuffix)
 	}
 	if q, changed := Quarantined(rel); changed {
 		x.rep.Quarantined = append(x.rep.Quarantined, q)
@@ -101,10 +105,13 @@ func (x *extractor) file(p string, r io.Reader) error {
 	if x.lim.MaxFiles > 0 && x.rep.Files > x.lim.MaxFiles {
 		return fmt.Errorf("%w: more than %d files", ErrBlocked, x.lim.MaxFiles)
 	}
-	if x.seen[p] {
+	// Case-insensitive: on macOS and Windows "A.txt" and "a.txt" are one file, and a second entry would overwrite (or,
+	// for .VSCODE vs .vscode, slip past) the first.
+	key := strings.ToLower(p)
+	if x.seen[key] {
 		return fmt.Errorf("%w: an entry appears twice", ErrBlocked)
 	}
-	x.seen[p] = true
+	x.seen[key] = true
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
@@ -126,13 +133,17 @@ func (x *extractor) file(p string, r io.Reader) error {
 		return fmt.Errorf("%w: unpacks to more than the archive's %d:1 ratio or the quota", ErrBlocked, x.lim.MaxRatio)
 	}
 	if kinds := FindSecrets(scan.Bytes()); len(kinds) > 0 {
+		x.rep.Secrets = appendNew(x.rep.Secrets, kinds...)
+		if strings.HasSuffix(strings.ToLower(p), QuarantineSuffix) {
+			// Already renamed as toolchain configuration: once is enough.
+			return nil
+		}
 		q := p + QuarantineSuffix
 		if err := os.Rename(p, q); err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(x.dest, q)
 		x.rep.Quarantined = append(x.rep.Quarantined, filepath.ToSlash(rel))
-		x.rep.Secrets = appendNew(x.rep.Secrets, kinds...)
 	}
 	return nil
 }

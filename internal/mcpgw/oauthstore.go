@@ -38,13 +38,6 @@ type Client struct {
 	CreatedAt    int64
 }
 
-func (s *Store) putClient(ctx context.Context, c Client) error {
-	uris, _ := json.Marshal(c.RedirectURIs)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_clients (client_id, secret_hash, auth_method, client_name,
-		redirect_uris, created_at) VALUES (?, ?, ?, ?, ?, ?)`, c.ClientID, c.SecretHash, c.AuthMethod, c.Name, string(uris), c.CreatedAt)
-	return err
-}
-
 func (s *Store) client(ctx context.Context, id string) (Client, error) {
 	var c Client
 	var uris string
@@ -64,6 +57,69 @@ func (s *Store) countClients(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_clients`).Scan(&n)
 	return n, err
+}
+
+// orphanAfter is how long a registered client may go without pairing before registration reclaims it.
+const orphanAfter = 15 * time.Minute
+
+// errRegistryFull is a registry of max clients that all hold live tokens.
+var errRegistryFull = errors.New("client registry is full")
+
+// clientIdle is the SQL condition (on mcp_clients c, with ? = now in ms) of a client holding no live token family.
+const clientIdle = `NOT EXISTS (SELECT 1 FROM mcp_token_families f WHERE f.client_id = c.client_id AND f.revoked_at IS NULL
+	AND f.expires_at > ?)`
+
+// registerClient stores c, making room first: clients older than orphanAfter with no unexpired authorization code
+// and no live token family are removed; if the registry is still at max, the oldest clients without a live token
+// family go, oldest first. Only max clients that all hold live tokens refuse a new one (errRegistryFull).
+// Registration needs no credentials, so without this anyone could fill the registry for good.
+func (s *Store) registerClient(ctx context.Context, c Client, max int, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	nowMs := now.UnixMilli()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_clients WHERE client_id IN (SELECT c.client_id FROM mcp_clients c
+		WHERE c.created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_auth_codes a WHERE a.client_id = c.client_id
+		AND a.expires_at > ?) AND `+clientIdle+`)`,
+		now.Add(-orphanAfter).UnixMilli(), nowMs, nowMs); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_clients`).Scan(&n); err != nil {
+		return err
+	}
+	if n >= max {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_clients WHERE client_id IN (SELECT c.client_id FROM mcp_clients c
+			WHERE `+clientIdle+` ORDER BY c.created_at, c.client_id LIMIT ?)`, nowMs, n-max+1); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_clients`).Scan(&n); err != nil {
+			return err
+		}
+		if n >= max {
+			return errRegistryFull
+		}
+	}
+	// What the removed clients left behind (codes, dead families and their tokens) goes with them.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_auth_codes WHERE client_id NOT IN (SELECT client_id FROM mcp_clients)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_tokens WHERE family_id IN (SELECT family_id FROM mcp_token_families
+		WHERE client_id NOT IN (SELECT client_id FROM mcp_clients))`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_token_families WHERE client_id NOT IN (SELECT client_id FROM mcp_clients)`); err != nil {
+		return err
+	}
+	uris, _ := json.Marshal(c.RedirectURIs)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_clients (client_id, secret_hash, auth_method, client_name,
+		redirect_uris, created_at) VALUES (?, ?, ?, ?, ?, ?)`, c.ClientID, c.SecretHash, c.AuthMethod, c.Name, string(uris),
+		c.CreatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // authCode is an issued authorization code, by hash.
@@ -220,9 +276,11 @@ func (s *Store) familyByToken(ctx context.Context, q interface {
 }
 
 // refresh rotates a refresh token: a live one is marked rotated and a new pair issued, and the family's expiry slides
-// to now+RefreshIdle. A token rotated within RefreshGrace answers once more with another new pair (the earlier
-// successor stays valid). Past the grace, a rotated token is reuse and revokes the family. check sees the family
-// (client, resource, account) before anything is issued.
+// to now+RefreshIdle. A token rotated within RefreshGrace answers once more (a client retrying after a lost
+// response), and only once: the retry moves the token's rotated_at past the grace and also marks every other live
+// refresh token of the family (the successor the lost response carried) rotated past the grace. So the family stays
+// a single chain: whoever presents any of those again (the second party of a stolen token racing the owner) revokes
+// the whole family. check sees the family (client, resource, account) before anything is issued.
 func (s *Store) refresh(ctx context.Context, token string, now time.Time, check func(Token) error) (issued, Token, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -257,6 +315,13 @@ func (s *Store) refresh(ctx context.Context, token string, now time.Time, check 
 	}
 	if !rotated.Valid {
 		if _, err := tx.ExecContext(ctx, `UPDATE mcp_tokens SET rotated_at = ? WHERE token_hash = ?`, nowMs, hash); err != nil {
+			return issued{}, Token{}, err
+		}
+	} else {
+		// The one grace retry: this token and its live siblings are spent; presenting any of them again is reuse.
+		spent := nowMs - RefreshGrace.Milliseconds() - 1
+		if _, err := tx.ExecContext(ctx, `UPDATE mcp_tokens SET rotated_at = ? WHERE family_id = ? AND kind = ? AND
+			(token_hash = ? OR rotated_at IS NULL) AND revoked_at IS NULL`, spent, f.FamilyID, kindRefresh, hash); err != nil {
 			return issued{}, Token{}, err
 		}
 	}

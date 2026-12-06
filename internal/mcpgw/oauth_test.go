@@ -159,9 +159,9 @@ func TestAuthorizeValidation(t *testing.T) {
 		"invalid_request/no-pkce":   func(a *authReq) { a.challenge, a.method = "", "" },
 		"invalid_request/plain":     func(a *authReq) { a.method = "plain"; a.challenge = testVerifier },
 		"invalid_request/short":     func(a *authReq) { a.challenge = "abc" },
-		"invalid_target/missing":    func(a *authReq) { a.resource = "" },
 		"invalid_target/other":      func(a *authReq) { a.resource = "https://other.example/mcp" },
-		"invalid_target/root":       func(a *authReq) { a.resource = testIssuer },
+		"invalid_target/path":       func(a *authReq) { a.resource = testIssuer + "/other" },
+		"invalid_target/userinfo":   func(a *authReq) { a.resource = "https://user@gw.example.test/mcp" },
 		"invalid_request/statehuge": func(a *authReq) { a.state = strings.Repeat("s", maxStateBytes+1) },
 	}
 	for name, mut := range cases {
@@ -482,20 +482,39 @@ func TestRefreshSlidingNinetyDays(t *testing.T) {
 	}
 }
 
+// Concurrent presentations of one refresh token: the first rotates it, one more is the grace retry, and any
+// further one is reuse that revokes the whole family (nothing any of them got stays valid).
 func TestRefreshRaceWithinGrace(t *testing.T) {
 	e := newEnv(t)
 	id, tok := e.connect("acct_a", TierL0)
 	rt := tok["refresh_token"].(string)
-	done := make(chan int, 4)
+	type result struct {
+		code int
+		rt   string
+	}
+	done := make(chan result, 4)
 	for i := 0; i < 4; i++ {
 		go func() {
-			w, _ := e.tokenReq(refreshForm(id, rt))
-			done <- w.Code
+			w, m := e.tokenReq(refreshForm(id, rt))
+			r, _ := m["refresh_token"].(string)
+			done <- result{w.Code, r}
 		}()
 	}
+	var ok []string
 	for i := 0; i < 4; i++ {
-		if c := <-done; c != 200 {
-			t.Fatalf("concurrent refresh within grace: %d", c)
+		r := <-done
+		if r.code == 200 {
+			ok = append(ok, r.rt)
+		} else if r.code != 400 {
+			t.Fatalf("concurrent refresh: %d", r.code)
+		}
+	}
+	if len(ok) != 2 {
+		t.Fatalf("%d of 4 concurrent refreshes succeeded, want the rotation and one grace retry", len(ok))
+	}
+	for _, r := range ok {
+		if w, _ := e.tokenReq(refreshForm(id, r)); w.Code != 400 {
+			t.Fatal("a token issued to a racing presentation survived the reuse")
 		}
 	}
 }

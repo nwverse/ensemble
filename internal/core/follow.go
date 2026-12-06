@@ -427,6 +427,8 @@ type AuditEntry struct {
 	Bypass     bool
 	Guard      string
 	Reason     string
+	// TargetAccountID is the second account an operation involves (an MCP hand-off's receiving account), if any.
+	TargetAccountID string
 }
 
 // RecordAudit logs and retains a structured permission decision or safety-guard event.
@@ -460,6 +462,9 @@ func (s *Space) RecordAudit(e AuditEntry) {
 	}
 	if e.Reason != "" {
 		attrs = append(attrs, "reason", e.Reason)
+	}
+	if e.TargetAccountID != "" {
+		attrs = append(attrs, "target_account", e.TargetAccountID)
 	}
 	if e.Verdict == Deny || e.Guard != "" {
 		s.log().Warn("permission audit", attrs...)

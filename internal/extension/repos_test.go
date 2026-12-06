@@ -218,10 +218,49 @@ func TestRepoToolsAreGated(t *testing.T) {
 	if !has(reads, toolReposList) || has(reads, toolRepoBind) || !has(writes, toolRepoBind) || !has(writes, toolRepoAuthorize) || has(writes, toolReposList) {
 		t.Fatalf("reads %v writes %v", reads, writes)
 	}
+	// The club connector's confirm_always, read from the manifest exactly (not a substring anywhere in the file).
+	var manifest struct {
+		Contributes struct {
+			Connectors []struct {
+				ID            string   `json:"id"`
+				ConfirmAlways []string `json:"confirm_always"`
+			} `json:"connectors"`
+		} `json:"contributes"`
+	}
+	if err := json.Unmarshal(pac.Manifest, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	var confirmAlways []string
+	found := 0
+	for _, c := range manifest.Contributes.Connectors {
+		if c.ID == Connector {
+			confirmAlways = c.ConfirmAlways
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("the manifest has %d %q connectors", found, Connector)
+	}
+	wantConfirm := []string{"club_agent_send", "club_agent_start", "club_agent_interrupt", "club_agent_repo_authorize",
+		"club_agent_repo_bind", "club_agent_action_resolve", "club_drive_bind", "club_drive_sync_in", "club_drive_pull_out",
+		"club_agent_mcp_connect", toolHandoffResolve}
+	if !slices.Equal(confirmAlways, wantConfirm) {
+		t.Fatalf("club confirm_always = %q, want %q", confirmAlways, wantConfirm)
+	}
+	writeNames := map[string]bool{}
 	for _, w := range writes.Tools {
-		mcpConfirmed := strings.HasPrefix(w.Name, "club_mcp_") && strings.Contains(string(pac.Manifest), `"`+w.Name+`"`)
-		if !strings.HasPrefix(w.Name, "club_agent_") && !strings.HasPrefix(w.Name, "club_drive_") && !mcpConfirmed {
+		writeNames[w.Name] = true
+		confirmed := slices.Contains(confirmAlways, w.Name)
+		if strings.HasPrefix(w.Name, "club_mcp_") && !confirmed {
 			t.Errorf("write %s is not under confirm_always", w.Name)
+		}
+		if !strings.HasPrefix(w.Name, "club_agent_") && !strings.HasPrefix(w.Name, "club_drive_") && !confirmed {
+			t.Errorf("write %s is not under confirm_always", w.Name)
+		}
+	}
+	for _, n := range confirmAlways {
+		if !writeNames[n] {
+			t.Errorf("confirm_always names %s, which is not a write action", n)
 		}
 	}
 	call := func(name string, args any) (string, error) {

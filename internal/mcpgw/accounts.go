@@ -14,7 +14,21 @@ import (
 // with its assistant control "off".
 var ErrAccountInactive = errors.New("the account is removed, paused or switched off")
 
-// AccountChecker says whether an account may be used now. The gateway asks on every request.
+// ErrAccountReadOnly is an account whose assistant control is "read": it may pair, sign in and use the read-only tools
+// (ensemble_inbox_pull, ensemble_context_get), and nothing that writes (status reports, artifacts, uploads,
+// hand-offs). It is not ErrAccountInactive; CheckReadable lets it through.
+var ErrAccountReadOnly = errors.New("the account's assistant control is read-only")
+
+// CheckReadable is a's answer for an account used only to read: a "read" account passes.
+func CheckReadable(ctx context.Context, a AccountChecker, accountID string) error {
+	if err := a.CheckAccount(ctx, accountID); err != nil && !errors.Is(err, ErrAccountReadOnly) {
+		return err
+	}
+	return nil
+}
+
+// AccountChecker says whether an account may be used now, to write: nil for a usable account, ErrAccountReadOnly
+// for a "read" one (see CheckReadable), ErrAccountInactive otherwise. The gateway asks on every request.
 type AccountChecker interface {
 	CheckAccount(ctx context.Context, accountID string) error
 }
@@ -65,10 +79,14 @@ func (a *SpaceAccounts) CheckAccount(ctx context.Context, accountID string) erro
 }
 
 // AccountUsable is the rule: the row exists (removed rows are not returned), it is not paused, and its assistant
-// control is not "off" (empty counts as off, as it does for a new account).
+// control is not "off" (empty counts as off, as it does for a new account). At "read" it is ErrAccountReadOnly: the
+// read-only tools only.
 func AccountUsable(acct store.Account, ok bool) error {
 	if !ok || acct.Status == store.AccountRemoved || acct.Status == protocol.AccountPaused || acct.AssistantControl == "" || acct.AssistantControl == "off" {
 		return ErrAccountInactive
+	}
+	if acct.AssistantControl == "read" {
+		return ErrAccountReadOnly
 	}
 	return nil
 }

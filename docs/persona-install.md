@@ -38,8 +38,11 @@ codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on 
   watches the gateway's hand-off queue. It wakes the assistant with an `assistant.event`, or a phone alert when events
   are not granted. A hand-off moves only on the owner's phone yes, and only if its `handoff_fingerprint` still matches
   the stored request. Unattended calls are refused.
-- **`internal/safearchive`.** Path, traversal and secret checks are now shared by the Drive bridge and the gateway.
-  Archive extraction is capped at 30:1, and toolchain configuration is quarantined.
+- **`internal/safearchive`.** The path, traversal and secret checks (`SafeRel`, `Within`, `FindSecrets`) are shared
+  by the Drive bridge and the gateway. Only the gateway's artifact uploads use its archive extractor
+  (`safearchive.Extract`): capped at 30:1 and the account's quota, toolchain configuration and files carrying
+  credentials quarantined. The Drive bridge keeps its own extraction and limits (see
+  [drive-bridge.md](drive-bridge.md)).
 - No new permissions or configuration fields. Without a running gateway, nothing changes: the watcher only reads
   `mcp-gateway.db` once the gateway has created it.
 

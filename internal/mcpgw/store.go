@@ -181,7 +181,7 @@ func OpenStore(path string) (*Store, error) {
 	}
 	_ = f.Close()
 	q := url.Values{}
-	for _, p := range []string{"busy_timeout(10000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)",
+	for _, p := range []string{"busy_timeout(10000)", "journal_mode(WAL)", "wal_autocheckpoint(256)", "synchronous(NORMAL)", "foreign_keys(1)",
 		"cache_size(-512)", "temp_store(FILE)", "mmap_size(0)"} {
 		q.Add("_pragma", p)
 	}

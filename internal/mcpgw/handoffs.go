@@ -50,29 +50,67 @@ var (
 
 // Handoff is a hand-off row.
 type Handoff struct {
-	HandoffID       string   `json:"handoff_id"`
-	AccountID       string   `json:"account_id"`
-	ClientID        string   `json:"client_id"`
-	TargetRole      string   `json:"target_role,omitempty"`
-	Intent          Envelope `json:"intent"`
-	Summary         Envelope `json:"summary"`
-	ArtifactIDs     []string `json:"artifact_ids"`
-	IdempotencyKey  string   `json:"idempotency_key"`
-	Fingerprint     string   `json:"handoff_fingerprint"`
-	Status          string   `json:"status"`
-	NotifiedAt      int64    `json:"notified_at,omitempty"`
-	ResolvedAt      int64    `json:"resolved_at,omitempty"`
-	TargetAccountID string   `json:"target_account_id,omitempty"`
-	Note            string   `json:"note,omitempty"`
-	CreatedAt       int64    `json:"created_at"`
+	HandoffID   string   `json:"handoff_id"`
+	AccountID   string   `json:"account_id"`
+	ClientID    string   `json:"client_id"`
+	TargetRole  string   `json:"target_role,omitempty"`
+	Intent      Envelope `json:"intent"`
+	Summary     Envelope `json:"summary"`
+	ArtifactIDs []string `json:"artifact_ids"`
+	// Artifacts are the attached artifacts' ids with their SHA-256, as the store holds them now (an artifact gone
+	// is listed with an empty sha256): the fingerprint covers them.
+	Artifacts       []HandoffArtifact `json:"artifacts"`
+	IdempotencyKey  string            `json:"idempotency_key"`
+	Fingerprint     string            `json:"handoff_fingerprint"`
+	Status          string            `json:"status"`
+	NotifiedAt      int64             `json:"notified_at,omitempty"`
+	ResolvedAt      int64             `json:"resolved_at,omitempty"`
+	TargetAccountID string            `json:"target_account_id,omitempty"`
+	Note            string            `json:"note,omitempty"`
+	CreatedAt       int64             `json:"created_at"`
 }
 
-// HandoffFingerprint is the SHA-256 over the hand-off's fields as the owner sees them (hf1_ + hex).
+// HandoffArtifact is an attached artifact's identity: its id and content digest.
+type HandoffArtifact struct {
+	ArtifactID string `json:"artifact_id"`
+	SHA256     string `json:"sha256"`
+}
+
+// HandoffFingerprint is the SHA-256 over the hand-off's fields as the owner sees them, including each attached
+// artifact's id and SHA-256 (hf2_ + hex). An artifact replaced or removed after the request changes it.
 func HandoffFingerprint(h Handoff) string {
-	b, _ := json.Marshal([]any{"mcp-handoff-v1", h.HandoffID, h.AccountID, h.ClientID, h.TargetRole, h.Intent.Text,
-		h.Summary.Text, h.ArtifactIDs, h.IdempotencyKey, h.CreatedAt})
+	arts := make([][2]string, 0, len(h.ArtifactIDs))
+	for i, id := range h.ArtifactIDs {
+		sum := ""
+		if i < len(h.Artifacts) && h.Artifacts[i].ArtifactID == id {
+			sum = h.Artifacts[i].SHA256
+		}
+		arts = append(arts, [2]string{id, sum})
+	}
+	b, _ := json.Marshal([]any{"mcp-handoff-v2", h.HandoffID, h.AccountID, h.ClientID, h.TargetRole, h.Intent.Text,
+		h.Summary.Text, arts, h.IdempotencyKey, h.CreatedAt})
 	s := sha256.Sum256(b)
-	return "hf1_" + hex.EncodeToString(s[:])
+	return "hf2_" + hex.EncodeToString(s[:])
+}
+
+// queryRower is a *sql.DB or *sql.Tx.
+type queryRower interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// withArtifacts fills h.Artifacts from the source account's artifacts as they are now.
+func withArtifacts(ctx context.Context, q queryRower, h *Handoff) error {
+	h.Artifacts = make([]HandoffArtifact, 0, len(h.ArtifactIDs))
+	for _, id := range h.ArtifactIDs {
+		var sum string
+		err := q.QueryRowContext(ctx, `SELECT sha256 FROM mcp_artifacts WHERE artifact_id = ? AND account_id = ?`, id,
+			h.AccountID).Scan(&sum)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		h.Artifacts = append(h.Artifacts, HandoffArtifact{ArtifactID: id, SHA256: sum})
+	}
+	return nil
 }
 
 const handoffCols = `handoff_id, account_id, client_id, target_role, intent, summary, artifact_ids, idempotency_key,
@@ -107,6 +145,9 @@ func (s *Store) RequestHandoff(ctx context.Context, h Handoff, now time.Time) (H
 	old, err := scanHandoff(tx.QueryRowContext(ctx, `SELECT `+handoffCols+` FROM mcp_handoffs WHERE account_id = ? AND
 		idempotency_key = ?`, h.AccountID, h.IdempotencyKey))
 	if err == nil {
+		if err := withArtifacts(ctx, tx, &old); err != nil {
+			return Handoff{}, false, err
+		}
 		if old.TargetRole != h.TargetRole || old.Intent.Text != h.Intent.Text || old.Summary.Text != h.Summary.Text ||
 			!slices.Equal(old.ArtifactIDs, h.ArtifactIDs) {
 			return Handoff{}, false, errHandoffConflict
@@ -124,13 +165,11 @@ func (s *Store) RequestHandoff(ctx context.Context, h Handoff, now time.Time) (H
 	if pending >= maxPendingHandoffs || recent >= maxHandoffsPerHour {
 		return Handoff{}, false, errRateLimited
 	}
-	for _, id := range h.ArtifactIDs {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_artifacts WHERE artifact_id = ? AND account_id = ?`, id,
-			h.AccountID).Scan(&n); err != nil {
-			return Handoff{}, false, err
-		}
-		if n == 0 {
+	if err := withArtifacts(ctx, tx, &h); err != nil {
+		return Handoff{}, false, err
+	}
+	for _, a := range h.Artifacts {
+		if a.SHA256 == "" {
 			return Handoff{}, false, ErrNotFound
 		}
 	}
@@ -152,7 +191,10 @@ func (s *Store) Handoff(ctx context.Context, id string) (Handoff, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Handoff{}, ErrNotFound
 	}
-	return h, err
+	if err != nil {
+		return Handoff{}, err
+	}
+	return h, withArtifacts(ctx, s.db, &h)
 }
 
 // Handoffs are hand-offs, oldest first: only those waiting when pendingOnly, else the latest of every state.
@@ -176,7 +218,16 @@ func (s *Store) Handoffs(ctx context.Context, pendingOnly bool, limit int) ([]Ha
 		}
 		out = append(out, h)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // one connection: release it before the artifact lookups
+	for i := range out {
+		if err := withArtifacts(ctx, s.db, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // MarkHandoffNotified records that the owner was told of a hand-off.

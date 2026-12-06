@@ -28,18 +28,30 @@ func (c *clock) Add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// fakeAccounts is an AccountChecker over a map: account -> usable.
+// fakeAccounts is an AccountChecker over a map: account -> usable, and the accounts at "read".
 type fakeAccounts struct {
-	mu sync.Mutex
-	m  map[string]bool
+	mu       sync.Mutex
+	m        map[string]bool
+	readOnly map[string]bool
 }
 
 func (f *fakeAccounts) set(id string, ok bool) { f.mu.Lock(); f.m[id] = ok; f.mu.Unlock() }
+func (f *fakeAccounts) setReadOnly(id string, ro bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readOnly == nil {
+		f.readOnly = map[string]bool{}
+	}
+	f.readOnly[id] = ro
+}
 func (f *fakeAccounts) CheckAccount(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.m[id] {
 		return ErrAccountInactive
+	}
+	if f.readOnly[id] {
+		return ErrAccountReadOnly
 	}
 	return nil
 }

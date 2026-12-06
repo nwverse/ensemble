@@ -64,6 +64,10 @@ func runMCPGateway(args []string, d deps) int {
 		}
 		trusted = append(trusted, pfx)
 	}
+	if err := checkDataOwner(*data); err != nil {
+		fmt.Fprintln(d.stderr, "mcp-gateway:", err)
+		return 1
+	}
 	log := logger(d.stderr)
 	st, err := mcpgw.OpenStore(filepath.Join(*data, mcpgw.DBName))
 	if err != nil {
@@ -85,6 +89,8 @@ func runMCPGateway(args []string, d deps) int {
 		fmt.Fprintln(d.stderr, "mcp-gateway:", err)
 		return 1
 	}
+	// No server-wide ReadTimeout: the handlers set their own body deadlines (60 s for /mcp and /oauth, 10 minutes for
+	// an upload), so a slow client cannot hold a connection or a claimed upload ticket open indefinitely.
 	srv := &http.Server{Handler: gw.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute,
 		MaxHeaderBytes: 64 << 10}
 	ctx, stop := signal.NotifyContext(d.ctx, syscall.SIGINT, syscall.SIGTERM)
@@ -131,12 +137,16 @@ func runMCPPair(args []string, d deps) int {
 		fmt.Fprintln(d.stderr, "mcp-pair: -account is required")
 		return 2
 	}
+	if err := checkDataOwner(*data); err != nil {
+		fmt.Fprintln(d.stderr, "mcp-pair:", err)
+		return 1
+	}
 	if !datadir.HasSpace(*data, *space) {
 		fmt.Fprintf(d.stderr, "mcp-pair: no space %q in %s\n", *space, *data)
 		return 1
 	}
 	accts := mcpgw.NewSpaceAccounts(*data, *space)
-	err = accts.CheckAccount(context.Background(), *account)
+	err = mcpgw.CheckReadable(context.Background(), accts, *account)
 	_ = accts.Close()
 	if err != nil {
 		fmt.Fprintf(d.stderr, "mcp-pair: account %s cannot pair: it is not there, paused, or its assistant control is off (turn it on in the account page first)\n", *account)

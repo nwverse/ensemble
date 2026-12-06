@@ -40,6 +40,7 @@ const (
 	toolErrQuota      = "quota_exceeded"
 	toolErrConflict   = "conflict"
 	toolErrUnavailabe = "unavailable"
+	toolErrReadOnly   = "account_read_only"
 )
 
 // toolDef is one tool: what it needs, what it honestly is, and how it runs.
@@ -157,6 +158,16 @@ func (g *Gateway) callTool(ctx context.Context, c caller, name string, args json
 	}
 	if !c.Tier.Allows(t.Tier) {
 		return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("tool %s needs tier %s; this connection is %s", name, t.Tier, c.Tier)}
+	}
+	if !t.ReadOnly {
+		// The token got here through CheckReadable; a tool that writes needs more than a "read" account.
+		if err := g.cfg.Accounts.CheckAccount(ctx, c.AccountID); err != nil {
+			te := &toolError{Code: toolErrReadOnly, Message: "this account's assistant control is read-only (or it is paused or off): only " +
+				ToolInboxPull + " and " + ToolContextGet + " may be used"}
+			b, _ := json.Marshal(map[string]any{"error": te})
+			return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}},
+				"structuredContent": map[string]any{"error": te}, "isError": true}, nil
+		}
 	}
 	out, err := t.Run(g, ctx, c, args)
 	if err != nil {

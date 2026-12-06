@@ -4,7 +4,8 @@
 //   - SafeRel / JoinUnder: a name is a relative path that stays under its destination (no absolute path, drive or
 //     UNC prefix, backslash, NUL or ".." element).
 //   - FindSecrets: the credential formats that must not be passed along.
-//   - Toolchain configuration (.vscode, .idea, .cursor, .claude, .mcp.json, .git, .gitmodules, .envrc) never lands
+//   - Toolchain configuration (.vscode, .idea, .cursor, .zed, .claude, .codex, .gemini, .mcp.json, .git, .gitmodules,
+//     .gitattributes, .gitconfig, .envrc) never lands
 //     under its own name: it would configure an editor, an agent or git the moment someone opens the folder. Single
 //     files carrying such a path are refused; archive entries are renamed with a ".quarantined" suffix.
 //   - Extract unpacks .zip, .tar, .tar.gz/.tgz into a destination under a byte budget and an expansion-ratio limit
@@ -67,12 +68,22 @@ func JoinUnder(dest, name string) (string, error) {
 // toolchainNames are path elements (case-insensitive) that configure an editor, an agent or git when a folder holding
 // them is opened.
 var toolchainNames = map[string]bool{
-	".vscode": true, ".idea": true, ".cursor": true, ".claude": true, ".mcp.json": true, ".git": true,
-	".gitmodules": true, ".envrc": true,
+	".vscode": true, ".idea": true, ".cursor": true, ".zed": true, ".claude": true, ".codex": true, ".gemini": true,
+	".mcp.json": true, ".git": true, ".gitmodules": true, ".gitattributes": true, ".gitconfig": true, ".envrc": true,
 }
 
 // QuarantineSuffix is what a quarantined name ends with.
 const QuarantineSuffix = ".quarantined"
+
+// HasQuarantineName is whether any element of the slash-separated rel already ends in QuarantineSuffix (any case).
+func HasQuarantineName(rel string) bool {
+	for _, el := range strings.Split(rel, "/") {
+		if strings.HasSuffix(strings.ToLower(el), QuarantineSuffix) {
+			return true
+		}
+	}
+	return false
+}
 
 // IsToolchainConfig is whether any element of the slash-separated rel is toolchain configuration.
 func IsToolchainConfig(rel string) bool {
@@ -117,6 +128,8 @@ var secretPatterns = []secretPattern{
 	{"stripe_key", regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{20,}`)},
 	{"groq_api_key", regexp.MustCompile(`\bgsk_[0-9A-Za-z]{40,}`)},
 	{"oauth_refresh_token", regexp.MustCompile(`"refresh_token"\s*:\s*"1//[0-9A-Za-z_\-]{20,}`)},
+	// The MCP gateway's own access, refresh, client-secret, authorization-code and upload-ticket values.
+	{"ensemble_gateway_token", regexp.MustCompile(`\begw_(?:at|rt|cs|ac|up)_[A-Za-z0-9_-]{20,}`)},
 }
 
 // FindSecrets is the kinds of credential found in b, each once.

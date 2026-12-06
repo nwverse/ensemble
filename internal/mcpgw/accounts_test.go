@@ -40,10 +40,17 @@ func TestSpaceAccountsBesideTheOwner(t *testing.T) {
 	defer accts.Close()
 	want := map[string]bool{"a_on": true, "a_error": true, "a_off": false, "a_paused": false, "a_removed": false, "a_missing": false}
 	for id, ok := range want {
-		err := accts.CheckAccount(ctx, id)
+		err := CheckReadable(ctx, accts, id)
 		if (err == nil) != ok || (err != nil && !errors.Is(err, ErrAccountInactive)) {
 			t.Errorf("%s: %v", id, err)
 		}
+	}
+	// "read" may read but not write; "confirm" may write.
+	if err := accts.CheckAccount(ctx, "a_on"); !errors.Is(err, ErrAccountReadOnly) || errors.Is(err, ErrAccountInactive) {
+		t.Errorf("read account for writing: %v", err)
+	}
+	if err := accts.CheckAccount(ctx, "a_error"); err != nil {
+		t.Errorf("confirm account for writing: %v", err)
 	}
 	// The lock is still the owner's alone: an exclusive flock on club.lock from here must fail.
 	f, err := os.Open(filepath.Join(root, "club.lock"))
@@ -58,7 +65,7 @@ func TestSpaceAccountsBesideTheOwner(t *testing.T) {
 	if err := st.UpdateAccount(ctx, "a_on", store.AccountPatch{Status: ptr("paused")}, 1); err != nil {
 		t.Fatal(err)
 	}
-	if accts.CheckAccount(ctx, "a_on") == nil {
+	if CheckReadable(ctx, accts, "a_on") == nil {
 		t.Fatal("pause not seen")
 	}
 	if err := dir.Close(); err != nil {

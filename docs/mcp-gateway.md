@@ -58,16 +58,23 @@ and calling a tool above it is a protocol error.
 
 - The upload streams to `mcp-staging/.incoming/`. Its byte count and SHA-256 are checked as it arrives. A mismatch
   deletes the file and burns the ticket.
-- Archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`) are unpacked by `internal/safearchive`, which `internal/drive` now
-  shares (`SafeRel`, traversal checks, `FindSecrets`):
+- An upload must arrive within 10 minutes of the request (a read deadline on the body; `/mcp` and `/oauth/*` bodies
+  get 60 seconds). A claimed ticket keeps its reservation for 15 minutes; a `.part` file a crash leaves behind is
+  removed the next time the gateway starts.
+- Archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`) are unpacked by `internal/safearchive.Extract`. `internal/drive` shares
+  only the path and secret checks (`SafeRel`, `Within`, `FindSecrets`), not this extractor or its limits:
   - Entries that leave the folder fail the whole archive. Links and devices are skipped.
   - Files are written 0600 and never executable.
   - Unpacking stops beyond 30:1 of the archive's size or the account's remaining quota, whichever is smaller.
-  - Toolchain configuration (`.vscode`, `.idea`, `.cursor`, `.claude`, `.mcp.json`, `.git`, `.gitmodules`, `.envrc`,
-    at any depth, any case) is renamed `*.quarantined`, so no editor, agent CLI or git picks it up.
-  - Files carrying credentials are renamed `*.quarantined` too.
+  - Toolchain configuration (`.vscode`, `.idea`, `.cursor`, `.zed`, `.claude`, `.codex`, `.gemini`, `.mcp.json`,
+    `.git`, `.gitmodules`, `.gitattributes`, `.gitconfig`, `.envrc`, at any depth, any case) is renamed
+    `*.quarantined`, so no editor, agent CLI or git picks it up.
+  - Files carrying credentials (the first 2 MiB of each is scanned, including the gateway's own `egw_` tokens) are
+    renamed `*.quarantined` too; a name already quarantined is not renamed twice.
+  - An entry that is itself named `*.quarantined` is refused (it could pose as, or collide with, a quarantined
+    file), and two entries whose paths differ only in case fail the archive.
 - Each account has 1 GiB, counting stored bytes, unpacked bytes and the sizes reserved by live tickets. An account
-  can hold at most 10 open tickets.
+  can hold at most 10 open tickets, counting both unused ones and ones being uploaded.
 
 ### Hand-offs
 
@@ -79,7 +86,11 @@ and calling a tool above it is a protocol error.
 3. The assistant shows the owner the request with `club_mcp_handoff_list`. Then it calls `club_mcp_handoff_resolve`
    (in `confirm_always`), which shows a phone card. Unattended calls are refused. The card and the `do` both check
    the given `handoff_fingerprint` against the row and against a fingerprint recomputed from the row's fields.
-   Resolving is one `UPDATE … WHERE status = 'pending_approval' AND fingerprint = ?` transaction.
+   Resolving is one `UPDATE … WHERE status = 'pending_approval' AND fingerprint = ?` transaction. The fingerprint
+   covers each attached artifact's id and SHA-256, and the list, the event and the card show each artifact's
+   (sanitized) name, kind, size, SHA-256 prefix and any quarantine or credential warning.
+   Approval needs a target account whose assistant control allows sending (`confirm` or above) and a source account
+   that is still active and not `off`; the audit record names both.
 4. On approval, the target account's inbox gets the hand-off, and its text artifacts are copied into the target's
    context. The source's inbox gets the decision either way.
 
@@ -90,8 +101,9 @@ and calling a tool above it is a protocol error.
 - Dynamic client registration (RFC 7591) accepts only `https` redirect URIs on these exact hosts: `claude.ai`,
   `chatgpt.com`, `oauth-redirect.googleusercontent.com`, `gemini.google.com`, `manus.im`. Anything else gets 403.
   The flag `-allow-redirect-host` adds an exact host.
-- Authorization code with PKCE `S256` only. RFC 8707 `resource` is required at authorize, must name this server's
-  `/mcp`, and binds the code and tokens. The `iss` response parameter is sent. A long `state` (over 1200 characters)
+- Authorization code with PKCE `S256` only. RFC 8707 `resource` binds the code and tokens to this server's `/mcp`.
+  When it is absent or names the issuer's root it is taken as `/mcp`; one naming another host or path is
+  `invalid_target`, and one with user info is no resource at all. `https://host:443` equals `https://host`. The `iss` response parameter is sent. A long `state` (over 1200 characters)
   is passed back intact.
 - No static password and no long-lived cookie. The authorize page asks for a pairing code that the owner makes on the
   gateway's machine:
@@ -104,8 +116,15 @@ and calling a tool above it is a protocol error.
 - Only SHA-256 hashes of codes, tokens, pairing codes and upload tickets are stored. Access tokens last 1 hour.
   Refresh tokens rotate on every use, with a 60-second grace for a lost response. Reusing a refresh token after the
   grace revokes its whole family. Refresh families expire after 90 days without use.
+- The authorize page's `Content-Security-Policy` allows the form to post to the gateway and to be redirected to
+  exactly the one checked callback origin (`form-action 'self' https://<callback host>`); every other response keeps
+  `form-action 'self'`.
+- `/oauth/register` needs no credentials, so it reclaims space itself: registry entries older than 15 minutes with
+  no unexpired authorization code and no live token family are removed, and when 500 clients are still registered
+  the oldest without a live token family is evicted. Only 500 clients that all hold live tokens get `503`.
 - Every request (token, `/mcp`, upload) checks that the bound account still exists, is not paused or removed, and has
-  assistant control turned on (not `off`).
+  assistant control turned on (not `off`). An account at `read` may pair and use only `ensemble_inbox_pull` and
+  `ensemble_context_get`; every tool that writes, and `/upload/`, is refused.
 
 ## Running it
 
@@ -122,6 +141,23 @@ bodies through unbuffered. Behind such a proxy every request comes from the prox
 `X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
 loopback testing. In the agent's connector settings, add `https://mcp.example.com/mcp` as a custom MCP server. When
 the authorize page asks, run `mcp-pair` on the gateway's machine and enter the code.
+
+## Same user, local disk
+
+The gateway and Persona's extension share `<extension data>/mcp-gateway.db` (with its `-wal` and `-shm` files) and
+`mcp-staging/`. The data directory, the database and its WAL files are created `0700`/`0600`, so only one user can
+use them:
+
+- **Run the gateway as the same user as `personad`.** On Linux and macOS `mcp-gateway` and `mcp-pair` refuse a data
+  directory owned by another user.
+- **Never use `sudo`.** As root they refuse a data directory that root does not own: a root-owned `-wal` or `-shm`
+  file would leave the extension with `SQLITE_READONLY` or `EACCES`.
+- **Local POSIX file systems only.** SQLite WAL needs working byte-range locks and a shared-memory index on the
+  same host; network file systems (NFS, SMB/CIFS) and synced folders are not supported.
+- **The permission boundary is the data directory.** Anything running as that user can read and change the
+  gateway's database and staging area, and so can the extension inside its sandbox (bubblewrap binds the folder
+  read-write at the same path). Do not put the data directory where other users or services can write. The WAL is
+  checkpointed every 256 pages, so it stays small even while the other side holds a read transaction.
 
 ## What is not covered
 

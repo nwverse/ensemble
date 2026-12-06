@@ -17,8 +17,9 @@ const (
 	maxPendingTickets  = 10
 	maxArtifactNameLen = 200
 	maxRelPathLen      = 512
-	// uploadingHold is how long a claimed ticket keeps its reservation if the upload never finishes (a crash).
-	uploadingHold = 2 * time.Hour
+	// uploadingHold is how long a claimed ticket keeps its reservation (and its place among maxPendingTickets) if the
+	// upload never finishes (a crash). It is longer than uploadReadTimeout, so a live upload never loses it.
+	uploadingHold = 15 * time.Minute
 )
 
 // Artifact kinds.
@@ -123,9 +124,11 @@ func (s *Store) issueTicket(ctx context.Context, t uploadTicket, secret string, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Tickets being uploaded count too: claiming a ticket must not free its place for another one.
 	var pending int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_upload_tickets WHERE account_id = ? AND status = 'pending'
-		AND expires_at > ?`, t.AccountID, now.UnixMilli()).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_upload_tickets WHERE account_id = ? AND
+		((status = 'pending' AND expires_at > ?) OR (status = 'uploading' AND created_at > ?))`, t.AccountID, now.UnixMilli(),
+		now.Add(-uploadingHold).UnixMilli()).Scan(&pending); err != nil {
 		return err
 	}
 	if pending >= maxPendingTickets {

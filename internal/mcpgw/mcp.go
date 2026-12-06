@@ -109,7 +109,7 @@ func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (Token, b
 		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return Token{}, false
 	}
-	if err := g.cfg.Accounts.CheckAccount(r.Context(), t.AccountID); err != nil {
+	if err := CheckReadable(r.Context(), g.cfg.Accounts, t.AccountID); err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", error_description="the account is removed, paused or its assistant control is off"`)
 		http.Error(w, "account unavailable", http.StatusForbidden)
 		return Token{}, false
@@ -118,6 +118,7 @@ func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (Token, b
 }
 
 func (g *Gateway) mcp(w http.ResponseWriter, r *http.Request) {
+	setReadDeadline(w, smallReadTimeout)
 	if !g.originAllowed(r) {
 		writeRPC(w, http.StatusForbidden, nil, nil, &rpcError{Code: codeInvalidRequest, Message: "origin not allowed"})
 		return

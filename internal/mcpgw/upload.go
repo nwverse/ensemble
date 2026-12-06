@@ -1,6 +1,7 @@
 package mcpgw
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,7 +17,8 @@ import (
 	"github.com/nwverse/ensemble/internal/safearchive"
 )
 
-// upload is PUT /upload/{ticket}: one upload per ticket, within its five minutes, of exactly the announced size and
+// upload is PUT /upload/{ticket}: one upload per ticket, claimed within its five minutes and streamed within
+// uploadReadTimeout, of exactly the announced size and
 // SHA-256, streamed to disk and checked as it arrives. The ticket is the only credential (an agent's sandbox may
 // hold a URL but not the OAuth token); the bound account is checked again here.
 func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +27,7 @@ func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	setReadDeadline(w, uploadReadTimeout)
 	secret := strings.TrimPrefix(r.URL.Path, "/upload/")
 	if secret == "" || strings.Contains(secret, "/") || !strings.HasPrefix(secret, "egw_up_") {
 		http.NotFound(w, r)
@@ -42,11 +45,14 @@ func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(status int, code, msg string) {
-		_ = g.cfg.Store.finishTicket(ctx, t.TicketID, nil, g.now())
+		// Not the request's context: a client that stalled past the read deadline or hung up has cancelled it, and
+		// the ticket must still be marked failed (not left holding its reservation as "uploading").
+		_ = g.cfg.Store.finishTicket(context.WithoutCancel(ctx), t.TicketID, nil, g.now())
 		writeJSON(w, status, map[string]string{"error": code, "message": msg})
 	}
 	if err := g.cfg.Accounts.CheckAccount(ctx, t.AccountID); err != nil {
-		fail(http.StatusForbidden, "account_unavailable", "the account is removed, paused or its assistant control is off")
+		// A "read" account (ErrAccountReadOnly) may not write either.
+		fail(http.StatusForbidden, "account_unavailable", "the account is removed, paused, or its assistant control is off or read-only")
 		return
 	}
 	if cl := r.Header.Get("Content-Length"); cl != "" {
