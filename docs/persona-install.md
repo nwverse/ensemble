@@ -25,6 +25,24 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.40 adds
+
+- **Reverse MCP gateway (`personal-agent-club mcp-gateway`, `mcp-pair`).** A separate sidecar process, run beside
+  Persona with `-data` set to this extension's data folder, that lets a cloud agent call back into Ensemble as a
+  remote MCP server: pull the work and context it was given, report status, store text artifacts, upload files on
+  one-time tickets, and ask for its work to be handed on. OAuth 2.1 with one-time pairing codes (no static password),
+  PKCE S256, an exact redirect-host allow list, hash-only token storage and per-request account checks. It never
+  opens the credential vault or takes the club's lock. Design, deployment and security notes:
+  [mcp-gateway.md](mcp-gateway.md).
+- **`club_mcp_handoff_list` (read) and `club_mcp_handoff_resolve` (write, in `confirm_always`).** The extension
+  watches the gateway's hand-off queue. It wakes the assistant with an `assistant.event`, or a phone alert when events
+  are not granted. A hand-off moves only on the owner's phone yes, and only if its `handoff_fingerprint` still matches
+  the stored request. Unattended calls are refused.
+- **`internal/safearchive`.** Path, traversal and secret checks are now shared by the Drive bridge and the gateway.
+  Archive extraction is capped at 30:1, and toolchain configuration is quarantined.
+- No new permissions or configuration fields. Without a running gateway, nothing changes: the watcher only reads
+  `mcp-gateway.db` once the gateway has created it.
+
 ## What 0.7.39 adds
 
 - **ChatGPT favicon icons and Work / Chat / Dots badges.** ChatGPT Work (`chatgpt_work`), ChatGPT Chat (`chatgpt_chat`),

@@ -698,7 +698,7 @@ func TestInboxManifestRules(t *testing.T) {
 	if len(inbox.ConfirmAlways) != 0 || !slices.Equal(club.ConfirmAlways, []string{
 		toolSend, toolStart, toolInterrupt,
 		toolRepoAuthorize, toolRepoBind, toolActionResolve,
-		toolDriveBind, toolDriveIn, toolDriveOut, toolMCPConnect,
+		toolDriveBind, toolDriveIn, toolDriveOut, toolMCPConnect, toolHandoffResolve,
 	}) {
 		t.Errorf("confirm_always: club %v, inbox %v", club.ConfirmAlways, inbox.ConfirmAlways)
 	}
@@ -1371,7 +1371,7 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.39" {
+	if pac.Version() != "0.7.40" {
 		t.Errorf("version %s", pac.Version())
 	}
 }

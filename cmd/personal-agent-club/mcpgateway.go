@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,8 @@ func runMCPGateway(args []string, d deps) int {
 	issuer := fs.String("issuer", "", "public https base URL clients reach this gateway at, e.g. https://mcp.example.com (required)")
 	var extra stringList
 	fs.Var(&extra, "allow-redirect-host", "an extra exact OAuth redirect host to accept in client registration (repeatable)")
+	var proxies stringList
+	fs.Var(&proxies, "trusted-proxy", "a reverse proxy address or CIDR whose X-Forwarded-For is believed for rate limits (repeatable; default none: the header is ignored)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
@@ -52,6 +55,15 @@ func runMCPGateway(args []string, d deps) int {
 		fmt.Fprintln(d.stderr, "mcp-gateway: -issuer:", err)
 		return 2
 	}
+	var trusted []netip.Prefix
+	for _, v := range proxies {
+		pfx, err := mcpgw.ParseTrustedProxy(v)
+		if err != nil {
+			fmt.Fprintf(d.stderr, "mcp-gateway: -trusted-proxy %q: not an IP address or CIDR\n", v)
+			return 2
+		}
+		trusted = append(trusted, pfx)
+	}
 	log := logger(d.stderr)
 	st, err := mcpgw.OpenStore(filepath.Join(*data, mcpgw.DBName))
 	if err != nil {
@@ -62,7 +74,8 @@ func runMCPGateway(args []string, d deps) int {
 	accts := mcpgw.NewSpaceAccounts(*data, *space)
 	defer accts.Close()
 	gw, err := mcpgw.New(mcpgw.Config{Issuer: *issuer, Store: st, Accounts: accts,
-		StagingDir: filepath.Join(*data, mcpgw.StagingDirName), ExtraRedirectHosts: extra, Version: version, Log: log})
+		StagingDir: filepath.Join(*data, mcpgw.StagingDirName), ExtraRedirectHosts: extra, Version: version, Log: log,
+		TrustedProxies: trusted})
 	if err != nil {
 		fmt.Fprintln(d.stderr, "mcp-gateway:", err)
 		return 2

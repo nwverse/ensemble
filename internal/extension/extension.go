@@ -123,7 +123,8 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	panel := newTaskPanel(club, driver, hubTodoAPI(func() hubAPI { return *hubCreds.Load() }, func() []string { return *hubScopes.Load() }), "")
 	var eventsOK atomic.Bool
 	waits := newWaitWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
-	tool := toolsHandler(club, driver, panel, waits)
+	handoffs := newHandoffWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
+	tool := toolsHandler(club, driver, panel, waits, handoffs)
 	return ext.Program{
 		ID:       ID,
 		Version:  version,
@@ -153,6 +154,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			waits.setPath(waitStatePath(cmp.Or(init.Info().DataDir, ext.Env().Data)))
 			waitsDone := make(chan struct{})
 			go waits.run(ctx, waitsDone)
+			handoffs.setDir(cmp.Or(init.Info().DataDir, ext.Env().Data))
+			handoffsDone := make(chan struct{})
+			go handoffs.run(ctx, handoffsDone)
 			club.SetSendFailed(func(space string, row store.Outbox) { waits.sendFailed(ctx, space, row) })
 			if cfg.browserProvidersEnabled() {
 				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
@@ -214,7 +218,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			sub := club.Subscribe(core.DefaultSpace)
 			note.seed(ctx) // the log of alerts starts now: what waits already is remembered, not alerted
 			go note.run(ctx)
-			go forward(ctx, sub, hub, club, bridgeDone, note, panel, panelDone, waits, waitsDone)
+			go forward(ctx, sub, hub, club, bridgeDone, note, panel, panelDone, waits, bothDone(waitsDone, handoffsDone))
 			// The connector as the manifest has it: the hub wants the program to say it has it.
 			var m struct {
 				Contributes struct {
@@ -259,6 +263,13 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	}
 }
 
+// bothDone closes once a and b have both closed.
+func bothDone(a, b <-chan struct{}) <-chan struct{} {
+	c := make(chan struct{})
+	go func() { <-a; <-b; close(c) }()
+	return c
+}
+
 // forward sends the space's changes to the hub until the program ends, then closes the club. A change also redraws
 // the extension's pages where they are on screen (the hub coalesces these).
 func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *core.Club, bridgeDone <-chan struct{}, note *notifier, panel *taskPanel, panelDone <-chan struct{}, waits *waitWatch, waitsDone <-chan struct{}) {
@@ -274,7 +285,7 @@ func forward(ctx context.Context, sub *core.Subscription, hub *ext.Hub, club *co
 			if panelDone != nil {
 				<-panelDone // and the task panel's runs are no longer looked at
 			}
-			<-waitsDone // nor the sessions waiting for confirmation
+			<-waitsDone // nor the sessions waiting for confirmation (nor the gateway's hand-offs)
 			return
 		case <-sub.Ready():
 			for _, e := range sub.Take() {

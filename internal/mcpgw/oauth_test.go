@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -540,5 +541,49 @@ func TestRegisterRateLimitIsPerPeer(t *testing.T) {
 	r.RemoteAddr = "198.51.100.7:9"
 	if w := e.do(r); w.Code != 201 {
 		t.Fatalf("another peer limited: %d", w.Code)
+	}
+}
+
+func TestClientIPTrustedProxy(t *testing.T) {
+	req := func(remote string, xff ...string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/oauth/register", nil)
+		r.RemoteAddr = remote
+		for _, v := range xff {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		return r
+	}
+	plain := &Gateway{}
+	if got := plain.clientIP(req("127.0.0.1:5000", "203.0.113.9")); got != "127.0.0.1" {
+		t.Fatalf("header believed without -trusted-proxy: %s", got)
+	}
+	var pfx []netip.Prefix
+	for _, s := range []string{"127.0.0.1", "10.0.0.0/8"} {
+		p, err := ParseTrustedProxy(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pfx = append(pfx, p)
+	}
+	if _, err := ParseTrustedProxy("proxy.example"); err == nil {
+		t.Fatal("hostname accepted")
+	}
+	g := &Gateway{cfg: Config{TrustedProxies: pfx}}
+	for _, c := range []struct {
+		remote string
+		xff    []string
+		want   string
+	}{
+		{"127.0.0.1:5000", []string{"203.0.113.9"}, "203.0.113.9"},
+		{"127.0.0.1:5000", []string{"198.51.100.1, 203.0.113.9"}, "203.0.113.9"},   // spoofed left entry ignored
+		{"127.0.0.1:5000", []string{"203.0.113.9, 10.1.2.3"}, "203.0.113.9"},       // chained trusted proxy skipped
+		{"127.0.0.1:5000", []string{"198.51.100.1", "203.0.113.9"}, "203.0.113.9"}, // several header lines
+		{"127.0.0.1:5000", nil, "127.0.0.1"},
+		{"127.0.0.1:5000", []string{"garbage"}, "127.0.0.1"},
+		{"192.0.2.7:5000", []string{"203.0.113.9"}, "192.0.2.7"}, // untrusted peer: header ignored
+	} {
+		if got := g.clientIP(req(c.remote, c.xff...)); got != c.want {
+			t.Errorf("%s %v: %s, want %s", c.remote, c.xff, got, c.want)
+		}
 	}
 }

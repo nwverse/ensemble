@@ -45,8 +45,8 @@ func execInsert(ctx context.Context, q execer, query string, args ...any) (int64
 	return res.LastInsertId()
 }
 
-// pullInbox is the account's items after a cursor, oldest first; taskID "" is every task.
-func (s *Store) pullInbox(ctx context.Context, accountID, taskID string, after int64, limit int) ([]InboxItem, bool, error) {
+// PullInbox is the account's items after a cursor, oldest first; taskID "" is every task.
+func (s *Store) PullInbox(ctx context.Context, accountID, taskID string, after int64, limit int) ([]InboxItem, bool, error) {
 	q := `SELECT seq, task_id, kind, body, created_at FROM mcp_inbox WHERE account_id = ? AND seq > ?`
 	a := []any{accountID, after}
 	if taskID != "" {

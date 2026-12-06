@@ -143,6 +143,7 @@ func TestMCPGatewayFlags(t *testing.T) {
 		{"mcp-gateway", "-issuer", "http://mcp.example.test"},
 		{"mcp-gateway", "-issuer", "https://mcp.example.test/sub"},
 		{"mcp-gateway", "-issuer", "https://mcp.example.test", "-space", "../x"},
+		{"mcp-gateway", "-issuer", "https://mcp.example.test", "-trusted-proxy", "proxy.example"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := run(args, &out, &errOut); code != 2 {

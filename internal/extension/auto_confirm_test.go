@@ -193,8 +193,9 @@ func TestManifestConfirmFloorCoversEveryClubWrite(t *testing.T) {
 	}
 	for _, level := range []core.Control{core.ControlConfirm, core.ControlFollow, core.ControlAuto} {
 		for _, tool := range writes.Tools {
-			if !strings.HasPrefix(tool.Name, "club_agent_") && !strings.HasPrefix(tool.Name, "club_drive_") {
-				t.Errorf("%s write %q escaped the club_agent_/club_drive_ namespace", level, tool.Name)
+			if !strings.HasPrefix(tool.Name, "club_agent_") && !strings.HasPrefix(tool.Name, "club_drive_") &&
+				!strings.HasPrefix(tool.Name, "club_mcp_") {
+				t.Errorf("%s write %q escaped the club_agent_/club_drive_/club_mcp_ namespace", level, tool.Name)
 			}
 			// club_agent_action_approve_safe is intentionally excluded from confirm_always because Go's deterministic
 			// read-only command whitelist and live DOM fingerprint guard it directly (see action_tools_test.go).

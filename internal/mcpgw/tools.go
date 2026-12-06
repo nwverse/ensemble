@@ -15,12 +15,12 @@ import (
 
 // Tool names. Every one is under 32 characters (some clients cut or refuse longer ones).
 const (
-	ToolInboxPull     = "ensemble_inbox_pull"
-	ToolContextGet    = "ensemble_context_get"
-	ToolReportStatus  = "ensemble_report_status"
-	ToolPutText       = "ensemble_artifact_put_text"
-	ToolUploadTicket  = "ensemble_artifact_upload_ticket"
-	ToolRequestHandof = "ensemble_request_handoff"
+	ToolInboxPull      = "ensemble_inbox_pull"
+	ToolContextGet     = "ensemble_context_get"
+	ToolReportStatus   = "ensemble_report_status"
+	ToolPutText        = "ensemble_artifact_put_text"
+	ToolUploadTicket   = "ensemble_artifact_upload_ticket"
+	ToolRequestHandoff = "ensemble_request_handoff"
 )
 
 // Tool limits.
@@ -114,7 +114,7 @@ func tools() []toolDef {
 
 // allTools are the tools of every phase, in the order they are listed.
 func allTools() []toolDef {
-	return append(tools(), artifactTools()...)
+	return append(append(tools(), artifactTools()...), handoffTool())
 }
 
 func (g *Gateway) toolByName(name string) (toolDef, bool) {
@@ -194,7 +194,7 @@ func (g *Gateway) inboxPull(ctx context.Context, c caller, raw json.RawMessage) 
 		}
 		after = *a.AckCursor
 	}
-	items, more, err := g.cfg.Store.pullInbox(ctx, c.AccountID, a.TaskID, after, inboxPageSize)
+	items, more, err := g.cfg.Store.PullInbox(ctx, c.AccountID, a.TaskID, after, inboxPageSize)
 	if err != nil {
 		return nil, err
 	}

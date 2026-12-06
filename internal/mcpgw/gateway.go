@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -41,6 +42,10 @@ type Config struct {
 	Now func() time.Time
 	// Log gets what happened, never a token, a code or a ticket.
 	Log *slog.Logger
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is believed when the peer is one of them, so
+	// per-client rate limits see the real client behind a local TLS proxy. Empty (the default): the header is ignored
+	// and the peer address is the client.
+	TrustedProxies []netip.Prefix
 }
 
 // Gateway serves the four route prefixes.
@@ -144,11 +149,55 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP is the peer address (a forwarded-for header is not trusted).
-func clientIP(r *http.Request) string {
+// ParseTrustedProxy reads a -trusted-proxy value: an IP address or a CIDR prefix.
+func ParseTrustedProxy(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+func (g *Gateway) trusted(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range g.cfg.TrustedProxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP is the rate-limit key for a request: the peer address, unless the peer is a trusted proxy, in which case
+// it is the right-most X-Forwarded-For address that is not itself a trusted proxy (entries further left are the
+// client's own say and are not believed). Without trusted proxies the header is never read.
+func (g *Gateway) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil || len(g.cfg.TrustedProxies) == 0 || !g.trusted(peer) {
+		return host
+	}
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			return host // a garbled chain: fall back to the proxy itself
+		}
+		if !g.trusted(a) {
+			return a.Unmap().String()
+		}
 	}
 	return host
 }

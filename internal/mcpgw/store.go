@@ -136,6 +136,37 @@ var migrations = []string{
 		expires_at INTEGER NOT NULL,
 		created_at INTEGER NOT NULL);
 	CREATE INDEX mcp_upload_tickets_account ON mcp_upload_tickets (account_id, status);`,
+	// 3: hand-off requests waiting for the owner (Persona's extension resolves them).
+	`CREATE TABLE mcp_handoffs (
+		handoff_id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		target_role TEXT NOT NULL DEFAULT '',
+		intent TEXT NOT NULL,
+		summary TEXT NOT NULL,
+		artifact_ids TEXT NOT NULL DEFAULT '[]',
+		idempotency_key TEXT NOT NULL,
+		fingerprint TEXT NOT NULL,
+		status TEXT NOT NULL,
+		notified_at INTEGER NOT NULL DEFAULT 0,
+		resolved_at INTEGER NOT NULL DEFAULT 0,
+		target_account_id TEXT NOT NULL DEFAULT '',
+		note TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		UNIQUE (account_id, idempotency_key));
+	CREATE INDEX mcp_handoffs_status ON mcp_handoffs (status, created_at);`,
+}
+
+// OpenExistingStore opens the gateway database at path only if it is there (ErrNotFound if not): Persona's extension
+// reads and resolves hand-offs in it but does not create it for a gateway that was never run.
+func OpenExistingStore(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return OpenStore(path)
 }
 
 // OpenStore opens (creating it, 0600) the gateway database at path and brings its schema up to date. A database

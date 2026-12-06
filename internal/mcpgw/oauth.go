@@ -135,7 +135,7 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
 		return
 	}
-	if !g.limits.allow("register:"+clientIP(r), registerPerHour, time.Hour, g.now()) {
+	if !g.limits.allow("register:"+g.clientIP(r), registerPerHour, time.Hour, g.now()) {
 		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many registrations; try again later")
 		return
 	}
@@ -341,7 +341,7 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := g.now()
-		if !g.limits.allow("authorize:"+clientIP(r), authorizePer10m, 10*time.Minute, now) {
+		if !g.limits.allow("authorize:"+g.clientIP(r), authorizePer10m, 10*time.Minute, now) {
 			g.renderAuthorize(w, r, p, http.StatusTooManyRequests, "尝试太多次了，请过几分钟再试。")
 			return
 		}
@@ -415,7 +415,7 @@ func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := g.now()
-	if !g.limits.allow("token:"+clientIP(r), tokenPerMinute, time.Minute, now) {
+	if !g.limits.allow("token:"+g.clientIP(r), tokenPerMinute, time.Minute, now) {
 		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many requests")
 		return
 	}
