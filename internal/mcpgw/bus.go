@@ -1,0 +1,190 @@
+package mcpgw
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// Inbox origins: who put an item in an account's inbox.
+const (
+	OriginPersona = "persona" // the owner, through Persona (an approved hand-off, a note)
+	OriginAgent   = "agent"   // another agent's words, always inside an Envelope
+)
+
+// InboxItem is one item in an account's inbox.
+type InboxItem struct {
+	Seq       int64           `json:"seq"`
+	TaskID    string          `json:"task_id,omitempty"`
+	Kind      string          `json:"kind"`
+	Body      json.RawMessage `json:"body"`
+	CreatedAt string          `json:"created_at"`
+}
+
+// PostInbox appends an item to an account's inbox (the extension writes these; body is any JSON value).
+func (s *Store) PostInbox(ctx context.Context, accountID, taskID, kind string, body any, now time.Time) (int64, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
+	}
+	return execInsert(ctx, s.db, `INSERT INTO mcp_inbox (account_id, task_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)`,
+		accountID, taskID, kind, string(b), now.UnixMilli())
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func execInsert(ctx context.Context, q execer, query string, args ...any) (int64, error) {
+	res, err := q.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// pullInbox is the account's items after a cursor, oldest first; taskID "" is every task.
+func (s *Store) pullInbox(ctx context.Context, accountID, taskID string, after int64, limit int) ([]InboxItem, bool, error) {
+	q := `SELECT seq, task_id, kind, body, created_at FROM mcp_inbox WHERE account_id = ? AND seq > ?`
+	a := []any{accountID, after}
+	if taskID != "" {
+		q += ` AND task_id = ?`
+		a = append(a, taskID)
+	}
+	q += ` ORDER BY seq LIMIT ?`
+	a = append(a, limit+1)
+	rows, err := s.db.QueryContext(ctx, q, a...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var body string
+		var at int64
+		if err := rows.Scan(&it.Seq, &it.TaskID, &it.Kind, &body, &at); err != nil {
+			return nil, false, err
+		}
+		it.Body = json.RawMessage(body)
+		it.CreatedAt = time.UnixMilli(at).UTC().Format(time.RFC3339)
+		out = append(out, it)
+	}
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	return out, more, rows.Err()
+}
+
+// ContextRef is a piece of context an account may read.
+type ContextRef struct {
+	RefID     string
+	AccountID string
+	Title     string
+	Untrusted bool
+	Content   []byte
+}
+
+// PutContext stores a piece of context readable by one account only (the extension writes these).
+func (s *Store) PutContext(ctx context.Context, c ContextRef, now time.Time) (string, error) {
+	if c.RefID == "" {
+		c.RefID = newID("ctx_")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_context (ref_id, account_id, title, untrusted, content, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, c.RefID, c.AccountID, c.Title, boolInt(c.Untrusted), c.Content, now.UnixMilli())
+	return c.RefID, err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// contextFor is the account's own context row. Another account's row is ErrNotFound, exactly as a missing one.
+func (s *Store) contextFor(ctx context.Context, accountID, refID string) (ContextRef, error) {
+	var c ContextRef
+	var untrusted int
+	err := s.db.QueryRowContext(ctx, `SELECT ref_id, account_id, title, untrusted, content FROM mcp_context
+		WHERE ref_id = ? AND account_id = ?`, refID, accountID).Scan(&c.RefID, &c.AccountID, &c.Title, &untrusted, &c.Content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ContextRef{}, ErrNotFound
+	}
+	c.Untrusted = untrusted != 0
+	return c, err
+}
+
+// Status is a status report.
+type Status struct {
+	StatusID  string   `json:"status_id"`
+	AccountID string   `json:"account_id"`
+	ClientID  string   `json:"client_id"`
+	TaskID    string   `json:"task_id,omitempty"`
+	State     string   `json:"state"`
+	Summary   Envelope `json:"summary"`
+	CreatedAt string   `json:"created_at"`
+}
+
+// errRateLimited is a report over the per-minute limit.
+var errRateLimited = errors.New("rate limited")
+
+// reportStatus stores a report unless the account's latest report for the task is the same (then that one is
+// answered, duplicate true, and nothing counts against the limit); more than max new reports in per is refused.
+func (s *Store) reportStatus(ctx context.Context, st Status, dedupe string, max int, per time.Duration, now time.Time) (id string, duplicate bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var lastID, lastDedupe string
+	err = tx.QueryRowContext(ctx, `SELECT status_id, dedupe FROM mcp_status WHERE account_id = ? AND task_id = ?
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`, st.AccountID, st.TaskID).Scan(&lastID, &lastDedupe)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", false, err
+	}
+	if err == nil && lastDedupe == dedupe {
+		return lastID, true, nil
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_status WHERE account_id = ? AND created_at > ?`,
+		st.AccountID, now.Add(-per).UnixMilli()).Scan(&n); err != nil {
+		return "", false, err
+	}
+	if n >= max {
+		return "", false, errRateLimited
+	}
+	id = newID("st_")
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_status (status_id, account_id, client_id, task_id, state, summary,
+		dedupe, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, st.AccountID, st.ClientID, st.TaskID, st.State,
+		st.Summary.JSON(), dedupe, now.UnixMilli()); err != nil {
+		return "", false, err
+	}
+	return id, false, tx.Commit()
+}
+
+// Statuses are an account's latest reports, newest first (the extension reads these).
+func (s *Store) Statuses(ctx context.Context, accountID string, limit int) ([]Status, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status_id, account_id, client_id, task_id, state, summary, created_at
+		FROM mcp_status WHERE account_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Status
+	for rows.Next() {
+		var st Status
+		var sum string
+		var at int64
+		if err := rows.Scan(&st.StatusID, &st.AccountID, &st.ClientID, &st.TaskID, &st.State, &sum, &at); err != nil {
+			return nil, err
+		}
+		st.Summary = ParseEnvelope(sum)
+		st.CreatedAt = time.UnixMilli(at).UTC().Format(time.RFC3339)
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,486 @@
+package mcpgw
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// DefaultRedirectHosts are the exact hosts a registered client's redirect URIs may point at: the OAuth callbacks of
+// the cloud agents that connect remote MCP servers. Anything else is refused with 403 at registration. A host matches
+// only exactly (no subdomains, no suffix match) and only over https on the default port.
+var DefaultRedirectHosts = []string{
+	"claude.ai",
+	"chatgpt.com",
+	"oauth-redirect.googleusercontent.com",
+	"gemini.google.com",
+	"manus.im",
+}
+
+// Limits of the authorization server's inputs.
+const (
+	maxFormBytes     = 64 << 10
+	maxRedirectURIs  = 5
+	maxClients       = 500
+	maxStateBytes    = 8 << 10
+	registerPerHour  = 20
+	authorizePer10m  = 30
+	tokenPerMinute   = 60
+	verifierMinBytes = 43
+	verifierMaxBytes = 128
+)
+
+var pkceRe = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func oauthError(w http.ResponseWriter, status int, code, desc string) {
+	writeJSON(w, status, map[string]string{"error": code, "error_description": desc})
+}
+
+// --- metadata (RFC 9728, RFC 8414) ---
+
+func (g *Gateway) wellKnown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	switch r.URL.Path {
+	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"resource":                 g.resource,
+			"authorization_servers":    []string{g.issuer},
+			"scopes_supported":         scopesSupported,
+			"bearer_methods_supported": []string{"header"},
+			"resource_name":            "Ensemble",
+		})
+	case "/.well-known/oauth-authorization-server":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"issuer":                                         g.issuer,
+			"authorization_endpoint":                         g.issuer + "/oauth/authorize",
+			"token_endpoint":                                 g.issuer + "/oauth/token",
+			"registration_endpoint":                          g.issuer + "/oauth/register",
+			"response_types_supported":                       []string{"code"},
+			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+			"code_challenge_methods_supported":               []string{"S256"},
+			"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_post", "client_secret_basic"},
+			"scopes_supported":                               scopesSupported,
+			"authorization_response_iss_parameter_supported": true,
+		})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (g *Gateway) resourceMetadataURL() string {
+	return g.issuer + "/.well-known/oauth-protected-resource/mcp"
+}
+
+func (g *Gateway) oauth(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/oauth/register":
+		g.register(w, r)
+	case "/oauth/authorize":
+		g.authorize(w, r)
+	case "/oauth/token":
+		g.token(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// --- dynamic client registration (RFC 7591), redirect hosts allow-listed ---
+
+type registerRequest struct {
+	RedirectURIs            []string `json:"redirect_uris"`
+	ClientName              string   `json:"client_name"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+}
+
+// CheckRedirectURI says whether u may be a registered redirect: https, default port, no user info or fragment, and
+// the host exactly one of allowed.
+func CheckRedirectURI(raw string, allowed map[string]bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
+		return false
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return false
+	}
+	host := u.Hostname()
+	if host != strings.ToLower(host) || strings.HasSuffix(host, ".") {
+		return false
+	}
+	return allowed[host]
+}
+
+func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
+		return
+	}
+	if !g.limits.allow("register:"+clientIP(r), registerPerHour, time.Hour, g.now()) {
+		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many registrations; try again later")
+		return
+	}
+	var req registerRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxFormBytes)).Decode(&req); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "the body must be JSON client metadata")
+		return
+	}
+	if len(req.RedirectURIs) == 0 || len(req.RedirectURIs) > maxRedirectURIs {
+		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "one to five redirect_uris are required")
+		return
+	}
+	for _, u := range req.RedirectURIs {
+		if !CheckRedirectURI(u, g.redirects) {
+			// Not a cloud agent's known callback: refused outright.
+			oauthError(w, http.StatusForbidden, "invalid_redirect_uri", "redirect URI host is not on the gateway's allow list")
+			return
+		}
+	}
+	method := req.TokenEndpointAuthMethod
+	if method == "" {
+		method = "client_secret_basic"
+	}
+	if method != "none" && method != "client_secret_post" && method != "client_secret_basic" {
+		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "token_endpoint_auth_method must be none, client_secret_post or client_secret_basic")
+		return
+	}
+	for _, gt := range req.GrantTypes {
+		if gt != "authorization_code" && gt != "refresh_token" {
+			oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "only authorization_code and refresh_token grants")
+			return
+		}
+	}
+	for _, rt := range req.ResponseTypes {
+		if rt != "code" {
+			oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "only the code response type")
+			return
+		}
+	}
+	if n, err := g.cfg.Store.countClients(r.Context()); err != nil || n >= maxClients {
+		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "client registry is full")
+		return
+	}
+	name := req.ClientName
+	if len([]rune(name)) > 100 {
+		name = string([]rune(name)[:100])
+	}
+	now := g.now()
+	c := Client{ClientID: newID("cli_"), AuthMethod: method, Name: name, RedirectURIs: req.RedirectURIs, CreatedAt: now.UnixMilli()}
+	var secret string
+	if method != "none" {
+		secret = randomToken("egw_cs_", 32)
+		c.SecretHash = hashHex(secret)
+	}
+	if err := g.cfg.Store.putClient(r.Context(), c); err != nil {
+		oauthError(w, http.StatusInternalServerError, "server_error", "could not register")
+		return
+	}
+	g.log.Info("mcp gateway: client registered", "client", c.ClientID, "name", name)
+	out := map[string]any{
+		"client_id":                  c.ClientID,
+		"client_id_issued_at":        now.Unix(),
+		"client_name":                name,
+		"redirect_uris":              c.RedirectURIs,
+		"token_endpoint_auth_method": method,
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+	}
+	if secret != "" {
+		out["client_secret"] = secret
+		out["client_secret_expires_at"] = 0
+	}
+	writeJSON(w, http.StatusCreated, out)
+}
+
+// --- authorization endpoint: a pairing code instead of any password ---
+
+type authorizeParams struct {
+	ClientID, RedirectURI, ResponseType, CodeChallenge, CodeChallengeMethod, State, Resource, Scope string
+}
+
+func authorizeParamsOf(v url.Values) authorizeParams {
+	return authorizeParams{ClientID: v.Get("client_id"), RedirectURI: v.Get("redirect_uri"), ResponseType: v.Get("response_type"),
+		CodeChallenge: v.Get("code_challenge"), CodeChallengeMethod: v.Get("code_challenge_method"), State: v.Get("state"),
+		Resource: v.Get("resource"), Scope: v.Get("scope")}
+}
+
+// canonicalResource is a resource indicator compared with the gateway's: lower-case scheme and host, no trailing
+// slash.
+func canonicalResource(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimSuffix(u.EscapedPath(), "/")
+}
+
+// checkAuthorize validates the request. A bad client or redirect is shown on the page (never redirected to); any
+// other problem is sent back to the redirect.
+func (g *Gateway) checkAuthorize(r *http.Request, p authorizeParams) (redirectOK bool, code, desc string) {
+	c, err := g.cfg.Store.client(r.Context(), p.ClientID)
+	if err != nil {
+		return false, "invalid_client", "unknown client"
+	}
+	registered := false
+	for _, u := range c.RedirectURIs {
+		if u == p.RedirectURI {
+			registered = true
+		}
+	}
+	if !registered || !CheckRedirectURI(p.RedirectURI, g.redirects) {
+		return false, "invalid_request", "redirect_uri is not registered for this client"
+	}
+	switch {
+	case p.ResponseType != "code":
+		return true, "unsupported_response_type", "response_type must be code"
+	case p.CodeChallengeMethod != "S256":
+		return true, "invalid_request", "PKCE with code_challenge_method=S256 is required"
+	case !pkceRe.MatchString(p.CodeChallenge) || len(p.CodeChallenge) != 43:
+		return true, "invalid_request", "code_challenge must be a base64url SHA-256"
+	case p.Resource == "" || canonicalResource(p.Resource) != g.resource:
+		return true, "invalid_target", "resource must be " + g.resource
+	case len(p.State) > maxStateBytes:
+		return true, "invalid_request", "state is too long"
+	}
+	return true, "", ""
+}
+
+func redirectWith(w http.ResponseWriter, r *http.Request, redirect string, params map[string]string) {
+	u, err := url.Parse(redirect)
+	if err != nil {
+		http.Error(w, "bad redirect", http.StatusBadRequest)
+		return
+	}
+	q := u.Query()
+	for k, v := range params {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+var authorizePage = template.Must(template.New("authorize").Parse(`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ensemble · 连接</title>
+<style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#222}
+input[type=text]{font:1.2rem ui-monospace,monospace;width:100%;padding:.5rem;box-sizing:border-box;letter-spacing:.05em}
+button{margin-top:1rem;font-size:1rem;padding:.5rem 1.2rem}.err{color:#b00}.muted{color:#666;font-size:.9rem}</style></head>
+<body><h1>连接到 Ensemble</h1>
+<p><b>{{.ClientName}}</b> 想以一个 Ensemble 账号的身份连接（只能用这个账号的收件箱、上下文、状态上报{{if .Hint}}，{{.Hint}}{{end}}）。</p>
+<p class="muted">在运行 Ensemble 的电脑上执行 <code>personal-agent-club mcp-pair -account &lt;账号&gt; -tier L0|L1|L2</code>，把得到的配对码（10 分钟内有效，只能用一次）填在下面。</p>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+<form method="post" action="/oauth/authorize">
+{{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+<label>配对码 / Pairing code<br><input type="text" name="pair_code" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+<button type="submit">连接</button></form>
+<p class="muted">Redirects to: {{.Redirect}}</p></body></html>`))
+
+func (g *Gateway) renderAuthorize(w http.ResponseWriter, r *http.Request, p authorizeParams, status int, msg string) {
+	name := p.ClientID
+	if c, err := g.cfg.Store.client(r.Context(), p.ClientID); err == nil && c.Name != "" {
+		name = c.Name
+	}
+	hidden := map[string]string{"client_id": p.ClientID, "redirect_uri": p.RedirectURI, "response_type": p.ResponseType,
+		"code_challenge": p.CodeChallenge, "code_challenge_method": p.CodeChallengeMethod, "state": p.State,
+		"resource": p.Resource, "scope": p.Scope}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = authorizePage.Execute(w, map[string]any{"ClientName": name, "Hidden": hidden, "Error": msg, "Redirect": p.RedirectURI,
+		"Hint": "配对码决定它能做的事：L0 只读与上报，L1 还能上传产物，L2 还能申请交接"})
+}
+
+func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		p := authorizeParamsOf(r.URL.Query())
+		ok, code, desc := g.checkAuthorize(r, p)
+		if code != "" {
+			if !ok {
+				http.Error(w, desc, http.StatusBadRequest)
+				return
+			}
+			redirectWith(w, r, p.RedirectURI, map[string]string{"error": code, "error_description": desc, "state": p.State, "iss": g.issuer})
+			return
+		}
+		g.renderAuthorize(w, r, p, http.StatusOK, "")
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		p := authorizeParamsOf(r.PostForm)
+		ok, code, desc := g.checkAuthorize(r, p)
+		if code != "" {
+			if !ok {
+				http.Error(w, desc, http.StatusBadRequest)
+				return
+			}
+			redirectWith(w, r, p.RedirectURI, map[string]string{"error": code, "error_description": desc, "state": p.State, "iss": g.issuer})
+			return
+		}
+		now := g.now()
+		if !g.limits.allow("authorize:"+clientIP(r), authorizePer10m, 10*time.Minute, now) {
+			g.renderAuthorize(w, r, p, http.StatusTooManyRequests, "尝试太多次了，请过几分钟再试。")
+			return
+		}
+		account, tier, err := g.cfg.Store.ConsumePair(r.Context(), r.PostForm.Get("pair_code"), now)
+		if err != nil {
+			if errors.Is(err, ErrPairInvalid) {
+				g.renderAuthorize(w, r, p, http.StatusUnauthorized, "配对码不对、已用过或已过期。请重新生成一个。")
+				return
+			}
+			http.Error(w, "server error", http.StatusInternalServerError)
+			return
+		}
+		if err := g.cfg.Accounts.CheckAccount(r.Context(), account); err != nil {
+			redirectWith(w, r, p.RedirectURI, map[string]string{"error": "access_denied",
+				"error_description": "the account is removed, paused or its assistant control is off", "state": p.State, "iss": g.issuer})
+			return
+		}
+		authCodeValue := randomToken("egw_ac_", 32)
+		if err := g.cfg.Store.putAuthCode(r.Context(), hashHex(authCodeValue), authCode{ClientID: p.ClientID,
+			RedirectURI: p.RedirectURI, Challenge: p.CodeChallenge, Resource: g.resource, AccountID: account, Tier: tier,
+			ExpiresAt: now.Add(AuthCodeTTL).UnixMilli()}); err != nil {
+			http.Error(w, "server error", http.StatusInternalServerError)
+			return
+		}
+		g.log.Info("mcp gateway: paired", "client", p.ClientID, "account", account, "tier", string(tier))
+		redirectWith(w, r, p.RedirectURI, map[string]string{"code": authCodeValue, "state": p.State, "iss": g.issuer})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// --- token endpoint ---
+
+// S256 is the PKCE challenge of a verifier.
+func S256(verifier string) string {
+	h := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(h[:])
+}
+
+// authenticateClient finds the client and checks its credentials the way it registered.
+func (g *Gateway) authenticateClient(r *http.Request) (Client, bool) {
+	id, secret, basic := r.BasicAuth()
+	if basic {
+		if u, err := url.QueryUnescape(id); err == nil {
+			id = u
+		}
+		if u, err := url.QueryUnescape(secret); err == nil {
+			secret = u
+		}
+	} else {
+		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
+	}
+	c, err := g.cfg.Store.client(r.Context(), id)
+	if err != nil {
+		return Client{}, false
+	}
+	switch c.AuthMethod {
+	case "none":
+		return c, secret == ""
+	case "client_secret_basic", "client_secret_post":
+		return c, secret != "" && equalHash(c.SecretHash, hashHex(secret))
+	}
+	return Client{}, false
+}
+
+func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
+		return
+	}
+	now := g.now()
+	if !g.limits.allow("token:"+clientIP(r), tokenPerMinute, time.Minute, now) {
+		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many requests")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	if err := r.ParseForm(); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "bad form")
+		return
+	}
+	client, ok := g.authenticateClient(r)
+	if !ok {
+		w.Header().Set("WWW-Authenticate", `Basic realm="ensemble"`)
+		oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+		return
+	}
+	resource := r.PostForm.Get("resource")
+	if resource != "" && canonicalResource(resource) != g.resource {
+		oauthError(w, http.StatusBadRequest, "invalid_target", "resource must be "+g.resource)
+		return
+	}
+	var out issued
+	var err error
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+		verifier := r.PostForm.Get("code_verifier")
+		out, _, err = g.cfg.Store.redeemCode(r.Context(), r.PostForm.Get("code"), now, func(c authCode) error {
+			switch {
+			case c.ClientID != client.ClientID:
+				return errInvalidGrant
+			case c.RedirectURI != r.PostForm.Get("redirect_uri"):
+				return errInvalidGrant
+			case !pkceRe.MatchString(verifier) || !equalHash(S256(verifier), c.Challenge):
+				return errInvalidGrant
+			case c.Resource != g.resource:
+				return errInvalidGrant
+			}
+			return g.cfg.Accounts.CheckAccount(r.Context(), c.AccountID)
+		})
+	case "refresh_token":
+		out, _, err = g.cfg.Store.refresh(r.Context(), r.PostForm.Get("refresh_token"), now, func(t Token) error {
+			if t.ClientID != client.ClientID || t.Resource != g.resource {
+				return errInvalidGrant
+			}
+			return g.cfg.Accounts.CheckAccount(r.Context(), t.AccountID)
+		})
+	default:
+		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")
+		return
+	}
+	switch {
+	case errors.Is(err, errInvalidGrant):
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the grant is invalid, expired, used or revoked")
+		return
+	case errors.Is(err, ErrAccountInactive):
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the account is removed, paused or its assistant control is off")
+		return
+	case err != nil:
+		g.log.Warn("mcp gateway: token endpoint failed", "err", err)
+		oauthError(w, http.StatusInternalServerError, "server_error", "try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":  out.Access,
+		"token_type":    "Bearer",
+		"expires_in":    int(AccessTokenTTL.Seconds()),
+		"refresh_token": out.Refresh,
+		"scope":         out.Tier.Scope(),
+	})
+}

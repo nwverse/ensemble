@@ -35,6 +35,8 @@ Usage:
   personal-agent-club import [flags] FILE   import a bundle exported from the Lark gateway into a data directory
   personal-agent-club accounts [flags]      list a space's accounts, read-only (works while serve runs)
   personal-agent-club drive <command>       the Drive bridge on this computer: bind, list, sync-in, pull-out
+  personal-agent-club mcp-gateway [flags]   the reverse MCP gateway: cloud agents connect to Ensemble (OAuth 2.1)
+  personal-agent-club mcp-pair [flags]      issue a one-time, 10-minute pairing code for one account and tier
   personal-agent-club version               print the version
   personal-agent-club manifest              print the Persona extension manifest
 
@@ -107,6 +109,10 @@ func runWith(args []string, d deps) int {
 		return runAccounts(args[1:], d)
 	case "drive":
 		return runDrive(args[1:], d)
+	case "mcp-gateway":
+		return runMCPGateway(args[1:], d)
+	case "mcp-pair":
+		return runMCPPair(args[1:], d)
 	case "help", "-h", "--help":
 		fmt.Fprint(d.stdout, usage)
 		return 0
