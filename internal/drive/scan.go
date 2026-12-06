@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/nwverse/ensemble/internal/safearchive"
 )
 
 // Limits of one snapshot.
@@ -187,10 +189,7 @@ func escapes(root, link string) bool {
 }
 
 // within is whether p is root or under it (both cleaned, absolute).
-func within(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
+func within(root, p string) bool { return safearchive.Within(root, p) }
 
 func secretsIn(abs string) ([]string, error) {
 	f, err := os.Open(abs)

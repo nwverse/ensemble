@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/nwverse/ensemble/internal/safearchive"
 )
 
 // Runner runs the rclone CLI with a config file. It is the only way the bridge reaches Drive; tests replace it.
@@ -63,9 +65,7 @@ func childEnv() []string {
 
 // redact keeps tokens rclone might echo out of an error.
 func redact(s string) string {
-	for _, p := range secretPatterns {
-		s = p.re.ReplaceAllString(s, "[redacted]")
-	}
+	s = safearchive.RedactSecrets(s)
 	for _, k := range []string{"access_token", "refresh_token", "client_secret"} {
 		if i := strings.Index(s, k); i >= 0 {
 			s = s[:i] + k + "=[redacted]"

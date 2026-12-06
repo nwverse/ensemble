@@ -112,8 +112,13 @@ func tools() []toolDef {
 	}
 }
 
+// allTools are the tools of every phase, in the order they are listed.
+func allTools() []toolDef {
+	return append(tools(), artifactTools()...)
+}
+
 func (g *Gateway) toolByName(name string) (toolDef, bool) {
-	for _, t := range tools() {
+	for _, t := range allTools() {
 		if t.Name == name {
 			return t, true
 		}
@@ -124,7 +129,7 @@ func (g *Gateway) toolByName(name string) (toolDef, bool) {
 // toolList is what tools/list shows a holder of tier: only the tools it may call.
 func (g *Gateway) toolList(tier Tier) []map[string]any {
 	var out []map[string]any
-	for _, t := range tools() {
+	for _, t := range allTools() {
 		if !tier.Allows(t.Tier) {
 			continue
 		}
@@ -263,6 +268,9 @@ func (g *Gateway) contextGet(ctx context.Context, c caller, raw json.RawMessage)
 
 // contextRef finds a ref the account may read.
 func (g *Gateway) contextRef(ctx context.Context, account, ref string) (ContextRef, error) {
+	if strings.HasPrefix(ref, "art_") {
+		return g.readTextArtifact(ctx, account, ref)
+	}
 	return g.cfg.Store.contextFor(ctx, account, ref)
 }
 

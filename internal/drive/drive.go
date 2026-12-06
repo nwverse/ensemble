@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/ensemble/internal/safearchive"
 	"github.com/nwverse/ensemble/internal/vault"
 )
 
@@ -105,7 +106,7 @@ var (
 	ErrNotFound      = errors.New("not found")
 	ErrEmailMismatch = errors.New("email mismatch")
 	ErrBlocked       = errors.New("blocked by policy")
-	ErrUnsafePath    = errors.New("unsafe path")
+	ErrUnsafePath    = safearchive.ErrUnsafePath
 )
 
 func invalidf(format string, a ...any) error {

@@ -108,6 +108,34 @@ var migrations = []string{
 		created_at INTEGER NOT NULL);
 	CREATE INDEX mcp_status_account ON mcp_status (account_id, created_at);
 	CREATE INDEX mcp_status_dedupe ON mcp_status (account_id, dedupe);`,
+	// 2: artifacts and one-time upload tickets.
+	`CREATE TABLE mcp_artifacts (
+		artifact_id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		task_id TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL,
+		name TEXT NOT NULL,
+		size_bytes INTEGER NOT NULL,
+		stored_bytes INTEGER NOT NULL,
+		sha256 TEXT NOT NULL,
+		report TEXT NOT NULL DEFAULT '{}',
+		created_at INTEGER NOT NULL);
+	CREATE INDEX mcp_artifacts_account ON mcp_artifacts (account_id);
+	CREATE TABLE mcp_upload_tickets (
+		ticket_hash TEXT PRIMARY KEY,
+		ticket_id TEXT NOT NULL UNIQUE,
+		account_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		task_id TEXT NOT NULL DEFAULT '',
+		filename TEXT NOT NULL,
+		size_bytes INTEGER NOT NULL,
+		sha256 TEXT NOT NULL,
+		status TEXT NOT NULL,
+		artifact_id TEXT NOT NULL DEFAULT '',
+		expires_at INTEGER NOT NULL,
+		created_at INTEGER NOT NULL);
+	CREATE INDEX mcp_upload_tickets_account ON mcp_upload_tickets (account_id, status);`,
 }
 
 // OpenStore opens (creating it, 0600) the gateway database at path and brings its schema up to date. A database

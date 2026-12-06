@@ -9,9 +9,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/nwverse/ensemble/internal/safearchive"
 )
 
 // Limits of what a pull-out brings back.
@@ -22,23 +23,8 @@ const (
 )
 
 // SafeRel is name as a path relative to a destination, or an error when it would leave it: absolute, a drive or
-// UNC prefix, a backslash, a NUL, or any ".." element.
-func SafeRel(name string) (string, error) {
-	if name == "" || strings.ContainsAny(name, "\x00\\") || strings.HasPrefix(name, "/") || filepath.IsAbs(name) ||
-		filepath.VolumeName(name) != "" || (len(name) > 1 && name[1] == ':') {
-		return "", fmt.Errorf("%w: %q", ErrUnsafePath, name)
-	}
-	for _, el := range strings.Split(name, "/") {
-		if el == ".." {
-			return "", fmt.Errorf("%w: %q", ErrUnsafePath, name)
-		}
-	}
-	clean := path.Clean(name)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", fmt.Errorf("%w: %q", ErrUnsafePath, name)
-	}
-	return clean, nil
-}
+// UNC prefix, a backslash, a NUL, or any ".." element (safearchive.SafeRel, shared with the MCP gateway).
+func SafeRel(name string) (string, error) { return safearchive.SafeRel(name) }
 
 // joinUnder is dest/rel after SafeRel, checked to stay under dest.
 func joinUnder(dest, name string) (string, error) {

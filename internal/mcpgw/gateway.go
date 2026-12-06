@@ -53,6 +53,7 @@ type Gateway struct {
 	limits     *limiter
 	now        func() time.Time
 	log        *slog.Logger
+	extractMu  sync.Mutex // one archive unpacked at a time, so concurrent uploads cannot overrun the quota
 }
 
 // CheckIssuer validates an issuer URL and returns it canonical (no trailing slash).

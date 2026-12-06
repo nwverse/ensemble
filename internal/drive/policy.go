@@ -4,6 +4,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/nwverse/ensemble/internal/safearchive"
 )
 
 // Exclusion reasons, as the plan and the confirmation card count them.
@@ -158,35 +160,6 @@ func globRegexp(g string) string {
 	return b.String()
 }
 
-// secretPattern is a kind of credential recognised in a file's content.
-type secretPattern struct {
-	Kind string
-	re   *regexp.Regexp
-}
-
-// secretPatterns are the credentials that stop a sync: private key blocks and the common API key formats.
-var secretPatterns = []secretPattern{
-	{"private_key", regexp.MustCompile(`-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----`)},
-	{"aws_access_key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
-	{"google_api_key", regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`)},
-	{"google_oauth_secret", regexp.MustCompile(`\bGOCSPX-[0-9A-Za-z_\-]{20,}`)},
-	{"anthropic_api_key", regexp.MustCompile(`\bsk-ant-[0-9A-Za-z_\-]{20,}`)},
-	{"openai_api_key", regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[0-9A-Za-z_\-]{32,}`)},
-	{"github_token", regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{36,}\b|\bgithub_pat_[0-9A-Za-z_]{40,}`)},
-	{"gitlab_token", regexp.MustCompile(`\bglpat-[0-9A-Za-z_\-]{20,}`)},
-	{"slack_token", regexp.MustCompile(`\bxox[abposr]-[0-9A-Za-z\-]{10,}`)},
-	{"stripe_key", regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{20,}`)},
-	{"groq_api_key", regexp.MustCompile(`\bgsk_[0-9A-Za-z]{40,}`)},
-	{"oauth_refresh_token", regexp.MustCompile(`"refresh_token"\s*:\s*"1//[0-9A-Za-z_\-]{20,}`)},
-}
-
-// FindSecrets is the kinds of credential found in b, each once.
-func FindSecrets(b []byte) []string {
-	var kinds []string
-	for _, p := range secretPatterns {
-		if p.re.Match(b) {
-			kinds = append(kinds, p.Kind)
-		}
-	}
-	return kinds
-}
+// FindSecrets is the kinds of credential found in b, each once (safearchive.FindSecrets, shared with the MCP
+// gateway).
+func FindSecrets(b []byte) []string { return safearchive.FindSecrets(b) }

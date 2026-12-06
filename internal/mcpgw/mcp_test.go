@@ -229,7 +229,7 @@ func TestChunkedPost(t *testing.T) {
 func TestToolNamesAndReadOnlyHonesty(t *testing.T) {
 	e := newEnv(t)
 	wantReadOnly := map[string]bool{ToolInboxPull: true, ToolContextGet: true}
-	for _, td := range tools() {
+	for _, td := range allTools() {
 		if len(td.Name) >= 32 {
 			t.Errorf("%s is %d characters", td.Name, len(td.Name))
 		}
