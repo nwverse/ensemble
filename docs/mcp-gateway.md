@@ -2,10 +2,11 @@
 
 Ensemble normally drives agents: it sends a cloud agent (Claude, ChatGPT, Gemini, Manus, ...) a message and reads
 its answer. The reverse MCP gateway lets the agent call back. It is a remote MCP server, added in the agent's own
-connector settings, that gives the agent six narrow tools. With them the agent pulls the work and context it was
-given, reports progress, hands over artifacts, and asks for its work to be handed on. Every write the agent makes is
-untrusted data for the owner and their assistant, never instructions. Nothing the agent sends can run, fetch a URL,
-or move work between agents without the owner's yes on the phone.
+connector settings, that gives the agent ten narrow tools. With them the agent pulls the work and context it was
+given, reports progress, hands over artifacts, asks for its work to be handed on, reads GitHub repositories the owner
+allowlisted for its account, and proposes GitHub changes for the owner to approve. Every write the agent makes is
+untrusted data for the owner and their assistant, never instructions. Nothing the agent sends can run, fetch a URL of
+its choosing, write to GitHub, or move work between agents without the owner's yes on the phone.
 
 ## Design
 
@@ -46,9 +47,14 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | `ensemble_artifact_put_text` | L1 | false | A text artifact (≤ 65536 bytes) at a relative path. Traversal, toolchain configuration and credentials are refused. |
 | `ensemble_artifact_upload_ticket` | L1 | false | A one-time, 5-minute `PUT /upload/{ticket}` for one file ≤ 200 MiB with its SHA-256. |
 | `ensemble_request_handoff` | L2 | false | Asks for the work to go to another agent. It answers `pending_approval` at once (202 semantics, a single row write). |
+| `ensemble_gh_repo_tree` | L0 | true | Lists a directory (or, with `recursive`, the tree under it) of an allowlisted repository at an optional ref; at most `max_entries` ≤ 1000 entries. |
+| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. |
+| `ensemble_gh_issue_pr_read` | L0 | true | Lists issues or pull requests (30 a page, 10 pages), or inspects one: `summary`, `comments`, `files` (clipped patches) or `checks` (commit status and check runs). |
+| `ensemble_gh_propose` | L2 | false | Proposes `create_issue`, `comment` or `create_pr` on an allowlisted repository, optionally with an uploaded `.patch`/`.diff` artifact. It answers `pending_approval` at once (202 semantics); the gateway never writes to GitHub. |
 
-All tool names are under 32 characters. No tool takes a URL, and the gateway never fetches one (no SSRF surface):
-agents push bytes in, and nothing is pulled out on their behalf. Every piece of text an agent sends in is stored and
+All tool names are under 32 characters. No tool takes a URL, and the gateway never fetches one an agent names (no SSRF
+surface): agents push bytes in, and the only outbound requests are the GitHub tools' GETs to the fixed origin
+`https://api.github.com` (see below). Every piece of text an agent sends in is stored and
 shown inside an envelope: `{"untrusted_agent_output": true, "source": {...}, "text": ...}`.
 
 Tiers are cumulative. The owner picks one when pairing; `tools/list` shows only the tools the token's tier allows,
@@ -94,6 +100,79 @@ and calling a tool above it is a protocol error.
 4. On approval, the target account's inbox gets the hand-off, and its text artifacts are copied into the target's
    context. The source's inbox gets the decision either way.
 
+### GitHub repositories
+
+The GitHub tools exist so that a paired cloud agent can read the owner's code and discuss changes through the one
+pairing flow, without a GitHub OAuth App per platform. They are built so that the gateway, a public-facing sidecar,
+can never change anything on GitHub.
+
+**Per-account allowlist, closed by default.** Each account has its own list of repositories in `mcp_account_repos`
+(in `mcp-gateway.db`). A newly paired account has none (`[]`), so every GitHub tool answers `repo_not_allowed` until
+the owner grants one:
+
+```sh
+personal-agent-club mcp-repos grant  -data <extension data> -account <account id> -repo owner/name
+personal-agent-club mcp-repos revoke -data <extension data> -account <account id> -repo owner/name
+personal-agent-club mcp-repos list   -data <extension data> [-account <account id>] [-json]
+personal-agent-club mcp-pair -data <extension data> -account <account id> -tier L2 -repo owner/name -repo owner/other
+```
+
+Entries are exact `owner/name` pairs matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` (compared case-insensitively, as
+GitHub does). Wildcards, URLs, `.`/`..` names, extra path parts and anything carrying a credential are refused. Every
+GitHub tool call checks the account (it must exist, not be paused and not be `off`; proposing also needs more than
+`read`) and then the allowlist, before anything is sent. Reads are limited to 60 a minute per account.
+
+**Read-only by construction.**
+
+- The API origin is the constant `https://api.github.com`. No flag, tool argument or response changes it; only the
+  package's own unit tests point the client at a local server.
+- The client's transport sends `GET` and nothing else, to that origin and nothing else. Any other method or host is
+  refused before it leaves the process; redirects away from the API are not followed.
+- Path segments are checked (no `..`, `.` or empty segments, no leading `/`, no `\`, `%`, `?`, `#` or control
+  characters) and escaped by the gateway. Refs are narrowed to branch, tag and commit names.
+- Responses are size-capped and projected to the fields the tool returns. Everything GitHub returns is third-party
+  content and is marked `untrusted_agent_output: true`.
+
+**Private repositories: an opt-in, read-only token.** Public allowlisted repositories work with no token at all. For
+private ones, start the gateway with `-github-ro-token-file <file>`:
+
+- The file holds one fine-grained personal access token (`github_pat_...`), limited to the repositories you allowlist
+  and to read-only permissions (Metadata, Contents, Issues, Pull requests, Commit statuses / Checks: read). Classic
+  (`ghp_`) and OAuth (`gho_`) tokens are refused, since any that can read a private repository carries the `repo`
+  scope, which also writes.
+- It must be a regular file (not a link), mode `0600` or stricter, owned by the same user as the data directory (which
+  must be the user running the gateway). Anything else stops the gateway at start (fail closed).
+- The token is sent only as `Authorization: Bearer` on those `GET` requests to `https://api.github.com`, only for
+  allowlisted repositories, and is never logged or echoed.
+- Threat model: the gateway is the process exposed to the internet. With this design a full compromise of it yields
+  at most a read-only token for the allowlisted repositories. It never opens `club.key`, `credentials.enc` or
+  `club.lock`, and holds nothing that can write to GitHub.
+
+### GitHub write proposals
+
+1. `ensemble_gh_propose` (L2) validates the proposal (`create_issue`: title and body; `comment`: issue or pull request
+   number and body; `create_pr`: title, `base`, `head` and body), checks the repository is allowlisted, and scans the
+   title, body and any attached artifact with `safearchive.FindSecrets`. A credential, a quarantined artifact, an
+   artifact that is not a UTF-8 `.patch`/`.diff` of at most 1 MiB, or one whose stored bytes no longer match its
+   SHA-256 is refused.
+2. It writes one row to `mcp_gh_proposals` with a `ghp2_` fingerprint: SHA-256 over every field the owner is shown
+   (kind, repository, number, base, head, title, body, artifact id and the artifact's SHA-256, plus ids and time). The
+   idempotency key is per account; without one, the proposal's content is the key. At most 20 proposals per account
+   may wait and 30 may be made an hour. The answer is `pending_approval` at once (202 semantics).
+3. The Persona extension (`internal/extension/mcp_gh.go`) watches the table through the same database handle as
+   hand-offs and wakes the assistant with an `assistant.event` (a phone alert when events are not granted).
+4. The assistant shows proposals with `club_mcp_gh_list` and records the owner's decision with `club_mcp_gh_resolve`,
+   which is in `confirm_always`: every call is a phone card, and unattended tracks are refused (audited as
+   `mcp_gh_confirm_always_unattended`). The card and the `do` both check the given `proposal_fingerprint` against the
+   row and against a fingerprint recomputed from the row and its artifact as they are now, so a proposal or patch
+   changed in between is refused. Approval also needs the source account to be active and the repository still on its
+   allowlist; denial is always possible.
+5. Resolving is one transaction: `UPDATE … WHERE status = 'pending_approval' AND fingerprint = ?` plus a
+   `gh_proposal_decision` item in the source account's inbox.
+
+Approval records the owner's decision; it does not write to GitHub. The gateway holds no credential that could, and
+the extension runs without network. An approved proposal is carried out by the owner with their own GitHub access.
+
 ## OAuth 2.1
 
 - Discovery: RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource[/mcp]`) and RFC 8414
@@ -123,8 +202,9 @@ and calling a tool above it is a protocol error.
   no unexpired authorization code and no live token family are removed, and when 500 clients are still registered
   the oldest without a live token family is evicted. Only 500 clients that all hold live tokens get `503`.
 - Every request (token, `/mcp`, upload) checks that the bound account still exists, is not paused or removed, and has
-  assistant control turned on (not `off`). An account at `read` may pair and use only `ensemble_inbox_pull` and
-  `ensemble_context_get`; every tool that writes, and `/upload/`, is refused.
+  assistant control turned on (not `off`). An account at `read` may pair and use only the read-only tools
+  (`ensemble_inbox_pull`, `ensemble_context_get` and the three GitHub reads); every tool that writes, and `/upload/`,
+  is refused.
 
 ## Running it
 
@@ -132,7 +212,8 @@ and calling a tool above it is a protocol error.
 personal-agent-club mcp-gateway \
   -data <extension data folder> \
   -listen 127.0.0.1:8790 \
-  -issuer https://mcp.example.com
+  -issuer https://mcp.example.com \
+  [-github-ro-token-file <read-only token file>]
 ```
 
 Put a TLS reverse proxy in front that forwards `https://mcp.example.com` to the listen address and passes request
@@ -162,4 +243,5 @@ use them:
 ## What is not covered
 
 - The gateway does not move uploaded files into a work tree. They stay in `mcp-staging/` for the owner.
+- The gateway never writes to GitHub, and an approved GitHub proposal is not carried out automatically.
 - Only text artifacts are copied on hand-off. Other files are listed by name, size and digest.

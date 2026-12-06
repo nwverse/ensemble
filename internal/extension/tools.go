@@ -368,6 +368,8 @@ func (t *tools) call(ctx context.Context, p wire.ConnectorCallParams) (wire.Conn
 		return t.mcpList(ctx, p.Args)
 	case toolHandoffList:
 		return t.handoffList(ctx, p.Args)
+	case toolGHList:
+		return t.ghList(ctx, p.Args)
 	}
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }
@@ -940,6 +942,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		return t.mcpDescribe(ctx, p)
 	case toolHandoffResolve:
 		return t.handoffDescribe(ctx, p)
+	case toolGHResolve:
+		return t.ghDescribe(ctx, p)
 	case toolSend:
 		var a sendArgs
 		if err := args(p.Args, &a); err != nil {
@@ -1340,6 +1344,8 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		return t.mcpDo(ctx, p)
 	case toolHandoffResolve:
 		return t.handoffDo(ctx, p)
+	case toolGHResolve:
+		return t.ghDo(ctx, p)
 	case toolSend:
 		var a sendArgs
 		if err := args(p.Args, &a); err != nil {

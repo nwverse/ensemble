@@ -50,6 +50,7 @@ type toolDef struct {
 	Tier        Tier
 	ReadOnly    bool // readOnlyHint: true only for tools that change nothing at all
 	Idempotent  bool
+	OpenWorld   bool // openWorldHint: the tool reads from outside the gateway (GitHub)
 	Description string
 	Schema      string
 	Run         func(g *Gateway, ctx context.Context, c caller, args json.RawMessage) (any, error)
@@ -115,7 +116,8 @@ func tools() []toolDef {
 
 // allTools are the tools of every phase, in the order they are listed.
 func allTools() []toolDef {
-	return append(append(tools(), artifactTools()...), handoffTool())
+	all := append(append(tools(), artifactTools()...), handoffTool())
+	return append(append(all, githubTools()...), ghProposeTool())
 }
 
 func (g *Gateway) toolByName(name string) (toolDef, bool) {
@@ -144,7 +146,7 @@ func (g *Gateway) toolList(tier Tier) []map[string]any {
 				"readOnlyHint":    t.ReadOnly,
 				"destructiveHint": false,
 				"idempotentHint":  t.Idempotent,
-				"openWorldHint":   false,
+				"openWorldHint":   t.OpenWorld,
 			},
 		})
 	}
@@ -162,8 +164,8 @@ func (g *Gateway) callTool(ctx context.Context, c caller, name string, args json
 	if !t.ReadOnly {
 		// The token got here through CheckReadable; a tool that writes needs more than a "read" account.
 		if err := g.cfg.Accounts.CheckAccount(ctx, c.AccountID); err != nil {
-			te := &toolError{Code: toolErrReadOnly, Message: "this account's assistant control is read-only (or it is paused or off): only " +
-				ToolInboxPull + " and " + ToolContextGet + " may be used"}
+			te := &toolError{Code: toolErrReadOnly, Message: "this account's assistant control is read-only (or it is paused or off): only the read-only tools (" +
+				ToolInboxPull + ", " + ToolContextGet + " and the GitHub reads) may be used"}
 			b, _ := json.Marshal(map[string]any{"error": te})
 			return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}},
 				"structuredContent": map[string]any{"error": te}, "isError": true}, nil

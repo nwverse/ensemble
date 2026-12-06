@@ -4,7 +4,8 @@
 // agent (L2, queued for the owner's approval in Persona).
 //
 // It is a separate process with its own port, its own database (mcp-gateway.db) and its own staging directory
-// (mcp-staging/). It never takes club.lock, never opens club.key or credentials.enc, and serves only four route
+// (mcp-staging/). It never takes club.lock, never opens club.key or credentials.enc, never holds a GitHub token that
+// can write and never sends GitHub anything but a GET (see github.go), and serves only four route
 // prefixes: /.well-known/, /oauth/, /mcp and /upload/. Nothing of the protocol server (/v1/spaces/...) or the Web Hub
 // is mounted. The extension, inside Persona's sandbox, talks to it only through mcp-gateway.db.
 package mcpgw
@@ -48,6 +49,10 @@ type Config struct {
 	// per-client rate limits see the real client behind a local TLS proxy. Empty (the default): the header is ignored
 	// and the peer address is the client.
 	TrustedProxies []netip.Prefix
+	// GitHubToken is the optional read-only GitHub token (from -github-ro-token-file, checked by
+	// LoadGitHubTokenFile). Empty: public allowlisted repositories only. It is attached only to GET requests to
+	// GitHubAPIBase for repositories on the calling account's allowlist, and never logged.
+	GitHubToken string
 }
 
 // Gateway serves the four route prefixes.
@@ -61,6 +66,7 @@ type Gateway struct {
 	now        func() time.Time
 	log        *slog.Logger
 	extractMu  sync.Mutex // one archive unpacked at a time, so concurrent uploads cannot overrun the quota
+	gh         *ghClient  // read-only GitHub access (GET only, GitHubAPIBase only)
 }
 
 // CheckIssuer validates an issuer URL and returns it canonical (no trailing slash).
@@ -119,7 +125,7 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{cfg: cfg, issuer: issuer, resource: issuer + "/mcp", redirects: redirects, sessionKey: key,
-		limits: newLimiter(), now: now, log: log}
+		limits: newLimiter(), now: now, log: log, gh: newGHClient(GitHubAPIBase, cfg.GitHubToken, nil)}
 	g.sweepIncoming()
 	return g, nil
 }

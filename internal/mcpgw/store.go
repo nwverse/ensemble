@@ -155,6 +155,35 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		UNIQUE (account_id, idempotency_key));
 	CREATE INDEX mcp_handoffs_status ON mcp_handoffs (status, created_at);`,
+	// 4: the per-account GitHub repository allowlist (empty, so nothing is reachable, until the owner grants a
+	// repository) and GitHub write proposals waiting for the owner.
+	`CREATE TABLE mcp_account_repos (
+		account_id TEXT NOT NULL,
+		repo TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (account_id, repo));
+	CREATE TABLE mcp_gh_proposals (
+		proposal_id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		client_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		repo TEXT NOT NULL,
+		number INTEGER NOT NULL DEFAULT 0,
+		base TEXT NOT NULL DEFAULT '',
+		head TEXT NOT NULL DEFAULT '',
+		title TEXT NOT NULL,
+		body TEXT NOT NULL,
+		artifact_id TEXT NOT NULL DEFAULT '',
+		artifact_sha256 TEXT NOT NULL DEFAULT '',
+		idempotency_key TEXT NOT NULL,
+		fingerprint TEXT NOT NULL,
+		status TEXT NOT NULL,
+		notified_at INTEGER NOT NULL DEFAULT 0,
+		resolved_at INTEGER NOT NULL DEFAULT 0,
+		note TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		UNIQUE (account_id, idempotency_key));
+	CREATE INDEX mcp_gh_proposals_status ON mcp_gh_proposals (status, created_at);`,
 }
 
 // OpenExistingStore opens the gateway database at path only if it is there (ErrNotFound if not): Persona's extension

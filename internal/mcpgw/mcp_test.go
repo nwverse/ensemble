@@ -228,7 +228,9 @@ func TestChunkedPost(t *testing.T) {
 
 func TestToolNamesAndReadOnlyHonesty(t *testing.T) {
 	e := newEnv(t)
-	wantReadOnly := map[string]bool{ToolInboxPull: true, ToolContextGet: true}
+	wantReadOnly := map[string]bool{ToolInboxPull: true, ToolContextGet: true, ToolGHRepoTree: true, ToolGHFileRead: true,
+		ToolGHIssuePRRead: true}
+	openWorld := map[string]bool{ToolGHRepoTree: true, ToolGHFileRead: true, ToolGHIssuePRRead: true}
 	for _, td := range allTools() {
 		if len(td.Name) >= 32 {
 			t.Errorf("%s is %d characters", td.Name, len(td.Name))
@@ -258,11 +260,11 @@ func TestToolNamesAndReadOnlyHonesty(t *testing.T) {
 		if ro != wantReadOnly[tl["name"].(string)] {
 			t.Errorf("listed %s readOnlyHint=%v", tl["name"], ro)
 		}
-		if tl["annotations"].(map[string]any)["openWorldHint"] != false {
+		if tl["annotations"].(map[string]any)["openWorldHint"] != openWorld[tl["name"].(string)] {
 			t.Errorf("%s openWorldHint", tl["name"])
 		}
 	}
-	if len(listed) != 3 {
+	if len(listed) != 6 {
 		t.Fatalf("L0 sees %d tools", len(listed))
 	}
 }

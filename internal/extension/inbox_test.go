@@ -698,7 +698,7 @@ func TestInboxManifestRules(t *testing.T) {
 	if len(inbox.ConfirmAlways) != 0 || !slices.Equal(club.ConfirmAlways, []string{
 		toolSend, toolStart, toolInterrupt,
 		toolRepoAuthorize, toolRepoBind, toolActionResolve,
-		toolDriveBind, toolDriveIn, toolDriveOut, toolMCPConnect, toolHandoffResolve,
+		toolDriveBind, toolDriveIn, toolDriveOut, toolMCPConnect, toolHandoffResolve, toolGHResolve,
 	}) {
 		t.Errorf("confirm_always: club %v, inbox %v", club.ConfirmAlways, inbox.ConfirmAlways)
 	}

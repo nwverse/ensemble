@@ -151,3 +151,66 @@ func TestMCPGatewayFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPReposCommand(t *testing.T) {
+	root, _ := ownedDataDir(t)
+	runOK := func(want int, args ...string) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != want {
+			t.Fatalf("%v: %d, want %d: %s", args, code, want, errOut.String())
+		}
+		return out.String()
+	}
+	// Before the gateway exists: an empty list, and nothing created.
+	if out := runOK(0, "mcp-repos", "list", "-data", root, "-json"); strings.TrimSpace(out) != "[]" {
+		t.Fatalf("empty list: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, mcpgw.DBName)); !os.IsNotExist(err) {
+		t.Fatal("list created the database")
+	}
+	// Pairing with -repo grants exactly those repositories; a bad -repo stops before anything is issued.
+	runOK(2, "mcp-pair", "-data", root, "-account", "a_on", "-repo", "owner/*")
+	runOK(2, "mcp-pair", "-data", root, "-account", "a_on", "-repo", "https://github.com/owner/repo")
+	runOK(0, "mcp-pair", "-data", root, "-account", "a_on", "-repo", "Owner/Repo", "-repo", "owner/other")
+	var list []mcpgw.AccountRepo
+	if err := json.Unmarshal([]byte(runOK(0, "mcp-repos", "list", "-data", root, "-account", "a_on", "-json")), &list); err != nil ||
+		len(list) != 2 || list[0].Repo != "owner/other" || list[1].Repo != "owner/repo" {
+		t.Fatalf("list: %v %+v", err, list)
+	}
+	runOK(0, "mcp-repos", "grant", "-data", root, "-account", "a_on", "-repo", "owner/third")
+	runOK(0, "mcp-repos", "revoke", "-data", root, "-account", "a_on", "-repo", "OWNER/third")
+	runOK(1, "mcp-repos", "revoke", "-data", root, "-account", "a_on", "-repo", "owner/third")
+	// Grants need a usable account and an exact owner/name.
+	runOK(1, "mcp-repos", "grant", "-data", root, "-account", "a_off", "-repo", "owner/x")
+	runOK(1, "mcp-repos", "grant", "-data", root, "-account", "a_missing", "-repo", "owner/x")
+	for _, bad := range []string{"owner/*", "owner", "owner/x/y", "owner/..", "owner/x?token=1"} {
+		runOK(2, "mcp-repos", "grant", "-data", root, "-account", "a_on", "-repo", bad)
+	}
+	runOK(2, "mcp-repos", "grant", "-data", root, "-repo", "owner/x")
+	runOK(2, "mcp-repos", "frobnicate")
+	runOK(2, "mcp-repos")
+	if out := runOK(0, "mcp-repos", "list", "-data", root); !strings.Contains(out, "a_on\towner/repo") {
+		t.Fatalf("text list: %q", out)
+	}
+}
+
+func TestMCPGatewayTokenFileFailsClosed(t *testing.T) {
+	root, _ := ownedDataDir(t)
+	loose := filepath.Join(t.TempDir(), "loose.token")
+	if err := os.WriteFile(loose, []byte("github_pat_TESTONLY_secretvalue"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(loose, 0o644)
+	for _, p := range []string{loose, filepath.Join(root, "missing.token")} {
+		var out, errOut bytes.Buffer
+		code := run([]string{"mcp-gateway", "-data", root, "-listen", "127.0.0.1:0", "-issuer", "https://mcp.example.test",
+			"-github-ro-token-file", p}, &out, &errOut)
+		if code != 1 {
+			t.Fatalf("%s: %d %s", p, code, errOut.String())
+		}
+		if strings.Contains(errOut.String(), "secretvalue") {
+			t.Fatal("the token was echoed")
+		}
+	}
+}

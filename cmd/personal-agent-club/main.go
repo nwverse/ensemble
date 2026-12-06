@@ -37,6 +37,7 @@ Usage:
   personal-agent-club drive <command>       the Drive bridge on this computer: bind, list, sync-in, pull-out
   personal-agent-club mcp-gateway [flags]   the reverse MCP gateway: cloud agents connect to Ensemble (OAuth 2.1)
   personal-agent-club mcp-pair [flags]      issue a one-time, 10-minute pairing code for one account and tier
+  personal-agent-club mcp-repos <command>   the gateway's per-account GitHub repository allowlist: list, grant, revoke
   personal-agent-club version               print the version
   personal-agent-club manifest              print the Persona extension manifest
 
@@ -113,6 +114,8 @@ func runWith(args []string, d deps) int {
 		return runMCPGateway(args[1:], d)
 	case "mcp-pair":
 		return runMCPPair(args[1:], d)
+	case "mcp-repos":
+		return runMCPRepos(args[1:], d)
 	case "help", "-h", "--help":
 		fmt.Fprint(d.stdout, usage)
 		return 0

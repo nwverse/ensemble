@@ -116,6 +116,7 @@ func (w *handoffWatch) run(ctx context.Context, done chan<- struct{}) {
 	defer t.Stop()
 	for {
 		w.evaluate(ctx)
+		w.evaluateGH(ctx) // GitHub write proposals share the database and the round (mcp_gh.go)
 		select {
 		case <-ctx.Done():
 			return

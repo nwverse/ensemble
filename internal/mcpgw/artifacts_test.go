@@ -60,7 +60,7 @@ func TestL0CannotUseL1Tools(t *testing.T) {
 	at := e.l1("acct_b")
 	res := decode(t, e.rpc(at, map[string]string{"MCP-Protocol-Version": "2025-11-25"},
 		map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))["result"].(map[string]any)
-	if n := len(res["tools"].([]any)); n != 5 {
+	if n := len(res["tools"].([]any)); n != 8 { // 3 L0, 3 L0 GitHub reads, 2 L1
 		t.Fatalf("L1 sees %d tools", n)
 	}
 }

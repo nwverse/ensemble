@@ -78,7 +78,8 @@
           "club_drive_sync_in",
           "club_drive_pull_out",
           "club_agent_mcp_connect",
-          "club_mcp_handoff_resolve"
+          "club_mcp_handoff_resolve",
+          "club_mcp_gh_resolve"
         ]
       },
       {
