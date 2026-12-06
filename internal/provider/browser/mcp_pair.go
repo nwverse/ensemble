@@ -1,0 +1,442 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nwverse/ensemble/internal/provider"
+)
+
+// Automated pairing with Ensemble's reverse MCP gateway (provider/mcp_pair.go has the two steps and the guard
+// between them). The pages, as seen on 2026-12-05:
+//
+//   - Claude (claude_duet): https://claude.ai/plugins (the list also under /plugins/yours): "Add" opens a menu with
+//     "Add custom connector"; its dialog asks for the server URL, "Continue", then the connector's name, "Add". The
+//     older https://claude.ai/customize/connectors has "Add custom connector" right on the page, name and URL in
+//     one dialog. Either way the new connector's "Connect" (or the dialog itself) starts the OAuth sign-in.
+//   - Gemini (gemini_tasks): https://gemini.google.com/u/<n>/apps (or /u/<n>/customize/connectors): "Custom apps",
+//     "Add a custom app", name and URL, "Add"; then "Connect". The Google account is checked by its e-mail first
+//     (__ensureGeminiAccount): the pairing never runs on another Google account signed in to the same browser.
+//   - ChatGPT (dots, chatgpt_work, chatgpt_chat): https://chatgpt.com/plugins: custom MCP servers only with
+//     Developer mode switched on and on plans that allow it; a page without the custom-server control, or asking
+//     to acknowledge a risk, stops (plan_blocked / unrecognized_layout) for the owner.
+//
+// The run uses a tab of its own (slot pac-mcp, the site's sign-in shared with the browser profile), so the account's
+// tab is never navigated and the second step finds the authorization page where the first left it. Clicks and typing
+// go only to controls found by their visible words; a password, one-time-code or e-mail field is never typed into,
+// and a sign-in page, a captcha or an unknown layout stops the run.
+
+const (
+	mcpPairSlot    = "pac-mcp"
+	mcpPairTimeout = 100 * time.Second
+	mcpFinishWait  = 40 * time.Second
+)
+
+// mcpPairPaths are, by provider, the connector pages to try in turn.
+var mcpPairPaths = map[string][]string{
+	"claude_duet":  {"/plugins", "/customize/connectors", "/settings/connectors"},
+	"gemini_tasks": {"/apps", "/customize/connectors"},
+	"dots":         {"/plugins"},
+	"chatgpt_work": {"/plugins"},
+	"chatgpt_chat": {"/plugins"},
+}
+
+// mcpPairFamily is the flow a provider's page takes.
+func mcpPairFamily(providerName string) string {
+	switch providerName {
+	case "claude_duet":
+		return "claude"
+	case "gemini_tasks":
+		return "gemini"
+	case "dots", "chatgpt_work", "chatgpt_chat":
+		return "chatgpt"
+	}
+	return ""
+}
+
+// MCPPairSupported says whether providerName's accounts can be paired with the gateway automatically.
+func MCPPairSupported(providerName string) bool { return mcpPairFamily(providerName) != "" }
+
+// mcpPairMarkers are the connector pages' words, by flow.
+func mcpPairMarkers(family string) []string {
+	switch family {
+	case "claude":
+		return mcpMarkersFor("claude_duet")
+	case "gemini":
+		return mcpMarkersFor("gemini_tasks")
+	}
+	return mcpMarkersFor("dots")
+}
+
+var (
+	_ provider.MCPAutoPairer    = (*Adapter)(nil)
+	_ provider.MCPPairSupporter = (*Adapter)(nil)
+)
+
+// SupportsMCPPair says whether this site's accounts can be paired with the gateway automatically.
+func (a *Adapter) SupportsMCPPair() bool { return MCPPairSupported(a.site.Provider) }
+
+// mcpPairLocks serializes pairing runs per computer: they share the pac-mcp tab.
+var mcpPairLocks sync.Map
+
+// mcpPairPrelude is what each in-page helper starts with (page.evaluate sends a function's own text, so every helper
+// carries its own): word normalizing, visibility, the open dialog to look in first, and clearing earlier marks.
+const mcpPairPrelude = `
+  const __norm = t => String(t || "").replace(/\s+/g, " ").trim();
+  const __visible = el => {
+    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") return false;
+    if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
+    return true;
+  };
+  const __dialogs = Array.from(document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]')).filter(__visible);
+  const __scope = __dialogs.length ? __dialogs[__dialogs.length - 1] : document;
+  for (const e of document.querySelectorAll("[data-pac-mcp]")) e.removeAttribute("data-pac-mcp");
+`
+
+// mcpPairJS is the in-page helpers: __pairMark finds the first visible control whose words match one of the patterns
+// (in the open dialog when there is one; optionally inside a row naming A.row; optionally only a menu button) and
+// marks it for page.click; __pairField finds the text field for a connector's URL or name and marks it for page.fill,
+// never a password, one-time-code, e-mail or hidden field; __pairUnchecked names an unticked risk acknowledgement,
+// which is the owner's to tick.
+const mcpPairJS = `
+const __pairMark = (A) => {` + mcpPairPrelude + `
+  const pats = (A.pats || []).map(p => new RegExp("^(" + p + ")$", "i"));
+  const ctrls = __scope.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"], [role="link"]');
+  for (const el of ctrls) {
+    if (!__visible(el)) continue;
+    if (A.menu && el.getAttribute("aria-haspopup") === null) continue;
+    const words = [__norm(el.getAttribute("aria-label")), __norm(el.innerText || el.textContent)].filter(Boolean);
+    if (!words.some(w => pats.some(p => p.test(w)))) continue;
+    if (A.row) {
+      let r = el.parentElement, hit = false;
+      for (let d = 0; r && d < 6; d++, r = r.parentElement) {
+        if (__norm(r.innerText || r.textContent).toLowerCase().includes(String(A.row).toLowerCase())) { hit = true; break; }
+      }
+      if (!hit) continue;
+    }
+    el.setAttribute("data-pac-mcp", "click");
+    return '[data-pac-mcp="click"]';
+  }
+  return "";
+};
+const __pairField = (kind) => {` + mcpPairPrelude + `
+  const want = kind === "url" ? /(url|server|endpoint|address|地址|服务器|網址|网址)/i : /(name|名称|名字|名稱)/i;
+  const never = /(password|passwd|otp|one-time|2fa|totp|passkey|e-?mail|邮箱|密码|验证码)/i;
+  for (const el of __scope.querySelectorAll("input, textarea")) {
+    const type = String(el.getAttribute("type") || "text").toLowerCase();
+    if (!["text", "url", "search"].includes(type) && String(el.tagName).toLowerCase() !== "textarea") continue;
+    if (!__visible(el) || el.readOnly) continue;
+    let label = [el.getAttribute("name"), el.getAttribute("id"), el.getAttribute("placeholder"), el.getAttribute("aria-label"),
+      el.getAttribute("autocomplete")].map(__norm).join(" ");
+    const lab = typeof el.closest === "function" ? el.closest("label") : null;
+    if (lab) label += " " + __norm(lab.innerText || lab.textContent);
+    if (never.test(label)) continue;
+    if (kind === "url" && type === "url") { el.setAttribute("data-pac-mcp", "field"); return '[data-pac-mcp="field"]'; }
+    if (!want.test(label)) continue;
+    if (kind === "name" && /(url|server|地址)/i.test(label)) continue;
+    el.setAttribute("data-pac-mcp", "field");
+    return '[data-pac-mcp="field"]';
+  }
+  return "";
+};
+const __pairUnchecked = () => {` + mcpPairPrelude + `
+  for (const el of __scope.querySelectorAll('input[type="checkbox"], [role="checkbox"]')) {
+    if (!__visible(el)) continue;
+    if (el.checked === true || el.getAttribute("aria-checked") === "true") continue;
+    let r = el.parentElement, text = "";
+    for (let d = 0; r && d < 4; d++, r = r.parentElement) { text = __norm(r.innerText || r.textContent); if (text) break; }
+    if (/(trust|understand|risk|acknowledge|信任|了解|风险)/i.test(text)) return text.slice(0, 60);
+  }
+  return "";
+};
+`
+
+// mcpPairBeginBody is the first step (ARGS: family, origin, paths, markers, serverURL, issuerOrigin, name, gemini
+// target). It answers {state, origin, path, detail, settings}.
+const mcpPairBeginBody = `
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const here = async () => await page.evaluate(() => ({ origin: String(location.origin || ""), path: String(location.pathname || "") })).catch(() => ({ origin: "", path: "" }));
+const stop = (state, detail) => ({ state, detail: detail || "", settings: settingsURL });
+let settingsURL = ARGS.origin + ARGS.paths[0];
+let prefix = "";
+if (ARGS.family === "gemini") {
+  if (!ARGS.targetEmail) return stop("wrong_account", "no_email");
+  const acct = await __ensureGeminiAccount(page, ARGS.targetEmail, ARGS.authUser, ARGS.paths[0], false);
+  if (!acct || acct.error) {
+    const e = (acct && acct.error) || "auth";
+    return stop(e === "human check" ? "human_check" : e === "busy" ? "browser_busy" : e === "account mismatch" ? "wrong_account" : "signed_out", e);
+  }
+  prefix = acct.prefix || "";
+  settingsURL = ARGS.origin + prefix + ARGS.paths[0];
+}
+const signedIn = await page.evaluate(() => SIGNED_IN).catch(() => true);
+if (!signedIn) return stop("signed_out");
+// The connector page: the first of the paths that is recognized.
+let scan = null;
+for (let i = 0; i < ARGS.paths.length; i++) {
+  const p = ARGS.paths[i];
+  if (i > 0 && ARGS.paths.slice(0, i).some(q => p.startsWith(q + "/"))) continue;
+  if (ARGS.family !== "gemini" || i > 0) {
+    await page.goto(ARGS.origin + prefix + p);
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+  }
+  await page.waitForFunction((m) => {
+    const t = String(document.body ? document.body.innerText : "");
+    return m.some(x => new RegExp(x, "i").test(t));
+  }, ARGS.markers, { timeout: 10000 }).catch(() => {});
+  await sleep(600);
+  scan = await page.evaluate(__mcpScan, ARGS).catch(() => null);
+  if (scan && scan.error) return stop("human_check");
+  if (scan && scan.recognized) { settingsURL = ARGS.origin + prefix + p; break; }
+}
+if (!scan || !scan.recognized) {
+  const h = await here();
+  if (h.origin !== ARGS.origin) return stop("signed_out", "left_site");
+  return stop("unrecognized_layout", "settings");
+}
+// Already there: connected, or added and waiting for its sign-in.
+const mine = (scan.connectors || []).find(c => (c.url && c.url.startsWith(ARGS.serverURL)) || String(c.name || "").toLowerCase() === ARGS.name.toLowerCase());
+if (mine && mine.state === "connected") return stop("already_connected");
+if (ARGS.family === "chatgpt" && scan.devMode === false) return stop("plan_blocked", "developer_mode_off");
+// A popup the page opens for the sign-in is caught, so the sign-in runs in this tab where it can be checked.
+const patchOpen = async () => {
+  await page.evaluate(() => {
+    if (window.__pacOpenPatched) return;
+    window.__pacOpenPatched = true;
+    window.__pacOpened = "";
+    window.open = function (u) {
+      window.__pacOpened = String(u || "");
+      return { closed: false, close() {}, focus() {}, postMessage() {}, location: {} };
+    };
+  }).catch(() => {});
+};
+const click = async (pats, row, menu) => {
+  await patchOpen();
+  const sel = await page.evaluate(__pairMark, { pats, row: row || "", menu: !!menu }).catch(() => "");
+  if (!sel) return false;
+  await page.click(sel);
+  await sleep(900);
+  return true;
+};
+const fill = async (kind, value) => {
+  const sel = await page.evaluate(__pairField, kind).catch(() => "");
+  if (!sel) return false;
+  await page.fill(sel, value);
+  await sleep(250);
+  return true;
+};
+const W = {
+  addCustom: "add custom connector|add a custom connector|add custom app|add a custom app|add custom mcp server|add custom mcp|create custom connector|添加自定义连接器|添加自定义应用|添加自訂連接器",
+  add: "add|\\+ ?add|add connector|add plugin|新增|添加",
+  customTab: "custom apps|custom connectors|自定义应用|自定义连接器",
+  cont: "continue|next|继续|下一步",
+  submit: "add|save|create|connect|添加|保存|创建|连接",
+  connect: "connect|set up|连接|去连接",
+  create: "create|create app|create connector|new connector|创建",
+};
+if (!mine) {
+  if (ARGS.family === "gemini") await click([W.customTab]);
+  let opened = await click([W.addCustom]);
+  if (!opened && ARGS.family === "claude") opened = (await click([W.add], "", true)) && (await click([W.addCustom]));
+  if (!opened && ARGS.family === "chatgpt") opened = await click([W.create]);
+  if (!opened) return stop(ARGS.family === "chatgpt" ? "plan_blocked" : "unrecognized_layout", "no_add_control");
+  if (!(await fill("url", ARGS.serverURL))) return stop("unrecognized_layout", "no_url_field");
+  let named = await fill("name", ARGS.name);
+  if (await click([W.cont])) {
+    if (!named) named = await fill("name", ARGS.name);
+  }
+  const ack = await page.evaluate(__pairUnchecked).catch(() => "");
+  if (ack) return stop("unrecognized_layout", "needs_acknowledgement");
+  if (!(await click([W.submit]))) return stop("unrecognized_layout", "no_submit");
+  await sleep(1500);
+}
+// The sign-in: this tab goes to the gateway, or a popup URL was caught; else the connector's own Connect starts it.
+const waitOAuth = async (ms) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const h = await here();
+    if (h.origin === ARGS.issuerOrigin) return { here: h };
+    const o = await page.evaluate(() => String(window.__pacOpened || "")).catch(() => "");
+    if (o) return { opened: o };
+    const hc = await page.evaluate(__mcpScan, ARGS).catch(() => null);
+    if (hc && hc.error) return { human: true };
+    await sleep(500);
+  }
+  return {};
+};
+let w = await waitOAuth(5000);
+if (!w.here && !w.opened && !w.human) {
+  await click([W.connect], ARGS.name);
+  w = await waitOAuth(12000);
+}
+if (w.human) return stop("human_check");
+if (w.opened) {
+  let u = null;
+  const base = await Promise.resolve().then(() => page.url()).catch(() => ARGS.origin);
+  try { u = new URL(w.opened, base || ARGS.origin); } catch (e) { u = null; }
+  if (!u) return stop("unrecognized_layout", "bad_popup_url");
+  if (u.origin !== ARGS.issuerOrigin) return { state: "origin_mismatch", origin: u.origin, path: u.pathname, settings: settingsURL };
+  await page.goto(u.href);
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+} else if (!w.here) {
+  return stop("unrecognized_layout", "no_oauth");
+}
+await page.waitForLoadState("domcontentloaded").catch(() => {});
+const at = await page.evaluate(() => ({
+  origin: String(location.origin || ""),
+  path: String(location.pathname || ""),
+  form: !!document.querySelector('form[action="/oauth/authorize"] input[name="pair_code"]'),
+})).catch(() => ({ origin: "", path: "", form: false }));
+if (at.origin !== ARGS.issuerOrigin) return { state: "origin_mismatch", origin: at.origin, path: at.path, settings: settingsURL };
+if (at.path !== "/oauth/authorize" || !at.form) return { state: "unrecognized_layout", detail: "gateway_page", origin: at.origin, path: at.path, settings: settingsURL };
+return { state: "authorize", origin: at.origin, path: at.path, settings: settingsURL };
+`
+
+// mcpPairFinishBody is the second step (ARGS: issuerOrigin, code). The origin check, the typing and the submit happen
+// in one evaluation of the page itself: a code is typed only into the gateway's own form, on the gateway's origin.
+const mcpPairFinishBody = `
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const put = await page.evaluate((A) => {
+  const out = { origin: String(location.origin || ""), path: String(location.pathname || "") };
+  if (out.origin !== A.issuerOrigin || out.path !== "/oauth/authorize") return { ...out, state: "origin_mismatch" };
+  const form = document.querySelector('form[action="/oauth/authorize"]');
+  const field = form && form.querySelector('input[name="pair_code"]');
+  if (!form || !field) return { ...out, state: "unrecognized_layout", detail: "no_code_field" };
+  field.value = A.code;
+  if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+  return { ...out, state: "sent" };
+}, { issuerOrigin: ARGS.issuerOrigin, code: ARGS.code }).catch(() => ({ state: "failed", detail: "evaluate" }));
+if (put.state !== "sent") return { state: put.state, origin: put.origin || "", path: put.path || "", detail: put.detail || "" };
+const end = Date.now() + ARGS.waitMS;
+while (Date.now() < end) {
+  await sleep(500);
+  const h = await page.evaluate(() => ({
+    origin: String(location.origin || ""),
+    path: String(location.pathname || ""),
+    err: !!document.querySelector("p.err"),
+  })).catch(() => null);
+  if (!h) continue;
+  if (h.origin && h.origin !== ARGS.issuerOrigin) return { state: "submitted", origin: h.origin, path: h.path };
+  if (h.err) return { state: "code_rejected", origin: h.origin, path: h.path };
+}
+return { state: "failed", detail: "no_redirect" };
+`
+
+type mcpPairAnswer struct {
+	State    string `json:"state"`
+	Origin   string `json:"origin"`
+	Path     string `json:"path"`
+	Detail   string `json:"detail"`
+	Settings string `json:"settings"`
+}
+
+func (ans mcpPairAnswer) stage() provider.MCPPairStage {
+	return provider.MCPPairStage{State: provider.MCPPairState(ans.State), Origin: provider.OriginOf(ans.Origin),
+		Path: provider.SanitizeProbePath(ans.Path), SettingsURL: ans.Settings, Detail: clipPairDetail(ans.Detail)}
+}
+
+func clipPairDetail(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 40 {
+		s = s[:40]
+	}
+	return s
+}
+
+// mcpPairBeginScript is the first step's script for this adapter's site and credential.
+func (a *Adapter) mcpPairBeginScript(credential string, req provider.MCPPairRequest) (string, bool) {
+	family := mcpPairFamily(a.site.Provider)
+	if family == "" {
+		return "", false
+	}
+	origin := siteOrigin(a.site.AppURL)
+	signedIn := `Promise.resolve(true)`
+	if r, ok := a.site.impl.(siteMCPReader); ok {
+		signedIn = r.mcpSignedInJS()
+	} else if family == "chatgpt" {
+		signedIn = dotsSite{}.mcpSignedInJS()
+	}
+	paths := mcpPairPaths[a.site.Provider]
+	args := map[string]any{"family": family, "origin": origin, "paths": paths, "markers": mcpPairMarkers(family),
+		"serverURL": req.ServerURL, "issuerOrigin": req.IssuerOrigin, "name": req.Name}
+	helpers := ""
+	if family == "gemini" {
+		target := a.geminiTarget(credential)
+		args["origin"] = geminiOrigin
+		args["targetEmail"], args["authUser"] = target.wantEmail(), target.authUser
+		helpers = geminiEnsureAccountHelpersJS()
+	}
+	argv, _ := json.Marshal(args)
+	body := strings.Replace(mcpPairBeginBody, "SIGNED_IN", signedIn, 1)
+	return fmt.Sprintf("const ARGS = %s;\n%s\n%s\n%s\n%s", argv, mcpScanJS, mcpPairJS, helpers, body), true
+}
+
+func mcpPairFinishScript(req provider.MCPPairRequest, code string) string {
+	argv, _ := json.Marshal(map[string]any{"issuerOrigin": req.IssuerOrigin, "code": code,
+		"waitMS": int(mcpFinishWait / time.Millisecond)})
+	return fmt.Sprintf("const ARGS = %s;\n%s", argv, mcpPairFinishBody)
+}
+
+// BeginMCPPair adds the gateway as a connector and follows its sign-in to the gateway's authorization page
+// (provider.MCPAutoPairer). It types the connector's name and URL and nothing else.
+func (a *Adapter) BeginMCPPair(ctx context.Context, credential string, req provider.MCPPairRequest) (provider.MCPPairStage, error) {
+	if err := provider.CheckMCPPairRequest(req); err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+	}
+	script, ok := a.mcpPairBeginScript(credential, req)
+	if !ok {
+		return provider.MCPPairStage{State: provider.MCPPairUnsupported}, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	var ans mcpPairAnswer
+	if err := a.mcpPairRun(ctx, credential, script, &ans); err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+	}
+	return ans.stage(), nil
+}
+
+// FinishMCPPair types code into the gateway's authorization form, only on the gateway's own origin, and waits for the
+// browser to go back to the agent (provider.MCPAutoPairer).
+func (a *Adapter) FinishMCPPair(ctx context.Context, credential string, req provider.MCPPairRequest, code string) (provider.MCPPairStage, error) {
+	if err := provider.CheckMCPPairRequest(req); err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+	}
+	if mcpPairFamily(a.site.Provider) == "" {
+		return provider.MCPPairStage{State: provider.MCPPairUnsupported}, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	var ans mcpPairAnswer
+	if err := a.mcpPairRun(ctx, credential, mcpPairFinishScript(req, code), &ans); err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+	}
+	return ans.stage(), nil
+}
+
+// mcpPairRun runs a pairing script in the computer's pac-mcp tab.
+func (a *Adapter) mcpPairRun(ctx context.Context, credential, script string, out any) error {
+	if a.driver == nil {
+		return &provider.Error{Code: provider.CodeUpstreamError}
+	}
+	cred, err := ParseCredential(credential)
+	if err != nil {
+		return err
+	}
+	mu, _ := mcpPairLocks.LoadOrStore(cred.MachineID+"\x00"+cred.Backend+"\x00"+cred.ProfileID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	res, err := a.driver.Run(ctx, RunRequest{MachineID: cred.MachineID, Backend: cred.Backend, ProfileID: cred.ProfileID,
+		Slot: mcpPairSlot, Script: script, TimeoutMS: int(mcpPairTimeout / time.Millisecond)})
+	if err != nil {
+		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+	}
+	if strings.TrimSpace(res.Error) != "" {
+		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
+	}
+	payload := scriptValue(res.Output)
+	if payload == "" || json.Unmarshal([]byte(payload), out) != nil {
+		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
+	}
+	return nil
+}

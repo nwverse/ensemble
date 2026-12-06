@@ -191,8 +191,22 @@ var retryableLogin = []string{"NETWORK_ERROR", "UPSTREAM_ERROR", "RATE_LIMITED"}
 
 // accountsPage is the accounts UI. runtimeOn says whether the main assistant bridge runs (the setting
 // assistant_runtime), which decides whether an account's 主助手 switch does anything.
-func accountsPage(club *core.Club, hub *atomic.Pointer[ext.Hub], drv browser.Driver, runtimeOn *atomic.Bool, inboxCfg func() inboxConfig) ext.Page {
-	a := &accounts{club: club, hub: hub, browser: drv, runtimeOn: runtimeOn, inboxCfg: inboxCfg, terms: newTermState()}
+// gw is the reverse MCP gateway's database (the hand-off watcher's handle; nil: no gateway page actions).
+func accountsPage(club *core.Club, hub *atomic.Pointer[ext.Hub], drv browser.Driver, runtimeOn *atomic.Bool, inboxCfg func() inboxConfig, gw *handoffWatch) ext.Page {
+	a := &accounts{club: club, hub: hub, browser: drv, runtimeOn: runtimeOn, inboxCfg: inboxCfg, terms: newTermState(), gwState: newGWState()}
+	if gw != nil {
+		a.gw, a.gwState = gw, gw.jobs
+	}
+	a.gwState.changed = func() {
+		if hub == nil {
+			return
+		}
+		if h := hub.Load(); h != nil {
+			for _, u := range []string{HomeUI, AccountsUI} {
+				_ = h.Invalidate(u)
+			}
+		}
+	}
 	return ext.Page{Render: a.render, Action: a.action, Image: a.servePicture}
 }
 
@@ -250,6 +264,8 @@ type accounts struct {
 	inboxCfg  func() inboxConfig
 	terms     *termState
 	termExec  termRunner
+	gw        gwStore  // the reverse MCP gateway's database (mcp_gateway_page.go)
+	gwState   *gwState // the gateway page's issued codes and automated pairing job, in memory
 }
 
 func (a *accounts) runtimeEnabled() bool { return a.runtimeOn == nil || a.runtimeOn.Load() }
@@ -281,6 +297,8 @@ func (a *accounts) view(ctx context.Context, r *ext.UIRequest, st pageState) *wi
 		v = a.terminalView(ctx, r, l, &st)
 	case st.Page == pageRepos:
 		v = a.reposView(ctx, r, l, &st)
+	case st.Page == pageMCPGateway:
+		v = a.mcpGatewayView(ctx, r, l, &st)
 	case st.Page == pagePair:
 		v = a.pairView(l, st)
 	case st.Page == pageGrok:
@@ -571,7 +589,7 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 		// second copy of the home
 		v.Title = l.t(accountsTitle, "Accounts")
 		about := wire.Section{Items: []wire.Component{{Type: "text", Text: accountsAbout(l)}}}
-		v.Sections = []wire.Section{about, pairedSection(r, l, a.clock(r), at, status.Accounts, false)}
+		v.Sections = []wire.Section{about, pairedSection(r, l, a.clock(r), at, status.Accounts, false), gatewayEntry(l, at, "")}
 		return v
 	}
 	about := wire.Section{Items: []wire.Component{{Type: "text",
@@ -596,7 +614,7 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 		v.Sections = append(append(v.Sections, chooser), a.addSections(r, l, at, status.Providers)...)
 		return v
 	}
-	v.Sections = append(v.Sections, pairedSection(r, l, a.clock(r), at, status.Accounts, true))
+	v.Sections = append(v.Sections, pairedSection(r, l, a.clock(r), at, status.Accounts, true), gatewayEntry(l, at, ""))
 	return v
 }
 
@@ -1129,6 +1147,7 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	if space.MountsRepos(ctx, acct.AccountID) {
 		sections = append(sections, reposEntry(l, at, acct))
 	}
+	sections = append(sections, gatewayEntry(l, at, acct.AccountID))
 	if takeoverSupported(acct.Provider) && a.hub != nil {
 		sec, pending := a.machineSection(ctx, l, acct)
 		sections = append(sections, sec)
@@ -1814,6 +1833,8 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 	switch r.Action {
 	case actRepoCheck, actRepoBind, actRepoAuthorize, actRepoResume, actRepoRefresh:
 		return a.repoAction(ctx, r, l, st)
+	case actGWRefresh, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke, actGWAutoPair, actGWAutoPairAll:
+		return a.gwAction(ctx, r, l, st)
 	case actSync:
 		// club.accounts.sync answers ok whether or not the sync worked (a failure is kept on the account), so the
 		// outcome is read back from the account. Bound the interactive sync safely below Persona Hub's 20s uiTimeout.

@@ -74,18 +74,18 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 		"muse": slices.Concat([]C{provider.CapQuota, provider.CapPendingActions}, browserAlways,
 			[]C{provider.CapMCPSettings, provider.CapUnread}),
 		"claude_duet": slices.Concat([]C{provider.CapQuota}, browserAlways,
-			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings, provider.CapUnread}),
+			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread}),
 		"gemini_tasks": slices.Concat([]C{provider.CapQuota, provider.CapBoxState, provider.CapComputer,
 			provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapPendingActions,
-			provider.CapStoredTexts}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapUnread}),
+			provider.CapStoredTexts}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread}),
 		// One ChatGPT login is three entries: Dots adds the other two (entry_siblings) and reports unread rooms;
 		// Work and Chat start new conversations with a chosen model.
 		"dots": slices.Concat([]C{provider.CapQuota}, browserAlways,
-			[]C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapUnread, provider.CapSiblings}),
+			[]C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread, provider.CapSiblings}),
 		"chatgpt_work": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
-			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
+			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings, provider.CapMCPPair}),
 		"chatgpt_chat": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
-			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
+			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings, provider.CapMCPPair}),
 	}
 	seen := map[string]bool{}
 	for _, a := range builtins(t) {

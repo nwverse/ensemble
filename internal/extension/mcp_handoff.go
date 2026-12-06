@@ -59,10 +59,13 @@ type handoffWatch struct {
 	mu  sync.Mutex
 	dir string
 	st  *mcpgw.Store
+
+	// jobs is the gateway page's memory (issued codes, the automated pairing job), shared with the status tool.
+	jobs *gwState
 }
 
 func newHandoffWatch(club *core.Club, event func() eventFunc, push pushFunc) *handoffWatch {
-	return &handoffWatch{club: club, event: event, push: push, now: club.Now, log: slog.Default()}
+	return &handoffWatch{club: club, event: event, push: push, now: club.Now, log: slog.Default(), jobs: newGWState()}
 }
 
 // setDir sets the extension's data folder, where the gateway keeps mcp-gateway.db and mcp-staging.

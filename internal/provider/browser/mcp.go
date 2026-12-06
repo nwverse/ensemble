@@ -14,7 +14,9 @@ import (
 // read with the page's own cookies, read-only: the script looks, it never clicks, types or follows a sign-in. The
 // pages (as documented on 2026-12-03, docs/remote-mcp.md):
 //   - Claude (claude_duet): https://claude.ai/customize/connectors, each connector a row with Connect (not signed in)
-//     or its menu / Disconnect (connected); custom ones marked Custom.
+//     or its menu / Disconnect (connected); custom ones marked Custom. Newer accounts are sent from there to
+//     https://claude.ai/plugins (the list under /plugins/yours), which shows the same connectors beside plugins:
+//     recognized as an alternative path, and read in turn when /customize/connectors is not recognized.
 //   - Gemini (gemini_tasks): https://gemini.google.com/u/<n>/apps (Connected Apps, Custom apps), each app with Connect
 //     or Unlink / a switch; newer accounts show the same list under /u/<n>/customize/connectors (Connectors), which
 //     is recognized when /apps redirects there and read when /apps is not recognized.
@@ -50,7 +52,9 @@ func (duetSite) mcpSettingsPath() string   { return "/customize/connectors" }
 func (geminiSite) mcpSettingsPath() string { return "/apps" }
 func (dotsSite) mcpSettingsPath() string   { return "/plugins" }
 
-func (duetSite) mcpAltPaths() []string   { return []string{"/settings/connectors"} }
+func (duetSite) mcpAltPaths() []string {
+	return []string{"/plugins", "/plugins/yours", "/settings/connectors"}
+}
 func (geminiSite) mcpAltPaths() []string { return []string{"/customize/connectors"} }
 func (dotsSite) mcpAltPaths() []string   { return nil }
 
@@ -206,7 +210,7 @@ const __mcpScan = (ARGS) => {
     const lines = String(row.innerText || "").split("\n").map(norm).filter(l => l && l !== shown && (sw || l !== label));
     const name = (lines[0] || "").slice(0, 80);
     if (!name || /^(connectors|connected apps|custom apps|plugins|apps|连接器|已关联的应用|插件|应用)$/i.test(name)) continue;
-    if (/^(custom connectors|browse connectors|apps (and|&) connectors|\u5df2\u8fde\u63a5\u7684\u5e94\u7528|\u81ea\u5b9a\u4e49\u5e94\u7528|\u81ea\u5b9a\u4e49\u8fde\u63a5\u5668)$/i.test(name)) continue;
+    if (/^(custom connectors|browse connectors|your plugins|browse plugins|apps (and|&) connectors|\u5df2\u8fde\u63a5\u7684\u5e94\u7528|\u81ea\u5b9a\u4e49\u5e94\u7528|\u81ea\u5b9a\u4e49\u8fde\u63a5\u5668)$/i.test(name)) continue;
     const m = text.match(/https:\/\/[^\s"'<>]+/);
     const prev = rows.get(name);
     const c = { name, url: m ? m[0] : "", state, custom: /custom|自定义|自訂|mcp/i.test(text) };
@@ -249,10 +253,10 @@ var mcpMarkers = map[string][]string{
 	"dots":         {`add custom mcp server`, `custom mcp`, `plugins`, `插件`},
 }
 
-// mcpMoreMarkers are the newer layouts' words (Claude's "Browse connectors"; Gemini's Connectors list under
-// /customize/connectors), Chinese written as \u escapes the in-page RegExp reads.
+// mcpMoreMarkers are the newer layouts' words (Claude's "Browse connectors" and its /plugins page; Gemini's
+// Connectors list under /customize/connectors), Chinese written as \u escapes the in-page RegExp reads.
 var mcpMoreMarkers = map[string][]string{
-	"claude_duet":  {`browse connectors`},
+	"claude_duet":  {`browse connectors`, `your plugins`, `browse plugins`, `plugins`, `\u63d2\u4ef6`},
 	"gemini_tasks": {`apps (and|&) connectors`, `connectors`, `\u8fde\u63a5\u5668`},
 }
 
@@ -273,11 +277,25 @@ func (a *Adapter) mcpReadScript(credential string, r siteMCPReader, mainTab bool
 	if gemini {
 		origin = geminiOrigin
 	}
+	// The alternative paths read in turn: each one not under an earlier one (a page under /plugins is reached from
+	// /plugins itself).
+	var alts []string
+	for _, p := range r.mcpAltPaths() {
+		under := false
+		for _, q := range append([]string{r.mcpSettingsPath()}, alts...) {
+			if strings.HasPrefix(p, q+"/") {
+				under = true
+			}
+		}
+		if !under {
+			alts = append(alts, p)
+		}
+	}
 	alt := ""
-	if alts := r.mcpAltPaths(); len(alts) > 0 {
+	if len(alts) > 0 {
 		alt = alts[0]
 	}
-	args := map[string]any{"url": u, "path": r.mcpSettingsPath(), "paths": paths, "origin": origin, "altPath": alt,
+	args := map[string]any{"url": u, "path": r.mcpSettingsPath(), "paths": paths, "origin": origin, "altPath": alt, "altPaths": alts,
 		"markers": mcpMarkersFor(a.site.Provider), "mainTab": mainTab, "busySel": mcpBusySel}
 	open := `
     await qp.goto(ARGS.url);
@@ -325,8 +343,14 @@ try {
       return await qp.evaluate(__mcpScan, ARGS);
     };
     let scan = await look();
-    if (scan && !scan.error && !scan.recognized && ARGS.altPath && !(scan.onPath && scan.path.replace(/^\/u\/\d+/, "").startsWith(ARGS.altPath))) {
-      await qp.goto(ARGS.origin + prefix + ARGS.altPath);
+    const tried = [];
+    for (const alt of (ARGS.altPaths || (ARGS.altPath ? [ARGS.altPath] : []))) {
+      if (!scan || scan.error || scan.recognized) break;
+      const at = String(scan.path || "").replace(/^\/u\/\d+/, "");
+      if (scan.onPath && (at === alt || at.startsWith(alt + "/"))) continue;
+      if (tried.includes(alt)) continue;
+      tried.push(alt);
+      await qp.goto(ARGS.origin + prefix + alt);
       await qp.waitForLoadState("domcontentloaded").catch(() => {});
       scan = await look();
     }

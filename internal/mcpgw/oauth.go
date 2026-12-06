@@ -305,7 +305,7 @@ input[type=text]{font:1.2rem ui-monospace,monospace;width:100%;padding:.5rem;box
 button{margin-top:1rem;font-size:1rem;padding:.5rem 1.2rem}.err{color:#b00}.muted{color:#666;font-size:.9rem}</style></head>
 <body><h1>连接到 Ensemble</h1>
 <p><b>{{.ClientName}}</b> 想以一个 Ensemble 账号的身份连接（只能用这个账号的收件箱、上下文、状态上报{{if .Hint}}，{{.Hint}}{{end}}）。</p>
-<p class="muted">在运行 Ensemble 的电脑上执行 <code>personal-agent-club mcp-pair -account &lt;账号&gt; -tier L0|L1|L2</code>，把得到的配对码（10 分钟内有效，只能用一次）填在下面。</p>
+<p class="muted">在 Ensemble 的「反向 MCP 网关」页为这个账号生成配对码（或在运行 Ensemble 的电脑上执行 <code>personal-agent-club mcp-pair -account &lt;账号&gt; -tier L0|L1|L2</code>），把配对码（10 分钟内有效，只能用一次）填在下面。</p>
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <form method="post" action="/oauth/authorize">
 {{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}

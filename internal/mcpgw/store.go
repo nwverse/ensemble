@@ -184,6 +184,18 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		UNIQUE (account_id, idempotency_key));
 	CREATE INDEX mcp_gh_proposals_status ON mcp_gh_proposals (status, created_at);`,
+	// 5: the running gateway's live metadata (one row): its public issuer and resource, version, whether it reads
+	// GitHub with a read-only token, and a heartbeat. Persona's extension, sandboxed without network, tells from it
+	// whether the gateway is up and what URL clients connect to.
+	`CREATE TABLE mcp_gateway_meta (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		issuer TEXT NOT NULL,
+		resource TEXT NOT NULL,
+		version TEXT NOT NULL DEFAULT '',
+		has_github_ro_token INTEGER NOT NULL DEFAULT 0,
+		started_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		stopped_at INTEGER NOT NULL DEFAULT 0);`,
 }
 
 // OpenExistingStore opens the gateway database at path only if it is there (ErrNotFound if not): Persona's extension

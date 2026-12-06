@@ -16,7 +16,7 @@ unsupported for that reason.
 
 | Provider | ID | Level | Where | OAuth to GitHub's remote MCP | Ensemble probe | Notes / limits |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude (Claude Duet) | `claude_duet` | **supported** | `https://claude.ai/customize/connectors` › Add › Add custom connector (Team/Enterprise: Owner at `/admin-settings/connectors`) | Base URL works with a client Anthropic pre-registered with GitHub — no own app; `/readonly`, `/x/<toolset>` need your own GitHub App | Settings page read in the paired browser | Free: 1 custom connector. Per chat: `+` › Connectors toggle. Claude refreshes tokens on 401 and 5 min before expiry. |
+| Claude (Claude Duet) | `claude_duet` | **supported** | `https://claude.ai/plugins` › Add › Add custom connector (older: `/customize/connectors`) (Team/Enterprise: Owner at `/admin-settings/connectors`) | Base URL works with a client Anthropic pre-registered with GitHub — no own app; `/readonly`, `/x/<toolset>` need your own GitHub App | Settings page read in the paired browser | Free: 1 custom connector. Per chat: `+` › Connectors toggle. Claude refreshes tokens on 401 and 5 min before expiry. |
 | Gemini | `gemini_tasks` | **partial** | Settings › Connected Apps › Custom apps › Add a custom app (`https://gemini.google.com/u/<n>/apps`; some UIs: `/customize/connectors`) | GitHub has no DCR/CIMD: register your own GitHub OAuth App, paste Client ID/Secret under Advanced features › Show more | Settings page read on the account's `/u/<n>` | US, 18+, personal Google account, English, activity on, desktop web only. Usable in chats **and tasks**. |
 | ChatGPT (Dots) | `dots` | **partial** | `https://chatgpt.com/plugins` › + › Add custom MCP server (workspaces: Settings › Apps › Create) | Own GitHub OAuth App (callback `https://chatgpt.com/connector_platform_oauth_redirect`); `offline_access` for refresh | Settings page read (also reports developer mode when shown) | Business/Enterprise/Edu full read+write; Pro read/fetch only; Plus/Free unlisted. Whether a Dot agent calls custom plugins is not documented. |
 | Grok Bot | `grok_bot` | **partial** | Grok Bot desktop app › Connect apps › Add a custom connector › Remote HTTPS | Pre-registered client id/secret or DCR (GitHub: own OAuth App); headers can be set in Grok Bot's own UI | None (Grok Bot's protocol has no connector list): state is `unknown` | grok.com's `https://grok.com/connectors` is a separate setting. |
@@ -31,8 +31,10 @@ account's own tab, where a send may be waiting for its answer, is not navigated.
 in it, no answer being written there and not opened for the owner; the tab is closed afterwards
 (`task.finish({keep: []})`) so the next read starts fresh. A tab in use is never navigated: the probe answers
 `probe_reason=browser_busy` instead. Gemini's list is read at `/u/<n>/apps` and, when that page is not recognized (or
-redirects there), at `/u/<n>/customize/connectors`; Claude's at `/customize/connectors` (and the older
-`/settings/connectors`). A page off those paths, signed out, or without the page's own words is "not read". A
+redirects there), at `/u/<n>/customize/connectors`; Claude's at `/customize/connectors`, and, when that page is not
+recognized, at `/plugins` (newer accounts are sent from `/customize/connectors` to `/plugins/yours`, which counts as a
+settings path and is read where it lands instead of answering `probe_reason=redirected`) and the older
+`/settings/connectors`. A page off those paths, signed out, or without the page's own words is "not read". A
 connector matches the server by its URL when the page shows one; otherwise by name, and for the GitHub preset only
 custom (MCP) connectors count — the services' built-in GitHub apps (Claude's GitHub integration, ChatGPT's and
 Gemini's GitHub apps, Manus's GitHub connector) do not give the agent GitHub MCP's tools. Connector names read off a
@@ -97,6 +99,14 @@ idle reconnects, and if that fails stop and answer "GitHub MCP 需要重新连�
   the connector is not connected); the message ends with the connector, the repositories and the wake-up line. They are
   refused for agents without remote MCP, for a bad repository, and for repositories on a non-GitHub server.
 
+## Ensemble's own gateway
+
+The same connector pages take Ensemble's reverse MCP gateway (`<issuer>/mcp`, docs/mcp-gateway.md). Its 反向 MCP 网关
+page can add it to Claude, Gemini and ChatGPT accounts automatically in the owner's browser: the pairing code is
+minted only after the browser reaches the gateway's own `/oauth/authorize` page on the issuer's exact origin, and
+nothing is typed on any other host, nor any password, 2FA code or passkey. `club_mcp_gateway_status` reports the
+gateway and every account's pairing, read-only.
+
 ## Sources
 
 - Gemini: [Connect & manage custom apps for Gemini Apps](https://support.google.com/gemini/answer/17209137);
@@ -149,3 +159,14 @@ idle reconnects, and if that fails stop and answer "GitHub MCP 需要重新连�
 
 工具：`club_agent_mcp_list`（只读）、`club_agent_mcp_connect`（每次手机确认，返回 `state=needs_oauth` 与步骤）、
 `club_agent_start` / `club_agent_send` 的 `mcp_repos` / `mcp_server` 参数。
+
+Claude 的连接器列表现在多在 `claude.ai/plugins`（自己的在 `/plugins/yours`）：检测会把它们当作设置页读取，不再报
+`probe_reason=redirected`。
+
+**Ensemble 自己的反向 MCP 网关**也是这样的自定义连接器（地址 `<issuer>/mcp`）。在 Ensemble 的「反向 MCP 网关」页里可以：
+看网关是否在线（网关每 60 秒写一次心跳，超过 3 分钟没有就显示离线）、公网地址、版本和是否启用 GitHub 只读令牌；为账号生成
+10 分钟一次性配对码（L0/L1/L2，默认 L2）或断开配对；把 `owner/name` 仓库放行给单个账号或全部账号、一键移除；以及在你电脑的
+浏览器里给单个账号或全部未配对的 Claude、Gemini、ChatGPT 账号**后台自动配对**。自动配对只在浏览器到达本网关自己的
+`/oauth/authorize` 页、且地址与 issuer 完全一致后才生成配对码，绝不在其他网站输入配对码，绝不输入密码、两步验证码或通行密钥，
+遇到登录、人机验证、浏览器正忙或认不出的页面立即停下该账号并给出手动配对方法。只读工具 `club_mcp_gateway_status` 汇总这些状态，
+不返回任何令牌或配对码。

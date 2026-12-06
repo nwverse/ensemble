@@ -23,6 +23,8 @@ import (
 //	gemini-customize-connectors-zh.html the same in Chinese (written as HTML character references)
 //	gemini-home.html                    /u/<n>/app: a home page that mentions connectors in its sidebar
 //	claude-connectors.html              claude.ai/customize/connectors
+//	claude-plugins.html                 claude.ai/plugins: the newer page connectors moved to (Browse plugins)
+//	claude-plugins-yours.html           claude.ai/plugins/yours: the account's own plugins and connectors
 //	claude-error.html                   an error page on the settings path
 //
 // They are turned into a stand-in DOM that node runs the real in-page scripts over.
@@ -227,7 +229,8 @@ type mcpConnectorSeen struct {
 // settings path are not.
 func TestMCPScanFixtures(t *testing.T) {
 	gemini := map[string]any{"paths": []string{"/apps", "/customize/connectors"}, "markers": mcpMarkersFor("gemini_tasks")}
-	claude := map[string]any{"paths": []string{"/customize/connectors", "/settings/connectors"}, "markers": mcpMarkersFor("claude_duet")}
+	claude := map[string]any{"paths": []string{"/customize/connectors", "/plugins", "/plugins/yours", "/settings/connectors"},
+		"markers": mcpMarkersFor("claude_duet")}
 	for _, tc := range []struct {
 		name, fixture, href string
 		args                map[string]any
@@ -256,6 +259,18 @@ func TestMCPScanFixtures(t *testing.T) {
 			"Notion":       {State: "disabled"},
 		}},
 		{"claude error", "claude-error.html", "https://claude.ai/customize/connectors", claude, false, true, nil},
+		{"claude plugins yours", "claude-plugins-yours.html", "https://claude.ai/plugins/yours", claude, true, true, map[string]mcpConnectorSeen{
+			"GitHub":       {State: "needs_oauth", URL: "https://api.githubcopilot.com/mcp/", Custom: true},
+			"Ensemble":     {State: "connected", URL: "https://mcp.example.test/mcp", Custom: true},
+			"Google Drive": {State: "connected"},
+		}},
+		{"claude plugins", "claude-plugins.html", "https://claude.ai/plugins", claude, true, true, map[string]mcpConnectorSeen{
+			"Linear": {State: "needs_oauth"},
+			"Notion": {State: "disabled"},
+		}},
+		// Before the fix, /plugins was not one of Claude's paths: the page it redirects to counted as "redirected".
+		{"claude plugins yours, old paths", "claude-plugins-yours.html", "https://claude.ai/plugins/yours",
+			map[string]any{"paths": []string{"/customize/connectors", "/settings/connectors"}, "markers": mcpMarkersFor("claude_duet")}, false, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pages := mcpPages{Pages: map[string]mcpPage{tc.href: {Tree: mcpFixtureDOM(t, tc.fixture)}}, MainHref: tc.href}
@@ -345,12 +360,30 @@ func TestMCPReadScriptInNode(t *testing.T) {
 		t.Fatalf("busy main tab: %+v %v", run.V, run.Calls)
 	}
 
-	// The settings page not recognized: the alternative path is read next.
+	// The settings page not recognized: the alternative paths are read next, in turn (/plugins/yours is under
+	// /plugins, so it is not gone to on its own).
 	run = runMCPNode(t, mcpPages{Pages: map[string]mcpPage{settings: {Tree: errPage},
 		"https://claude.ai/settings/connectors": {Tree: connectors}}, TempPages: true}, a.mcpReadScript(cred, r, false))
 	if !run.V.Recognized || run.V.Path != "/settings/connectors" ||
-		strings.Join(run.Calls, ",") != "temp goto /customize/connectors,temp goto /settings/connectors,temp close" {
+		strings.Join(run.Calls, ",") != "temp goto /customize/connectors,temp goto /plugins,temp goto /settings/connectors,temp close" {
 		t.Fatalf("alternative path: %+v %v", run.V, run.Calls)
+	}
+
+	// The settings page sends a newer account to /plugins/yours: that is the connector page, read where it landed
+	// (it used to answer probe_reason=redirected).
+	yours := mcpFixtureDOM(t, "claude-plugins-yours.html")
+	run = runMCPNode(t, mcpPages{Pages: map[string]mcpPage{"https://claude.ai/plugins/yours": {Tree: yours}},
+		Redirects: map[string]string{settings: "https://claude.ai/plugins/yours"}, TempPages: true}, a.mcpReadScript(cred, r, false))
+	if !run.V.Recognized || !run.V.OnPath || run.V.Path != "/plugins/yours" || len(run.V.Connectors) != 3 ||
+		strings.Join(run.Calls, ",") != "temp goto /customize/connectors,temp close" {
+		t.Fatalf("redirect to /plugins/yours: %+v %v", run.V, run.Calls)
+	}
+	// The settings page unrecognized and /plugins redirecting to /plugins/yours: read there.
+	run = runMCPNode(t, mcpPages{Pages: map[string]mcpPage{settings: {Tree: errPage}, "https://claude.ai/plugins/yours": {Tree: yours}},
+		Redirects: map[string]string{"https://claude.ai/plugins": "https://claude.ai/plugins/yours"}, TempPages: true}, a.mcpReadScript(cred, r, false))
+	if !run.V.Recognized || run.V.Path != "/plugins/yours" ||
+		strings.Join(run.Calls, ",") != "temp goto /customize/connectors,temp goto /plugins,temp close" {
+		t.Fatalf("/plugins alternative: %+v %v", run.V, run.Calls)
 	}
 
 	// Redirected away from both: not recognized, the path it ended on said.
@@ -387,7 +420,7 @@ func TestMCPReadScriptGeminiPaths(t *testing.T) {
 	for _, mainTab := range []bool{false, true} {
 		s := a.mcpReadScript(cred, a.site.impl.(siteMCPReader), mainTab)
 		for _, want := range []string{`"path":"/apps"`, `"paths":["/apps","/customize/connectors"]`, `"altPath":"/customize/connectors"`,
-			`"origin":"https://gemini.google.com"`, `qp.goto(ARGS.origin + prefix + ARGS.altPath)`,
+			`"origin":"https://gemini.google.com"`, `"altPaths":["/customize/connectors"]`, `qp.goto(ARGS.origin + prefix + alt)`,
 			`__ensureGeminiAccount(qp, ARGS.targetEmail, ARGS.authUser, ARGS.path, false)`} {
 			if !strings.Contains(s, want) {
 				t.Fatalf("mainTab=%v: script lacks %s", mainTab, want)

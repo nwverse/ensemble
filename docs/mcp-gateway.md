@@ -221,7 +221,70 @@ bodies through unbuffered. Behind such a proxy every request comes from the prox
 `-trusted-proxy 127.0.0.1` (an IP address or CIDR, repeatable) so the per-client rate limits key on the right-most
 `X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
 loopback testing. In the agent's connector settings, add `https://mcp.example.com/mcp` as a custom MCP server. When
-the authorize page asks, run `mcp-pair` on the gateway's machine and enter the code.
+the authorize page asks, enter a code from Ensemble's 反向 MCP 网关 page (or from `mcp-pair` on the gateway's
+machine), or let the page pair the account automatically (see below).
+
+## Self-service in Ensemble (the 反向 MCP 网关 page)
+
+Once the gateway has run once, everything after setup is done inside Ensemble, without a shell. The page is linked
+from the home (我的 AI 助手), from 账号 and, per account, from the account page (反向 MCP). The extension stays
+sandboxed without network: it learns everything from `mcp-gateway.db`.
+
+- **Live metadata (schema 5, `mcp_gateway_meta`).** `mcp-gateway` writes one row when it starts: `issuer`,
+  `resource` (`<issuer>/mcp`), `version`, `has_github_ro_token` (whether `-github-ro-token-file` is set; never the
+  token) and `updated_at`, refreshed every 60 seconds (`mcpgw.HeartbeatEvery`), plus `stopped_at` on a clean shutdown.
+  The page shows the gateway **online** while the heartbeat is younger than 3 minutes (`mcpgw.MetaStaleAfter`),
+  **offline** after that, **stopped** after a clean shutdown, and its public URL, version and read-only token mode.
+- **Pairings.** `Store.PairedAccounts` summarizes each account's live token families: how many, the highest tier, the
+  first pairing and the last token issue or refresh. It never returns a token, a hash or a family id.
+- **Pairing codes.** *Generate a pairing code* (L0/L1/L2, default L2) calls `Store.IssuePair`: 10 minutes, one sign-in,
+  exactly as `mcp-pair`. The code is shown on that page only, kept in the extension's memory, never in the page state
+  or a tool's answer. Accounts that are paused or whose assistant control is `off` cannot get one.
+- **Disconnect.** `Store.RevokeAccountTokens` revokes, in one transaction, every live token family of the account with
+  all its access and refresh tokens, and spends its unused pairing codes and unredeemed authorization codes. The
+  repository allowlist is kept.
+- **Repositories.** Grant one or more `owner/name` entries to one account, or to every account that can pair or is
+  paired (*Grant to all accounts*). Every entry goes through `mcpgw.CanonicalRepo`; one malformed entry (a URL, a
+  wildcard, a token, `..`) refuses the whole grant. Each granted repository has a one-tap remove (`Store.RevokeRepo`).
+- **Every change asks first** (`Action.Confirm`): codes, disconnects, grants, removals and automatic pairing.
+
+### Automatic pairing in the owner's browser
+
+*Pair automatically in the browser* (one account) and *Pair all automatically* (every unpaired, eligible Claude Duet,
+Gemini, ChatGPT Dots / Work / Chat account) run as a background job inside the extension. The action answers at once
+(Persona's `ui.action` has a 20-second limit) and the page refreshes with per-account progress and results. One job
+runs at a time, one account at a time, in a tab of its own (`pac-mcp`), so the accounts' own tabs are not navigated.
+
+For each account the browser adds a custom connector named `Ensemble` with the server URL `<issuer>/mcp`:
+
+- **Claude:** `https://claude.ai/plugins` (*Add* menu › *Add custom connector* › server URL › *Continue* › name ›
+  *Add*), or the older `/customize/connectors`.
+- **Gemini:** the account's exact Google e-mail is checked first (`__ensureGeminiAccount`), then `/u/<n>/apps` or
+  `/u/<n>/customize/connectors` › *Custom apps* › *Add a custom app*. A legacy Gemini account without a stored e-mail
+  is not paired automatically.
+- **ChatGPT:** `https://chatgpt.com/plugins`; with developer mode off, no custom-server control, or a risk
+  acknowledgement to tick, it stops (`plan_blocked` / `unrecognized_layout`) for the owner.
+
+Then it follows the connector's sign-in (a popup is kept in the same tab) until the browser shows the gateway's
+authorization page. **Only then, and only if the page's origin equals the issuer's origin exactly and its path is
+`/oauth/authorize`, is a fresh pairing code minted** (`provider.RunMCPAutoPair`). The code is typed in the same
+in-page evaluation that checks `location.origin` again, into the gateway's own `pair_code` form; a page on any other
+host gets no code. A code that was minted but not accepted is spent again (`Store.CancelPair`). The pairing counts
+only when `mcp-gateway.db` shows a new live token family for the account.
+
+The browser never types a password, a 2FA code, a passkey or an e-mail, never ticks a risk acknowledgement and never
+gets past a CAPTCHA or human check. A sign-in page (`signed_out`), a human check (`human_check`), a busy tab
+(`browser_busy`), a wrong Google account (`wrong_account`), another host (`origin_mismatch`) or a layout it does not
+recognize (`unrecognized_layout`) stops that account at once, and the page shows the manual fallback: the connector
+settings page, the server URL and a *Generate a pairing code* button.
+
+### `club_mcp_gateway_status`
+
+A read-only assistant tool (not in `confirm_always`): the gateway's state (`online` / `offline` / `stopped` /
+`not_set_up`), `mcp_url`, version and read-only token mode; for every account the assistant may see, whether it can
+pair, whether it can be paired automatically, its pairing (tier, connection count, times) and its repositories; and
+the last automatic pairing's per-account results. It never returns a token, a hash or a pairing code; codes,
+disconnects, grants and automatic pairing are the owner's actions on the page.
 
 ## Same user, local disk
 

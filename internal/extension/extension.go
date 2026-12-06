@@ -115,7 +115,6 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	in := newInbox(club, driver, inboxCfg)
 	note := newNotifier(in, hubPtr.Load, push)
 	note.onRound = onRound
-	page := accountsPage(club, &hubPtr, driver, &runtimeOn, inboxCfg)
 	var hubCreds atomic.Pointer[hubAPI]
 	hubCreds.Store(&hubAPI{})
 	var hubScopes atomic.Pointer[[]string]
@@ -124,6 +123,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	var eventsOK atomic.Bool
 	waits := newWaitWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
 	handoffs := newHandoffWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
+	page := accountsPage(club, &hubPtr, driver, &runtimeOn, inboxCfg, handoffs)
 	tool := toolsHandler(club, driver, panel, waits, handoffs)
 	return ext.Program{
 		ID:       ID,

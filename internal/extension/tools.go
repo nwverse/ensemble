@@ -370,6 +370,8 @@ func (t *tools) call(ctx context.Context, p wire.ConnectorCallParams) (wire.Conn
 		return t.handoffList(ctx, p.Args)
 	case toolGHList:
 		return t.ghList(ctx, p.Args)
+	case toolGatewayStatus:
+		return t.gatewayStatus(ctx, p.Args)
 	}
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }

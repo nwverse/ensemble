@@ -46,6 +46,7 @@ const (
 	CapRepos             Capability = "repos"              // RepoMounter
 	CapMCPRead           Capability = "mcp_read"           // MCPConnectorReader
 	CapMCPSettings       Capability = "mcp_settings"       // MCPSettingsOpener
+	CapMCPPair           Capability = "mcp_pair"           // MCPAutoPairer
 	CapUnread            Capability = "unread"             // UnreadClearer (+ UnreadSupporter)
 	CapSiblings          Capability = "entry_siblings"     // EntrySiblings
 )
@@ -93,6 +94,7 @@ var catalog = []CapabilityInfo{
 	{CapRepos, "RepoMounter", true, has[RepoMounter]},
 	{CapMCPRead, "MCPConnectorReader", false, has[MCPConnectorReader]},
 	{CapMCPSettings, "MCPSettingsOpener", true, has[MCPSettingsOpener]},
+	{CapMCPPair, "MCPAutoPairer", true, has[MCPAutoPairer]},
 	{CapUnread, "UnreadClearer", false, has[UnreadClearer]},
 	// A sibling entry is another provider's account the club adds on its own, bound to this account's credential.
 	{CapSiblings, "EntrySiblings", true, has[EntrySiblings]},
@@ -212,6 +214,10 @@ func switchedOn(a Adapter, c Capability) bool {
 	case CapMCPRead:
 		if r, ok := a.(MCPConnectorReader); ok {
 			return r.RemoteMCP().Level != ""
+		}
+	case CapMCPPair:
+		if s, ok := a.(MCPPairSupporter); ok {
+			return s.SupportsMCPPair()
 		}
 	}
 	return true

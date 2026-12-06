@@ -152,3 +152,61 @@ func (s *Space) CanOpenMCPSettings(providerName string) bool {
 	_, opener := provider.As[provider.MCPSettingsOpener](adapter, provider.CapMCPSettings)
 	return opener
 }
+
+// CanAutoPairMCP says whether an account of providerName can be paired with Ensemble's reverse MCP gateway in its
+// browser (provider.MCPAutoPairer).
+func (s *Space) CanAutoPairMCP(providerName string) bool {
+	adapter, err := s.adapter(providerName)
+	if err != nil {
+		return false
+	}
+	_, ok := provider.As[provider.MCPAutoPairer](adapter, provider.CapMCPPair)
+	return ok
+}
+
+// AutoPairRemoteMCP adds Ensemble's reverse MCP gateway as a connector on the account's agent, in the owner's own
+// browser, and signs it in with a pairing code from mint (provider.RunMCPAutoPair: mint runs only once the browser is
+// on the gateway's own authorization page). It never types a password, a 2FA code or a passkey; a sign-in, a human
+// check, a busy browser or an unknown page stops it with the stage it reached.
+func (s *Space) AutoPairRemoteMCP(ctx context.Context, id string, req provider.MCPPairRequest, mint provider.MCPPairMint) (provider.MCPPairStage, error) {
+	acct, err := s.requireAccount(ctx, id)
+	if err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+	}
+	adapter, err := s.adapter(acct.Provider)
+	if err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairUnsupported}, err
+	}
+	pairer, ok := provider.As[provider.MCPAutoPairer](adapter, provider.CapMCPPair)
+	if !ok {
+		return provider.MCPPairStage{State: provider.MCPPairUnsupported}, protocol.Unsupported("this account's agent cannot be paired automatically")
+	}
+	if acct.Status == protocol.AccountPaused {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, protocol.Conflict("the account is paused").Because(protocol.ReasonAccountPaused)
+	}
+	cred, found, err := s.vault.Get(ctx, acct.AccountID)
+	if err != nil {
+		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+	}
+	if !found {
+		return provider.MCPPairStage{State: provider.MCPPairSignedOut}, protocol.Conflict("no saved sign-in for this account").Because(provider.CodeAuthFailed)
+	}
+	var st provider.MCPPairStage
+	err = s.withBrowserOp(ctx, adapter, cred, acct.AccountID, true, func() error {
+		var rerr error
+		st, rerr = provider.RunMCPAutoPair(ctx, pairer, cred, req, mint)
+		return rerr
+	})
+	if err != nil && (st.State == "" || !st.State.Stopped()) {
+		st.State = provider.MCPPairFailed
+		switch provider.CodeOf(err) {
+		case provider.CodeBrowserBusy:
+			st.State = provider.MCPPairBrowserBusy
+		case provider.CodeAuthFailed:
+			st.State = provider.MCPPairSignedOut
+		case provider.CodeHumanCheck:
+			st.State = provider.MCPPairHumanCheck
+		}
+	}
+	return st, err
+}

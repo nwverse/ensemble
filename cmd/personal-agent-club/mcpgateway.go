@@ -112,6 +112,16 @@ func runMCPGateway(args []string, d deps) int {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
+	// The live metadata (issuer, version, read-only token mode, heartbeat) Persona's sandboxed extension reads from
+	// mcp-gateway.db, since it cannot reach the gateway over the network. It stops (recording a clean stop) before the
+	// database is closed.
+	hbCtx, hbStop := context.WithCancel(ctx)
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		gw.RunHeartbeat(hbCtx, mcpgw.HeartbeatEvery)
+	}()
+	defer func() { hbStop(); <-hbDone }()
 	log.Info("mcp gateway listening", "addr", ln.Addr().String(), "issuer", gw.Issuer(), "resource", gw.Resource(),
 		"github_read_token", ghToken != "")
 	if d.listening != nil {

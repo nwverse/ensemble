@@ -357,7 +357,8 @@ func TestEveryPageHoldsToCheckView(t *testing.T) {
 	pages := func(ids []string) []pageState {
 		sts := []pageState{{}, {Page: pageAdd}, {Page: pageGrok}, {Page: pagePair, Provider: "cue"}, {Page: pagePair, Provider: "groq"},
 			{Page: pagePair, Provider: "muse2api"}, {Page: pagePair, Provider: "echo"}, {Page: pageBrowserPair, Provider: "dots"},
-			{Note: "一条很长的提示，" + strings.Repeat("说明", 30), NoteTone: wire.ToneCaution}}
+			{Note: "一条很长的提示，" + strings.Repeat("说明", 30), NoteTone: wire.ToneCaution}, {Page: pageMCPGateway},
+			{Page: pageMCPGateway, Note: strings.Repeat("网关", 400), NoteTone: wire.ToneDanger}}
 		for _, id := range ids {
 			sts = append(sts,
 				pageState{Page: pageAccount, Account: id},
@@ -365,6 +366,7 @@ func TestEveryPageHoldsToCheckView(t *testing.T) {
 				pageState{Page: pageDone, Account: id, ConfirmAuto: true},
 				pageState{Page: pageTerminal, Account: id},
 				pageState{Page: pageRepos, Account: id},
+				pageState{Page: pageMCPGateway, Account: id},
 			)
 		}
 		return sts
