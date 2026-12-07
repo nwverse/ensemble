@@ -28,12 +28,12 @@ Date.now = () => vnow;
 const realSetTimeout = setTimeout;
 globalThis.setTimeout = (fn, ms, ...r) => { vnow += (ms || 0); return realSetTimeout(fn, 0, ...r); };
 const parseCompound = (c) => {
-  const m = c.match(/^([a-zA-Z]*)((?:#[\w-]+)?)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/);
+  const m = c.match(/^([a-zA-Z0-9-]*)((?:#[\w-]+)?)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/);
   if (!m) throw new Error("selector the harness cannot read: " + c);
   const attrs = [];
-  const re = /\[([\w-]+)(?:([*^]?=)"([^"]*)")?\]/g;
+  const re = /\[([\w-]+)(?:([*^]?=)"([^"]*)"(?:\s+([iIsS]))?)?\]/g;
   let a;
-  while ((a = re.exec(m[4]))) attrs.push({ n: a[1], op: a[2] || "", v: a[3] });
+  while ((a = re.exec(m[4]))) attrs.push({ n: a[1], op: a[2] || "", v: a[3], ci: String(a[4] || "").toLowerCase() === "i" });
   const classes = m[3] ? m[3].split(".").filter(Boolean) : [];
   return { tag: m[1].toLowerCase(), id: m[2] ? m[2].slice(1) : "", classes, attrs };
 };
@@ -43,16 +43,18 @@ const matchCompound = (el, c) => {
   if (c.id && el.attrs.id !== c.id) return false;
   for (const k of c.classes) if (!String(el.attrs.class || "").split(/\s+/).includes(k)) return false;
   for (const a of c.attrs) {
-    const v = el.attrs[a.n];
-    if (v === undefined) return false;
-    if (a.op === "=" && v !== a.v) return false;
-    if (a.op === "*=" && !String(v).includes(a.v)) return false;
-    if (a.op === "^=" && !String(v).startsWith(a.v)) return false;
+    const raw = el.attrs[a.n];
+    if (raw === undefined) return false;
+    const v = a.ci ? String(raw).toLowerCase() : String(raw);
+    const want = a.ci ? String(a.v || "").toLowerCase() : String(a.v || "");
+    if (a.op === "=" && v !== want) return false;
+    if (a.op === "*=" && !v.includes(want)) return false;
+    if (a.op === "^=" && !v.startsWith(want)) return false;
   }
   return true;
 };
 const matches = (el, sel) => sel.split(",").some(part => {
-  const chain = part.trim().split(/\s+/).map(parseCompound);
+  const chain = (part.trim().match(/(?:[^\s\[]|\[[^\]]*\])+/g) || []).map(parseCompound);
   if (!matchCompound(el, chain[chain.length - 1])) return false;
   let i = chain.length - 2, p = el.parentElement;
   while (i >= 0 && p) { if (matchCompound(p, chain[i])) i--; p = p.parentElement; }
@@ -73,6 +75,7 @@ const mk = (tag, attrs, kids, extra) => {
   Object.defineProperty(el, "readOnly", { get() { return "readonly" in el.attrs; } });
   Object.defineProperty(el, "disabled", { get() { return "disabled" in el.attrs; } });
   el.getClientRects = () => (el.attrs.hidden !== undefined ? [] : [1]);
+  el.getBoundingClientRect = () => (el.attrs["data-zero-rect"] !== undefined || el.attrs.hidden !== undefined ? { width: 0, height: 0 } : { width: 100, height: 30 });
   el.querySelectorAll = (s) => descendants(el).filter(e => matches(e, s));
   el.querySelector = (s) => el.querySelectorAll(s)[0] || null;
   el.closest = (s) => { let e = el; while (e) { if (e.tag && matches(e, s)) return e; e = e.parentElement; } return null; };
@@ -87,6 +90,13 @@ const setPage = (href, body) => {
     getElementById: (id) => body.querySelectorAll("[id]").find(e => e.attrs.id === id) || null };
   globalThis.document = doc;
   globalThis.window = globalThis;
+  delete globalThis.WIZ_global_data;
+  if (u.hostname === "gemini.google.com" && !SCENARIO.signedOut) {
+    const m = u.pathname.match(/^\/u\/(\d+)/);
+    const idx = m ? m[1] : "0";
+    const email = (SCENARIO.geminiUsers || {})[idx] || "";
+    if (email) globalThis.WIZ_global_data = { SNlM0e: "tok", oPEP7c: email };
+  }
   delete globalThis.__pacOpenPatched;
   delete globalThis.__pacOpened;
   globalThis.open = realOpen;
@@ -211,8 +221,8 @@ const page = {
   waitForLoadState: async () => {},
   waitForFunction: async (fn, arg) => { if (!fn(arg)) throw new Error("timeout"); },
   evaluate: async (fn, arg) => fn(arg),
-  click: async (sel) => { const el = doc.querySelector(sel); if (!el) throw new Error("no element " + sel); calls.push("click " + el.innerText); if (el.onclick) el.onclick(); },
-  fill: async (sel, v) => { const el = doc.querySelector(sel); if (!el) throw new Error("no field " + sel); if (el.attrs.type === "password") calls.push("WRONG: typed into a password field"); el.value = v; calls.push("fill " + (el.attrs["aria-label"] || el.attrs.name || el.attrs.id) + "=" + v); },
+  click: async (sel) => { const el = doc.querySelector(sel); if (!el) throw new Error("no element " + sel); if (el.disabled || el.attrs["aria-disabled"] === "true" || el.closest("[inert]") || el.getBoundingClientRect().width === 0) throw new Error("not clickable " + sel); calls.push("click " + (el.innerText || el.attrs["aria-label"] || el.tag)); if (el.onclick) el.onclick(); },
+  fill: async (sel, v) => { const el = doc.querySelector(sel); if (!el) throw new Error("no field " + sel); if (el.closest("[inert]") || el.getBoundingClientRect().width === 0) throw new Error("hidden/inert field " + sel); if (el.attrs.type === "password") calls.push("WRONG: typed into a password field"); el.value = v; calls.push("fill " + (el.attrs["aria-label"] || el.attrs.name || el.attrs.id || el.attrs.placeholder) + "=" + v); if (el.oninput) el.oninput(); },
   url: () => location.href,
 };
 const task = { finish: async () => {} };
@@ -591,5 +601,233 @@ func TestMCPPairRunErrorClasses(t *testing.T) {
 		func(context.Context) (string, func(), error) { t.Fatal("minted"); return "", nil, nil })
 	if st.State != provider.MCPPairBrowserBusy {
 		t.Fatalf("state %s", st.State)
+	}
+}
+
+// Real ChatGPT /plugins flows: (1) Chinese menu ("添加" -> "添加自定义 MCP 服务器"), inert background input ignored,
+// Radix role="checkbox" whose hidden backing <input> remains unchecked, disabled submit enabling after tick, and
+// delayed "继续连接到 <Name>" modal; (2) English menu ("Add" -> "Add custom MCP server"); (3) existing sidebar
+// plugin link ("Ensemble") both unconnected (opens /plugins/plugin_... -> click Connect) and already connected.
+func TestMCPPairChatGPTRealLayoutsInNode(t *testing.T) {
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	oauth := testIssuerOrigin + "/oauth/authorize?client_id=c1&state=s"
+	cb := "https://chatgpt.com/connector_platform_oauth_redirect?code=x"
+
+	buildChatGPTMenuScript := `
+SITES["https://chatgpt.com/plugins"] = () => {
+  const body = mk("body");
+  if (SCENARIO.inertTrap) {
+    const trap = body.append(mk("div", { role: "dialog", inert: "" }, [
+      mk("input", { type: "text", placeholder: SCENARIO.zh ? "自定义工具" : "Custom tool" }),
+    ]));
+    void trap;
+  }
+  const nav = body.append(mk("nav"));
+  if (SCENARIO.sidebarPlugin) {
+    const link = nav.append(mk("a", { href: "/plugins/plugin_asdk_app_demo" }, [SCENARIO.sidebarPlugin]));
+    link.onclick = () => {
+      const detail = mk("body", {}, [mk("main", {}, [
+        mk("h1", {}, [SCENARIO.sidebarPlugin]),
+        ...(SCENARIO.alreadyConnected
+          ? [mk("button", {}, [SCENARIO.zh ? "断开连接" : "Disconnect"])]
+          : [mk("button", { "aria-label": SCENARIO.zh ? "连接" : "Connect" }, [SCENARIO.zh ? "连接" : "Connect"])]),
+      ])]);
+      const act = detail.querySelector("main button");
+      if (!SCENARIO.alreadyConnected) {
+        act.onclick = () => { calls.push("detail connect " + SCENARIO.sidebarPlugin); navigate(SCENARIO.oauth); };
+      }
+      setPage("https://chatgpt.com/plugins/plugin_asdk_app_demo", detail);
+    };
+  }
+  const main = body.append(mk("main", {}, [mk("h1", {}, [SCENARIO.zh ? "插件" : "Plugins"])]));
+  const add = main.append(mk("button", { "aria-haspopup": "menu", "aria-label": SCENARIO.zh ? "添加" : "Add" }, [SCENARIO.zh ? "添加" : "Add"]));
+  add.onclick = () => {
+    const menu = body.append(mk("div", { role: "menu" }, [
+      mk("div", { role: "menuitem" }, [SCENARIO.zh ? "创建插件" : "Create plugin"]),
+      mk("div", { role: "menuitem" }, [SCENARIO.zh ? "添加自定义 MCP 服务器" : "Add custom MCP server"]),
+    ]));
+    menu.kids[1].onclick = () => {
+      menu.remove();
+      const dlg = body.append(mk("div", { role: "dialog" }, [mk("h2", {}, [SCENARIO.zh ? "添加自定义 MCP 服务器" : "Add custom MCP server"])]));
+      dlg.append(mk("label", {}, [SCENARIO.zh ? "名称" : "Name", mk("input", { placeholder: SCENARIO.zh ? "自定义工具" : "Custom tool" })]));
+      dlg.append(mk("label", {}, [SCENARIO.zh ? "描述（可选）" : "Description", mk("textarea", { placeholder: "desc" })]));
+      dlg.append(mk("input", { type: "url", "aria-label": SCENARIO.zh ? "服务器 URL" : "Server URL", placeholder: "https://example.com/mcp" }));
+      const rad = mk("button", { type: "button", role: "checkbox", "aria-checked": "false", "aria-labelledby": "cg-ack" }, []);
+      const back = mk("input", { type: "checkbox" });
+      dlg.append(mk("label", {}, [
+        mk("span", { id: "cg-ack" }, [SCENARIO.zh ? "我已了解，并希望继续" : "I understand and want to continue"]),
+        rad, back,
+      ]));
+      const ok = dlg.append(mk("button", { type: "submit", disabled: "" }, [SCENARIO.zh ? "创建为插件" : "Create as a plugin"]));
+      rad.onclick = () => {
+        rad.attrs["aria-checked"] = "true";
+        // Simulate Radix keeping hidden <input> unchecked in DOM while enabling submit button.
+        delete ok.attrs.disabled;
+        calls.push("ticked chatgpt consent");
+      };
+      ok.onclick = () => {
+        const name = dlg.querySelector("input").value;
+        const url = dlg.querySelector('input[type="url"]').value;
+        calls.push("created chatgpt " + name + " " + url);
+        const waitCont = () => {
+          dlg.kids = [];
+          const btn = dlg.append(mk("button", {}, [(SCENARIO.zh ? "继续连接到 " : "Continue to ") + name]));
+          btn.onclick = () => { dlg.remove(); window.open(SCENARIO.oauth); };
+        };
+        const due = vnow + 3000;
+        const tick = () => { if (vnow >= due) waitCont(); else realSetTimeout(tick, 0); };
+        tick();
+      };
+    };
+  };
+  return body;
+};
+`
+
+	// 1. ZH menu + inert dialog + Radix checkbox + delayed Continue modal.
+	begin, _ := New(SiteDots, nil).mcpPairBeginScript(cred, testPairReq)
+	r := runPairNode(t, map[string]any{"start": "about:blank", "oauth": oauth, "callback": cb, "goodCode": "ABCD-EFGH", "zh": true, "inertTrap": true},
+		buildChatGPTMenuScript+begin, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "created chatgpt Ensemble "+testIssuerOrigin+"/mcp") {
+		t.Fatalf("chatgpt zh: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 2. EN menu with ChatGPT Work sibling name "Ensemble Work".
+	workReq := provider.MCPPairRequest{ServerURL: testIssuerOrigin + "/mcp", IssuerOrigin: testIssuerOrigin, Name: "Ensemble Work"}
+	workBegin, _ := New(SiteChatGPTWork, nil).mcpPairBeginScript(cred, workReq)
+	r = runPairNode(t, map[string]any{"start": "about:blank", "oauth": oauth, "callback": cb, "goodCode": "ABCD-EFGH", "zh": false},
+		buildChatGPTMenuScript+workBegin, "", mcpPairFinishScript(workReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "created chatgpt Ensemble Work "+testIssuerOrigin+"/mcp") {
+		t.Fatalf("chatgpt en work: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 3. Reusing existing sidebar plugin (unconnected -> Connect -> OAuth).
+	r = runPairNode(t, map[string]any{"start": "about:blank", "oauth": oauth, "callback": cb, "goodCode": "ABCD-EFGH", "zh": true, "sidebarPlugin": "Ensemble"},
+		buildChatGPTMenuScript+begin, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "detail connect Ensemble") || strings.Contains(joined(r.Calls), "created chatgpt") {
+		t.Fatalf("chatgpt existing: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 4. Existing sidebar plugin already connected -> stops cleanly as already_connected.
+	r = runPairNode(t, map[string]any{"start": "about:blank", "oauth": oauth, "zh": true, "sidebarPlugin": "Ensemble", "alreadyConnected": true},
+		buildChatGPTMenuScript+begin, "", "")
+	noWrong(t, r)
+	if r.Begin.State != "already_connected" || strings.Contains(joined(r.Calls), "detail connect") {
+		t.Fatalf("chatgpt already connected: %+v\n%s", r.Begin, joined(r.Calls))
+	}
+}
+
+// Real Gemini /u/<n>/apps -> /u/<n>/customize/connectors flows (EN and ZH "关联应用"), skipping zero-sized hidden
+// duplicate buttons, waiting for Next/下一步 to enable after filling the URL, ticking the Consent dialog checkbox
+// only when the server URL is shown, and also succeeding when Next skips straight to OAuth without a step 2 form.
+func TestMCPPairGeminiRealLayoutsInNode(t *testing.T) {
+	auth0, auth2 := 0, 2
+	credEN := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "owner@example.com", AuthUser: &auth0})
+	credZH := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "other@example.com", AuthUser: &auth2})
+	oauth := testIssuerOrigin + "/oauth/authorize?client_id=g1&state=s"
+	cb := "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-demo?code=x"
+
+	buildGeminiScript := `
+const makeGeminiPage = (idx, zh) => () => {
+  const body = mk("body");
+  const main = body.append(mk("main", {}, [mk("h1", {}, [zh ? "关联应用" : "Connectors"])]));
+  // Hidden zero-sized duplicate button must be skipped without error.
+  const ghost = main.append(mk("button", { "aria-label": zh ? "创建自定义应用" : "Create custom app", "data-zero-rect": "1" }, [zh ? "自定义" : "Custom"]));
+  ghost.onclick = () => calls.push("WRONG: zero-rect button clicked");
+  const realBtn = main.append(mk("button", { "aria-label": zh ? "创建自定义应用" : "Create custom app" }, [zh ? "自定义" : "Custom"]));
+  realBtn.onclick = () => {
+    const dlg = body.append(mk("div", { role: "dialog" }, [mk("h2", { id: "custom-mcp-registration-dialog-title" }, [zh ? "连接到 MCP 服务器" : "Connect to an MCP server"])]));
+    const urlIn = dlg.append(mk("input", { type: "url", id: "mcp-url-input", name: "url" }));
+    const nextBtn = dlg.append(mk("button", { disabled: "" }, [zh ? "下一步" : "Next"]));
+    urlIn.oninput = () => {
+      setTimeout(() => { delete nextBtn.attrs.disabled; }, 200);
+    };
+    nextBtn.onclick = () => {
+      if (SCENARIO.directOAuthOnNext) {
+        dlg.remove();
+        window.open(SCENARIO.oauth);
+        return;
+      }
+      dlg.remove();
+      const consent = body.append(mk("div", { role: "dialog" }, [
+        mk("h1", { id: "custom-mcp-app-consent-dialog-title" }, [zh ? "关联此 MCP 服务器" : "Connect this MCP server"]),
+        mk("p", {}, [SCENARIO.mismatchConsentURL ? "https://other.example/mcp" : urlIn.value]),
+      ]));
+      const chk = mk("input", { type: "checkbox", id: "mat-mdc-checkbox-0-input" });
+      consent.append(mk("label", {}, [chk, zh ? "我了解并接受关联此自定义应用所带来的安全和隐私风险。" : "I understand and accept the security and privacy risks of connecting this custom app."]));
+      const connBtn = consent.append(mk("button", { disabled: "" }, [zh ? "关联" : "Connect"]));
+      chk.onclick = () => { chk.checked = true; delete connBtn.attrs.disabled; calls.push("ticked gemini consent"); };
+      connBtn.onclick = () => { calls.push("connected gemini " + urlIn.value); consent.remove(); window.open(SCENARIO.oauth); };
+    };
+  };
+  return body;
+};
+SITES["https://gemini.google.com/u/0/customize/connectors"] = makeGeminiPage(0, false);
+SITES["https://gemini.google.com/u/2/customize/connectors"] = makeGeminiPage(2, true);
+`
+
+	// 1. EN /u/0/apps -> /u/0/customize/connectors
+	beginEN, _ := New(SiteGeminiTasks, nil).mcpPairBeginScript(credEN, testPairReq)
+	scEN := map[string]any{
+		"start":       "about:blank",
+		"oauth":       oauth,
+		"callback":    cb,
+		"goodCode":    "ABCD-EFGH",
+		"geminiUsers": map[string]string{"0": "owner@example.com", "2": "other@example.com"},
+		"redirects":   map[string]string{"https://gemini.google.com/u/0/apps": "https://gemini.google.com/u/0/customize/connectors"},
+	}
+	r := runPairNode(t, scEN, buildGeminiScript+beginEN, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "connected gemini "+testIssuerOrigin+"/mcp") {
+		t.Fatalf("gemini en: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 2. ZH /u/2/apps -> /u/2/customize/connectors with <h1>关联应用</h1>
+	beginZH, _ := New(SiteGeminiTasks, nil).mcpPairBeginScript(credZH, testPairReq)
+	scZH := map[string]any{
+		"start":       "about:blank",
+		"oauth":       oauth,
+		"callback":    cb,
+		"goodCode":    "ABCD-EFGH",
+		"geminiUsers": map[string]string{"0": "owner@example.com", "2": "other@example.com"},
+		"redirects":   map[string]string{"https://gemini.google.com/u/2/apps": "https://gemini.google.com/u/2/customize/connectors"},
+	}
+	r = runPairNode(t, scZH, buildGeminiScript+beginZH, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "connected gemini "+testIssuerOrigin+"/mcp") {
+		t.Fatalf("gemini zh: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 3. Next directly opening OAuth must NOT fail with no_submit.
+	scDirect := map[string]any{
+		"start":             "about:blank",
+		"oauth":             oauth,
+		"callback":          cb,
+		"goodCode":          "ABCD-EFGH",
+		"directOAuthOnNext": true,
+		"geminiUsers":       map[string]string{"0": "owner@example.com"},
+		"redirects":         map[string]string{"https://gemini.google.com/u/0/apps": "https://gemini.google.com/u/0/customize/connectors"},
+	}
+	r = runPairNode(t, scDirect, buildGeminiScript+beginEN, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" {
+		t.Fatalf("gemini direct oauth: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 4. Consent dialog showing a different URL must NOT auto-tick the checkbox.
+	scMismatch := map[string]any{
+		"start":              "about:blank",
+		"oauth":              oauth,
+		"geminiUsers":        map[string]string{"0": "owner@example.com"},
+		"mismatchConsentURL": true,
+		"redirects":          map[string]string{"https://gemini.google.com/u/0/apps": "https://gemini.google.com/u/0/customize/connectors"},
+	}
+	r = runPairNode(t, scMismatch, buildGeminiScript+beginEN, "", "")
+	noWrong(t, r)
+	if r.Begin.State != "unrecognized_layout" || r.Begin.Detail != "needs_acknowledgement" || strings.Contains(joined(r.Calls), "ticked gemini consent") {
+		t.Fatalf("gemini mismatch url: %+v\n%s", r.Begin, joined(r.Calls))
 	}
 }

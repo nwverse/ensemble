@@ -55,7 +55,7 @@ const (
 	fieldGWScope   = "gw_scope"
 	fieldGWRepo    = "gw_repo"
 	gwScopeAll     = "__all__"
-	// gwConnectorName is the connector's name on the agents' pages.
+	// gwConnectorName is the connector's default name on the agents' pages.
 	gwConnectorName = "Ensemble"
 	// gwMaxGrant is how many repositories one grant takes.
 	gwMaxGrant = 20
@@ -315,6 +315,18 @@ func (a *accounts) gatewayListEntry(ctx context.Context, l lang, c clock, at str
 	return sec
 }
 
+// gwConnectorNameFor picks the connector label on each agent's settings page so sibling entries sharing one
+// ChatGPT web login register and manage distinct connectors instead of colliding on one.
+func gwConnectorNameFor(providerName string) string {
+	switch providerName {
+	case browser.SiteChatGPTWork.Provider:
+		return gwConnectorName + " Work"
+	case browser.SiteChatGPTChat.Provider:
+		return gwConnectorName + " Chat"
+	}
+	return gwConnectorName
+}
+
 // gwAutoPairTitle is the one-click pairing button on an account's page.
 func gwAutoPairTitle(l lang, ga gwAccount) string {
 	if ga.Paired != nil {
@@ -389,8 +401,8 @@ func (a *accounts) accountGatewaySection(ctx context.Context, l lang, c clock, a
 	case set && ga.Eligible && ga.Auto && view.Live && !job.Running:
 		sec.Items = append(sec.Items, wire.Component{Type: "button", Title: gwAutoPairTitle(l, ga),
 			Action: &wire.Action{ID: actGWAutoPair, Values: map[string]string{fieldGWAccount: id, fieldGWTier: string(mcpgw.TierL2)},
-				Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加 Ensemble 连接器，并在浏览器到达本网关的授权页后自动填入新配对码（L2 档位，后台进行，进度显示在这页）。遇到登录或人机验证会停下。继续吗？",
-					"In the browser Persona controls on your computer, adds the Ensemble connector to this account and, once the browser is on this gateway's authorization page, enters a fresh code (tier L2, in the background, progress on this page). A sign-in or human check stops it. Continue?")}})
+				Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加你自己的 Ensemble 连接器（按需确认服务商的自定义连接器信任提示），并在到达本网关授权页后自动填入新配对码（L2 档位，后台进行，进度显示在这页）。遇到登录或人机验证会停下。继续吗？",
+					"In the browser Persona controls on your computer, adds your Ensemble connector to this account (confirming the service's custom-connector trust prompt when shown) and, once on this gateway's authorization page, enters a fresh code (tier L2, in the background, progress on this page). A sign-in or human check stops it. Continue?")}})
 	case set && ga.Eligible && ga.Auto && view.Live && job.Running:
 		sec.Items = append(sec.Items, wire.Component{Type: "text", Style: "secondary", Text: l.t("自动配对正在进行，结束后才能再一键自动配对。",
 			"An automatic pairing is running; one-click pairing is available again once it ends.")})
@@ -678,8 +690,8 @@ func (a *accounts) gwAutoPairSection(l lang, view gwView, running bool) wire.Sec
 			{Type: "row", Title: fmt.Sprintf(l.t("将配对 %d 个账号", "%d accounts to pair"), len(targets)), Value: joinFit(l, names, 400)},
 			{Type: "field", Name: fieldGWTier, Label: l.t("权限档位", "Tier"), Kind: wire.FieldKindChoice, Choices: tierChoices(l), Value: string(mcpgw.TierL2)},
 			{Type: "button", Title: l.t("一键自动配对全部", "Pair all automatically"), Action: &wire.Action{ID: actGWAutoPairAll, Submit: true,
-				Confirm: fmt.Sprintf(l.t("会在你电脑的浏览器里依次为 %d 个账号添加 Ensemble 连接器并授权（后台进行，可离开这页）。遇到登录或人机验证会停下该账号。继续吗？",
-					"Adds the Ensemble connector to %d accounts in your computer's browser, one by one in the background (you may leave this page). A sign-in or human check stops that account. Continue?"), len(targets))}},
+				Confirm: fmt.Sprintf(l.t("会在你电脑的浏览器里依次为 %d 个账号添加你自己的 Ensemble 连接器（按需确认信任提示）并授权（后台进行，可离开这页）。遇到登录或人机验证会停下该账号。继续吗？",
+					"Adds your Ensemble connector to %d accounts in your computer's browser (confirming the custom-connector trust prompt when shown), one by one in the background (you may leave this page). A sign-in or human check stops that account. Continue?"), len(targets))}},
 		}
 	}
 	return auto
@@ -744,8 +756,8 @@ func (a *accounts) gwAccountSections(l lang, c clock, view gwView, ga gwAccount,
 			default:
 				pair.Items = append(pair.Items, wire.Component{Type: "button", Title: l.t("一键自动配对", "One-click auto pair"),
 					Action: &wire.Action{ID: actGWAutoPair, Submit: true, Values: map[string]string{fieldGWAccount: id},
-						Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加 Ensemble 连接器，并在浏览器到达本网关的授权页后自动填入新配对码（后台进行）。遇到登录或人机验证会停下。继续吗？",
-							"In the browser Persona controls on your computer, adds the Ensemble connector to this account and, once the browser is on this gateway's authorization page, enters a fresh code (in the background). A sign-in or human check stops it. Continue?")}})
+						Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加你自己的 Ensemble 连接器（按需确认信任提示），并在浏览器到达本网关的授权页后自动填入新配对码（后台进行）。遇到登录或人机验证会停下。继续吗？",
+							"In the browser Persona controls on your computer, adds your Ensemble connector to this account (confirming the custom-connector trust prompt when shown) and, once on this gateway's authorization page, enters a fresh code (in the background). A sign-in or human check stops it. Continue?")}})
 			}
 		}
 		pair.Items = append(pair.Items,
@@ -1017,7 +1029,7 @@ func (a *accounts) runGWPair(ctx context.Context, issuer string, t gwAccount, ti
 		stop(provider.MCPPairFailed, "issuer", "")
 		return
 	}
-	req := provider.MCPPairRequest{ServerURL: issuerOrigin + "/mcp", IssuerOrigin: issuerOrigin, Name: gwConnectorName}
+	req := provider.MCPPairRequest{ServerURL: issuerOrigin + "/mcp", IssuerOrigin: issuerOrigin, Name: gwConnectorNameFor(t.Acct.Provider)}
 	space, err := a.club.Space(actx, core.DefaultSpace)
 	if err != nil {
 		stop(provider.MCPPairFailed, "space", "")

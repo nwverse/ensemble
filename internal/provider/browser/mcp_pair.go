@@ -89,9 +89,23 @@ const mcpPairPrelude = `
   // Icon glyphs (private use area) and zero-width characters are not words: Claude's menu items read
   // "\ue099 Add custom connector".
   const __norm = t => String(t || "").replace(/[\uE000-\uF8FF\u200B-\u200D\u2060\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
-  const __visible = el => {
-    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") return false;
+  const __shownBox = el => {
+    if (!el || el.getAttribute("aria-hidden") === "true") return false;
+    if (typeof el.closest === "function" && el.closest("[inert]")) return false;
+    if (typeof getComputedStyle === "function") {
+      const cs = getComputedStyle(el);
+      if (cs && (cs.visibility === "hidden" || cs.display === "none")) return false;
+    }
+    if (typeof el.getBoundingClientRect === "function") {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return false;
+    }
     if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
+    return true;
+  };
+  const __visible = el => {
+    if (!__shownBox(el)) return false;
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
     return true;
   };
   const __dialogs = Array.from(document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]')).filter(__visible);
@@ -162,10 +176,69 @@ const __pairField = (kind) => {` + mcpPairPrelude + `
   }
   return "";
 };
+const __pairHas = (A) => {` + mcpPairPrelude + `
+  if (A.dialogOnly && !__dialogs.length) return false;
+  const pats = (A.pats || []).map(p => new RegExp("^(" + p + ")$", "i"));
+  const ctrls = __scope.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"], [role="link"]');
+  for (const el of ctrls) {
+    if (A.includeDisabled ? !__shownBox(el) : !__visible(el)) continue;
+    const words = [__norm(el.getAttribute("aria-label")), __norm(el.innerText || el.textContent)].filter(Boolean);
+    if (words.some(w => pats.some(p => p.test(w)))) return true;
+  }
+  return false;
+};
+const __pairPluginLink = (name) => {` + mcpPairPrelude + `
+  const want = __norm(name).toLowerCase();
+  if (!want) return "";
+  for (const a of document.querySelectorAll('a[href^="/plugins/plugin_"]')) {
+    if (!__visible(a)) continue;
+    if (__norm(a.innerText || a.textContent).toLowerCase() === want) {
+      a.setAttribute("data-pac-mcp", "plugin");
+      return '[data-pac-mcp="plugin"]';
+    }
+  }
+  return "";
+};
+const __pairBoxChecked = (el) => {
+  if (el.checked === true || el.getAttribute("aria-checked") === "true") return true;
+  const wrap = typeof el.closest === "function" ? el.closest("label") : null;
+  if (!wrap) return false;
+  return Array.from(wrap.querySelectorAll('[role="checkbox"], input[type="checkbox"]'))
+    .some(x => x.checked === true || x.getAttribute("aria-checked") === "true");
+};
+const __pairConsentBox = (A) => {` + mcpPairPrelude + `
+  if (!A || (A.family !== "gemini" && A.family !== "chatgpt") || !__dialogs.length) return "";
+  const dlg = __scope;
+  const dlgText = __norm(dlg.innerText || dlg.textContent);
+  if (A.family === "gemini" && (!A.serverURL || !dlgText.toLowerCase().includes(String(A.serverURL).toLowerCase()))) return "";
+  const pat = A.family === "gemini"
+    ? /(understand and accept|security and privacy risks|custom (connected )?app|\u4e86\u89e3\u5e76\u63a5\u53d7|\u5b89\u5168\u548c\u9690\u79c1\u98ce\u9669|\u81ea\u5b9a\u4e49\u5e94\u7528)/i
+    : /(understand.*continue|trust|risk|\u6211\u5df2\u4e86\u89e3.*\u7ee7\u7eed|\u4fe1\u4efb|\u98ce\u9669)/i;
+  const boxes = Array.from(dlg.querySelectorAll('[role="checkbox"]')).concat(Array.from(dlg.querySelectorAll('input[type="checkbox"]')));
+  for (const el of boxes) {
+    if (!__visible(el) || __pairBoxChecked(el)) continue;
+    let r = el.parentElement, text = __norm(el.getAttribute("aria-label") || "");
+    for (const ref of String(el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)) {
+      const n = typeof document.getElementById === "function" ? document.getElementById(ref) : null;
+      if (n) text += " " + __norm(n.innerText || n.textContent);
+    }
+    for (let d = 0; r && d < 4; d++, r = r.parentElement) {
+      const rt = __norm(r.innerText || r.textContent);
+      if (rt) { text += " " + rt; break; }
+    }
+    if (pat.test(text) || pat.test(dlgText)) {
+      el.setAttribute("data-pac-mcp", "consent");
+      return '[data-pac-mcp="consent"]';
+    }
+  }
+  return "";
+};
+const __pairHasVisibleDialog = () => {` + mcpPairPrelude + `
+  return __dialogs.length > 0;
+};
 const __pairUnchecked = () => {` + mcpPairPrelude + `
   for (const el of __scope.querySelectorAll('input[type="checkbox"], [role="checkbox"]')) {
-    if (!__visible(el)) continue;
-    if (el.checked === true || el.getAttribute("aria-checked") === "true") continue;
+    if (!__visible(el) || __pairBoxChecked(el)) continue;
     let r = el.parentElement, text = "";
     for (let d = 0; r && d < 4; d++, r = r.parentElement) { text = __norm(r.innerText || r.textContent); if (text) break; }
     if (/(trust|understand|risk|acknowledge|信任|了解|风险)/i.test(text)) return text.slice(0, 60);
@@ -255,9 +328,9 @@ const patchOpen = async () => {
     };
   }).catch(() => {});
 };
-const click = async (pats, row, menu) => {
+const click = async (pats, row, menu, dialogOnly) => {
   await patchOpen();
-  const sel = await page.evaluate(__pairMark, { pats, row: row || "", menu: !!menu }).catch(() => "");
+  const sel = await page.evaluate(__pairMark, { pats, row: row || "", menu: !!menu, dialogOnly: !!dialogOnly }).catch(() => "");
   if (!sel) return false;
   await page.click(sel);
   await sleep(900);
@@ -279,19 +352,45 @@ const fill = async (kind, value) => {
   return true;
 };
 const W = {
-  addCustom: "add custom connector|add a custom connector|add custom app|add a custom app|add custom mcp server|add custom mcp|create custom connector|添加自定义连接器|添加自定义应用|添加自訂連接器",
+  addCustom: "add custom connector|add a custom connector|add custom app|add a custom app|create custom app|create a custom app|add custom mcp server|add custom mcp|create custom connector|添加自定义连接器|添加自定义应用|创建自定义应用|建立自訂應用程式|添加自定义 ?mcp ?服务器|新增自訂 ?mcp ?伺服器|添加自訂連接器",
   add: "add|\\+ ?add|add connector|add plugin|新增|添加",
   addAria: "add|添加",
   customTab: "custom apps|custom connectors|自定义应用|自定义连接器",
   cont: "continue|next|继续|下一步",
-  submit: "add|save|create|connect|添加|保存|创建|连接",
-  connect: "connect|set up|连接|去连接",
+  submit: "add|save|create|create as a plugin|create plugin|connect|添加|保存|创建|创建为插件|创建插件|连接|关联",
+  connect: "connect|set up|连接|去连接|关联|安装|install",
+  continueConnect: "continue to .+|继续连接到.+",
+  disconnect: "disconnect|断开连接|断开",
   create: "create|create app|create connector|new connector|创建",
 };
-if (!mine) {
+let handledExisting = false;
+if (!mine && ARGS.family === "chatgpt") {
+  const pluginSel = await page.evaluate(__pairPluginLink, ARGS.name).catch(() => "");
+  if (pluginSel) {
+    await patchOpen();
+    await page.click(pluginSel);
+    const dEnd = Date.now() + 6000;
+    let sawDetail = false;
+    while (Date.now() < dEnd) {
+      const h = await here();
+      const hasConn = await page.evaluate(__pairHas, { pats: [W.connect] }).catch(() => false);
+      const hasDisc = await page.evaluate(__pairHas, { pats: [W.disconnect] }).catch(() => false);
+      if (h.path.startsWith("/plugins/plugin_") && (hasConn || hasDisc)) {
+        sawDetail = true;
+        if (hasDisc && !hasConn) return stop("already_connected");
+        break;
+      }
+      await sleep(300);
+    }
+    if (!sawDetail) return stop("unrecognized_layout", "plugin_detail");
+    if (!(await click([W.connect]))) return stop("unrecognized_layout", "no_connect");
+    handledExisting = true;
+  }
+}
+if (!mine && !handledExisting) {
   if (ARGS.family === "gemini") await click([W.customTab]);
   let opened = await click([W.addCustom]);
-  if (!opened && ARGS.family === "claude") {
+  if (!opened && (ARGS.family === "claude" || ARGS.family === "chatgpt")) {
     // The Add menu: a menu button first; else only an icon button whose aria-label is exactly "Add".
     let menu = await click([W.add], "", true);
     if (!menu) menu = await clickAria([W.addAria]);
@@ -301,28 +400,58 @@ if (!mine) {
   if (!opened) return stop(ARGS.family === "chatgpt" ? "plan_blocked" : "unrecognized_layout", "no_add_control");
   if (!(await fill("url", ARGS.serverURL))) return stop("unrecognized_layout", "no_url_field");
   await fill("name", ARGS.name);
-  if (await click([W.cont])) {
-    // The second step renders after the service probes the server (seconds): wait for its name field or its submit
-    // button in the dialog, or for the sign-in to start, or a human check.
+  if (ARGS.family === "chatgpt") {
+    const cs = await page.evaluate(__pairConsentBox, { family: ARGS.family, serverURL: ARGS.serverURL }).catch(() => "");
+    if (cs) { await page.click(cs); await sleep(400); }
+  }
+  let clickedCont = false;
+  const hasCont = await page.evaluate(__pairHas, { pats: [W.cont], dialogOnly: true, includeDisabled: true }).catch(() => false);
+  if (hasCont) {
+    const endC = Date.now() + 3000;
+    while (Date.now() < endC) {
+      if (await click([W.cont], "", false, true)) { clickedCont = true; break; }
+      await sleep(150);
+    }
+  }
+  if (clickedCont) {
+    // The second step renders after the service probes the server (seconds): wait for its name field, consent
+    // dialog or submit button, or for the sign-in to start, or a human check.
     const end = Date.now() + 15000;
     while (Date.now() < end) {
       if (await page.evaluate(__pairField, "name").catch(() => "")) break;
       if (await page.evaluate(__pairMark, { pats: [W.submit], dialogOnly: true }).catch(() => "")) break;
+      if (await page.evaluate(__pairConsentBox, { family: ARGS.family, serverURL: ARGS.serverURL }).catch(() => "")) break;
       if ((await here()).origin !== ARGS.origin) break;
       if (await page.evaluate(() => String(window.__pacOpened || "")).catch(() => "")) break;
       const hc = await page.evaluate(__mcpScan, ARGS).catch(() => null);
       if (hc && hc.error) return stop("human_check");
       await sleep(400);
     }
-    // The service fills in a name of its own: it is always replaced.
-    await fill("name", ARGS.name);
   }
-  const ack = await page.evaluate(__pairUnchecked).catch(() => "");
-  if (ack) return stop("unrecognized_layout", "needs_acknowledgement");
-  if (!(await click([W.submit]))) return stop("unrecognized_layout", "no_submit");
-  await sleep(1500);
+  const oauthStarted = (await here()).origin !== ARGS.origin || !!(await page.evaluate(() => String(window.__pacOpened || "")).catch(() => ""));
+  if (!oauthStarted) {
+    // The service fills in a name of its own in step 2: replace it when present.
+    if (clickedCont) await fill("name", ARGS.name);
+    if (ARGS.family === "gemini" || ARGS.family === "chatgpt") {
+      const cs2 = await page.evaluate(__pairConsentBox, { family: ARGS.family, serverURL: ARGS.serverURL }).catch(() => "");
+      if (cs2) { await page.click(cs2); await sleep(400); }
+    }
+    const ack = await page.evaluate(__pairUnchecked).catch(() => "");
+    if (ack) return stop("unrecognized_layout", "needs_acknowledgement");
+    const hasSub = await page.evaluate(__pairHas, { pats: [W.submit], dialogOnly: true, includeDisabled: true }).catch(() => false);
+    const subEnd = Date.now() + 3000;
+    let submitted = false;
+    while (true) {
+      if (await click([W.submit])) { submitted = true; break; }
+      if (!hasSub || Date.now() >= subEnd) break;
+      await sleep(200);
+    }
+    if (!submitted) return stop("unrecognized_layout", "no_submit");
+    await sleep(800);
+  }
 }
-// The sign-in: this tab goes to the gateway, or a popup URL was caught; else the connector's own Connect starts it.
+// The sign-in: this tab goes to the gateway, or a popup URL was caught; ChatGPT may first probe DCR and ask
+// "Continue to <name>" or place the new plugin in the sidebar; else the connector's own Connect starts it.
 const waitOAuth = async (ms) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -336,10 +465,59 @@ const waitOAuth = async (ms) => {
   }
   return {};
 };
-let w = await waitOAuth(5000);
+let w = {};
+if (ARGS.family === "chatgpt" && !handledExisting) {
+  const postStart = Date.now();
+  const postEnd = postStart + 22000;
+  let continued = false;
+  while (Date.now() < postEnd) {
+    const h = await here();
+    if (h.origin === ARGS.issuerOrigin) { w = { here: h }; break; }
+    const o = await page.evaluate(() => String(window.__pacOpened || "")).catch(() => "");
+    if (o) { w = { opened: o }; break; }
+    const hc = await page.evaluate(__mcpScan, ARGS).catch(() => null);
+    if (hc && hc.error) { w = { human: true }; break; }
+    if (!continued) {
+      if (await click([W.continueConnect], "", false, true)) {
+        continued = true;
+        await sleep(600);
+        continue;
+      }
+      const hasDlg = await page.evaluate(__pairHasVisibleDialog).catch(() => true);
+      if (!hasDlg && Date.now() - postStart >= 2000) {
+        const pluginSel = await page.evaluate(__pairPluginLink, ARGS.name).catch(() => "");
+        if (pluginSel) {
+          await patchOpen();
+          await page.click(pluginSel);
+          continued = true;
+          const dEnd = Date.now() + 5000;
+          while (Date.now() < dEnd) {
+            if (await click([W.connect])) break;
+            await sleep(300);
+          }
+          continue;
+        }
+      }
+    }
+    await sleep(500);
+  }
+  if (!w.here && !w.opened && !w.human) w = await waitOAuth(1000);
+} else {
+  w = await waitOAuth(12000);
+}
 if (!w.here && !w.opened && !w.human) {
+  const cur = await here();
+  if (cur.origin && cur.origin !== ARGS.origin && cur.origin !== ARGS.issuerOrigin) {
+    return { state: "origin_mismatch", origin: cur.origin, path: cur.path, settings: settingsURL };
+  }
   await click([W.connect], ARGS.name);
   w = await waitOAuth(12000);
+}
+if (!w.here && !w.opened && !w.human) {
+  const cur = await here();
+  if (cur.origin && cur.origin !== ARGS.origin && cur.origin !== ARGS.issuerOrigin) {
+    return { state: "origin_mismatch", origin: cur.origin, path: cur.path, settings: settingsURL };
+  }
 }
 if (w.human) return stop("human_check");
 if (w.opened) {

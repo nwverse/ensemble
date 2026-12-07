@@ -71,6 +71,8 @@ func TestRegistrationRedirectAllowList(t *testing.T) {
 		"https://claude.ai/api/mcp/auth_callback",
 		"https://chatgpt.com/connector_platform_oauth_redirect",
 		"https://oauth-redirect.googleusercontent.com/r/project",
+		"https://oauth-redirect-sandbox.googleusercontent.com/r/project",
+		"https://oauth-redirect-test.googleusercontent.com/a/project",
 		"https://gemini.google.com/callback",
 		"https://manus.im/oauth/callback?x=1",
 		"https://claude.ai:443/cb",
@@ -79,6 +81,7 @@ func TestRegistrationRedirectAllowList(t *testing.T) {
 			t.Errorf("%s: %d %s", ok, w.Code, w.Body.String())
 		}
 	}
+	e.clock.Add(time.Hour)
 	for _, bad := range []string{
 		"https://evil.example/cb",
 		"https://claude.ai.evil.example/cb",
@@ -105,7 +108,7 @@ func TestRegistrationRedirectAllowList(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("mixed: %d", w.Code)
 	}
-	if n, _ := e.store.countClients(context.Background()); n != 6 {
+	if n, _ := e.store.countClients(context.Background()); n != 8 {
 		t.Fatalf("clients stored: %d", n)
 	}
 }
@@ -604,5 +607,27 @@ func TestClientIPTrustedProxy(t *testing.T) {
 		if got := g.clientIP(req(c.remote, c.xff...)); got != c.want {
 			t.Errorf("%s %v: %s, want %s", c.remote, c.xff, got, c.want)
 		}
+	}
+}
+
+func TestRegistrationGeminiSixRedirectURIs(t *testing.T) {
+	e := newEnv(t)
+	body := `{"redirect_uris":[` +
+		`"https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-demo",` +
+		`"https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-demo",` +
+		`"https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-demo",` +
+		`"https://oauth-redirect-sandbox.googleusercontent.com/a/user_bound_custom-mcp-demo",` +
+		`"https://oauth-redirect-test.googleusercontent.com/a/user_bound_custom-mcp-demo",` +
+		`"https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-demo"` +
+		`],"client_name":"Google","token_endpoint_auth_method":"none"}`
+	w := e.do(httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(body)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("6 Gemini URIs rejected: %d %s", w.Code, w.Body.String())
+	}
+	tooMany := `{"redirect_uris":[` +
+		strings.Repeat(`"https://claude.ai/cb",`, 10) + `"https://claude.ai/cb11"]}`
+	w2 := e.do(httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(tooMany)))
+	if w2.Code != http.StatusBadRequest || !strings.Contains(w2.Body.String(), "one to ten redirect_uris are required") {
+		t.Fatalf("11 URIs: %d %s", w2.Code, w2.Body.String())
 	}
 }

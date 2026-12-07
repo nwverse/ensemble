@@ -252,6 +252,10 @@ func TestMCPScanFixtures(t *testing.T) {
 			"Google Drive": {State: "connected"},
 			"GitHub MCP":   {State: "needs_oauth", URL: "https://api.githubcopilot.com/mcp/", Custom: true},
 		}},
+		{"gemini customize connectors zh linked", "gemini-customize-connectors-zh-linked.html", "https://gemini.google.com/u/2/customize/connectors", gemini, true, true, map[string]mcpConnectorSeen{
+			"Google Workspace": {State: "connected"},
+			"GitHub MCP":       {State: "needs_oauth", URL: "https://api.githubcopilot.com/mcp/", Custom: true},
+		}},
 		{"gemini home", "gemini-home.html", "https://gemini.google.com/u/1/app", gemini, false, false, nil},
 		{"claude connectors", "claude-connectors.html", "https://claude.ai/customize/connectors", claude, true, true, map[string]mcpConnectorSeen{
 			"GitHub":       {State: "needs_oauth", URL: "https://api.githubcopilot.com/mcp/", Custom: true},

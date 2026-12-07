@@ -963,3 +963,18 @@ func TestGatewayEntrySummaryOnHomeAndAccounts(t *testing.T) {
 		t.Fatalf("offline summary: %s", text(v))
 	}
 }
+
+func TestGWConnectorNameForSiblings(t *testing.T) {
+	cases := map[string]string{
+		"claude_duet":  "Ensemble",
+		"gemini_tasks": "Ensemble",
+		"dots":         "Ensemble",
+		"chatgpt_work": "Ensemble Work",
+		"chatgpt_chat": "Ensemble Chat",
+	}
+	for prov, want := range cases {
+		if got := gwConnectorNameFor(prov); got != want {
+			t.Errorf("%s: got %q, want %q", prov, got, want)
+		}
+	}
+}

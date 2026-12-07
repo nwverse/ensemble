@@ -21,6 +21,8 @@ var DefaultRedirectHosts = []string{
 	"claude.ai",
 	"chatgpt.com",
 	"oauth-redirect.googleusercontent.com",
+	"oauth-redirect-sandbox.googleusercontent.com",
+	"oauth-redirect-test.googleusercontent.com",
 	"gemini.google.com",
 	"manus.im",
 }
@@ -28,7 +30,7 @@ var DefaultRedirectHosts = []string{
 // Limits of the authorization server's inputs.
 const (
 	maxFormBytes     = 64 << 10
-	maxRedirectURIs  = 5
+	maxRedirectURIs  = 10
 	maxClients       = 500
 	maxStateBytes    = 8 << 10
 	registerPerHour  = 20
@@ -130,6 +132,14 @@ func CheckRedirectURI(raw string, allowed map[string]bool) bool {
 	return allowed[host]
 }
 
+func redirectHostForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
 func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -137,21 +147,25 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !g.limits.allow("register:"+g.clientIP(r), registerPerHour, time.Hour, g.now()) {
+		g.log.Warn("mcp gateway: client registration rejected", "reason", "rate_limited")
 		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many registrations; try again later")
 		return
 	}
 	var req registerRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxFormBytes)).Decode(&req); err != nil {
+		g.log.Warn("mcp gateway: client registration rejected", "reason", "invalid_json")
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "the body must be JSON client metadata")
 		return
 	}
 	if len(req.RedirectURIs) == 0 || len(req.RedirectURIs) > maxRedirectURIs {
-		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "one to five redirect_uris are required")
+		g.log.Warn("mcp gateway: client registration rejected", "reason", "invalid_redirect_uri_count", "count", len(req.RedirectURIs))
+		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "one to ten redirect_uris are required")
 		return
 	}
 	for _, u := range req.RedirectURIs {
 		if !CheckRedirectURI(u, g.redirects) {
-			// Not a cloud agent's known callback: refused outright.
+			// Not a cloud agent's known callback: refused outright. Log hostname only, never paths or queries.
+			g.log.Warn("mcp gateway: client registration rejected", "reason", "redirect_host_not_allowed", "host", redirectHostForLog(u), "count", len(req.RedirectURIs))
 			oauthError(w, http.StatusForbidden, "invalid_redirect_uri", "redirect URI host is not on the gateway's allow list")
 			return
 		}
@@ -161,17 +175,20 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		method = "client_secret_basic"
 	}
 	if method != "none" && method != "client_secret_post" && method != "client_secret_basic" {
+		g.log.Warn("mcp gateway: client registration rejected", "reason", "unsupported_auth_method", "method", method)
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "token_endpoint_auth_method must be none, client_secret_post or client_secret_basic")
 		return
 	}
 	for _, gt := range req.GrantTypes {
 		if gt != "authorization_code" && gt != "refresh_token" {
+			g.log.Warn("mcp gateway: client registration rejected", "reason", "unsupported_grant_type", "grant_type", gt)
 			oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "only authorization_code and refresh_token grants")
 			return
 		}
 	}
 	for _, rt := range req.ResponseTypes {
 		if rt != "code" {
+			g.log.Warn("mcp gateway: client registration rejected", "reason", "unsupported_response_type", "response_type", rt)
 			oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "only the code response type")
 			return
 		}

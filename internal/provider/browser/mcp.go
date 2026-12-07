@@ -209,7 +209,7 @@ const __mcpScan = (ARGS) => {
     // A switch's aria-label is often the app's own name: keep that line as the row's name.
     const lines = String(row.innerText || "").split("\n").map(norm).filter(l => l && l !== shown && (sw || l !== label));
     const name = (lines[0] || "").slice(0, 80);
-    if (!name || /^(connectors|connected apps|custom apps|plugins|apps|连接器|已关联的应用|插件|应用)$/i.test(name)) continue;
+    if (!name || /^(connectors|connected apps|custom apps|plugins|apps|连接器|已关联的应用|\u5173\u8054\u5e94\u7528|\u81ea\u5b9a\u4e49|插件|应用)$/i.test(name)) continue;
     if (/^(custom connectors|browse connectors|your plugins|browse plugins|apps (and|&) connectors|\u5df2\u8fde\u63a5\u7684\u5e94\u7528|\u81ea\u5b9a\u4e49\u5e94\u7528|\u81ea\u5b9a\u4e49\u8fde\u63a5\u5668)$/i.test(name)) continue;
     const m = text.match(/https:\/\/[^\s"'<>]+/);
     const prev = rows.get(name);
@@ -257,7 +257,7 @@ var mcpMarkers = map[string][]string{
 // Connectors list under /customize/connectors), Chinese written as \u escapes the in-page RegExp reads.
 var mcpMoreMarkers = map[string][]string{
 	"claude_duet":  {`browse connectors`, `your plugins`, `browse plugins`, `plugins`, `\u63d2\u4ef6`},
-	"gemini_tasks": {`apps (and|&) connectors`, `connectors`, `\u8fde\u63a5\u5668`},
+	"gemini_tasks": {`apps (and|&) connectors`, `connectors`, `\u8fde\u63a5\u5668`, `\u5173\u8054\u5e94\u7528`},
 }
 
 // mcpMarkersFor is every marker of provider's connector settings pages.
