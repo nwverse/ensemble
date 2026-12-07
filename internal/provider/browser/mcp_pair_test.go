@@ -83,15 +83,26 @@ const realOpen = (u) => { calls.push("real popup " + u); return null; };
 const setPage = (href, body) => {
   const u = new URL(href);
   globalThis.location = { href, origin: u.origin, pathname: u.pathname, hostname: u.hostname, search: u.search };
-  doc = { body, readyState: "complete", querySelectorAll: (s) => body.querySelectorAll(s), querySelector: (s) => body.querySelector(s) };
+  doc = { body, readyState: "complete", querySelectorAll: (s) => body.querySelectorAll(s), querySelector: (s) => body.querySelector(s),
+    getElementById: (id) => body.querySelectorAll("[id]").find(e => e.attrs.id === id) || null };
   globalThis.document = doc;
   globalThis.window = globalThis;
   delete globalThis.__pacOpenPatched;
   delete globalThis.__pacOpened;
   globalThis.open = realOpen;
 };
-globalThis.fetch = async (u) => ({ status: SCENARIO.signedOut ? 401 : 200, ok: !SCENARIO.signedOut, json: async () => ({ user: SCENARIO.signedOut ? null : { id: "u" } }) });
+// fetch answers for the page it runs on: a blank tab cannot fetch a relative URL at all, another site has no such
+// endpoint, and only the agent's own site knows whether its session is signed in.
+const SITE_ORIGINS = ["https://claude.ai", "https://chatgpt.com"];
+globalThis.fetch = async (u) => {
+  calls.push("fetch " + location.origin + u);
+  if (!/^https?:/.test(String(location.href))) throw new TypeError("Failed to parse URL from " + u);
+  if (!SITE_ORIGINS.includes(location.origin)) return { status: 404, ok: false, json: async () => ({}) };
+  return { status: SCENARIO.signedOut ? 401 : 200, ok: !SCENARIO.signedOut, json: async () => (SCENARIO.signedOut ? {} : { user: { id: "u" } }) };
+};
 const navigate = (href) => {
+  const hop = (SCENARIO.redirects || {})[href.split("?")[0]];
+  if (hop) { calls.push("redirect " + href.split("?")[0] + " -> " + hop); href = hop; }
   const u = new URL(href);
   const key = u.origin + u.pathname;
   const build = SITES[key];
@@ -104,35 +115,73 @@ SITES["https://claude.ai/plugins"] = () => {
   const main = body.append(mk("main", {}, [mk("h1", {}, ["Plugins"]), mk("p", {}, ["Your plugins and connectors"])]));
   const plugin = main.append(mk("div", {}, [mk("span", {}, ["Some plugin"]), mk("button", {}, ["Add"])]));
   plugin.kids[1].onclick = () => calls.push("WRONG: a plugin's Add was clicked");
-  const add = main.append(mk("button", { "aria-haspopup": "menu" }, ["Add"]));
+  const card = main.append(mk("div", {}, [mk("span", {}, ["Linear"]), mk("button", {}, ["Add Linear to Claude"])]));
+  card.kids[1].onclick = () => calls.push("WRONG: a card's Add was clicked");
+  // The real page's Add: an icon glyph and the word; a menu button, or (ariaOnlyAdd) only an aria-label.
+  const add = main.append(SCENARIO.ariaOnlyAdd ? mk("button", { "aria-label": "Add" }, ["\ue027"])
+    : mk("button", { "aria-haspopup": "menu" }, [SCENARIO.pua ? "\ue027 Add" : "Add"]));
   add.onclick = () => {
-    const menu = body.append(mk("div", { role: "menu" }, [mk("div", { role: "menuitem" }, ["Add custom connector"])]));
+    const menu = body.append(mk("div", { role: "menu" }, [mk("div", { role: "menuitem" }, [SCENARIO.pua ? "\ue099 Add custom connector" : "Add custom connector"])]));
     menu.kids[0].onclick = () => {
       menu.remove();
       const dlg = body.append(mk("div", { role: "dialog" }, [mk("h2", {}, ["Add custom connector"])]));
+      // Step 1 as Claude draws it (Radix): a sibling <label for>, the field known by its example address only.
+      dlg.append(mk("label", { for: "radix-url" }, ["Server URL"]));
       if (SCENARIO.passwordOnly) {
-        dlg.append(mk("input", { type: "password", "aria-label": "Server URL" }));
+        dlg.append(mk("input", { type: "password", id: "radix-url", placeholder: "https://mcp.example.com/mcp" }));
       } else {
-        dlg.append(mk("input", { type: "text", "aria-label": "Remote MCP server URL", placeholder: "https://" }));
+        dlg.append(mk("input", { type: "text", id: "radix-url", placeholder: "https://mcp.example.com/mcp" }));
       }
       if (SCENARIO.trustBox) dlg.append(mk("label", {}, [mk("input", { type: "checkbox" }), "I trust this application"]));
       const cont = dlg.append(mk("button", {}, ["Continue"]));
       cont.onclick = () => {
         cont.remove();
-        dlg.append(mk("input", { type: "text", name: "name", placeholder: "Name" }));
-        const ok = dlg.append(mk("button", {}, ["Add"]));
-        ok.onclick = () => {
-          const url = dlg.querySelectorAll("input")[0].value;
-          const name = dlg.querySelector('input[name="name"]').value;
-          calls.push("added " + name + " " + url);
-          dlg.remove();
-          window.open(SCENARIO.oauth);
+        // Step 2 comes after the service probes the server: a few seconds later, with a name of its own filled in.
+        const step2 = () => {
+          dlg.append(mk("span", { id: "radix-name-label" }, ["Name"]));
+          dlg.append(mk("input", { type: "text", id: "radix-name", "aria-labelledby": "radix-name-label" }, [], { value: "Auto MCP" }));
+          const ok = dlg.append(mk("button", {}, ["Add"]));
+          ok.onclick = () => {
+            const url = dlg.querySelector("#radix-url").value;
+            const name = dlg.querySelector("#radix-name").value;
+            calls.push("added " + name + " " + url);
+            dlg.remove();
+            if (SCENARIO.blankPopup) {
+              const w = window.open("about:blank");
+              setTimeout(() => { if (SCENARIO.blankPopup === "assign") w.location = SCENARIO.oauth; else w.location.href = SCENARIO.oauth; }, 500);
+            } else {
+              window.open(SCENARIO.oauth);
+            }
+          };
         };
+        if (SCENARIO.step2Delay < 0) return; // the second step never comes
+        const due = vnow + (SCENARIO.step2Delay === undefined ? 3000 : SCENARIO.step2Delay);
+        const tick = () => { if (vnow >= due) step2(); else realSetTimeout(tick, 0); };
+        tick();
       };
     };
   };
   return body;
 };
+// chatgpt.com/plugins (developer mode on): Add custom MCP server -> name and URL -> Create -> the sign-in.
+SITES["https://chatgpt.com/plugins"] = () => {
+  const body = mk("body");
+  const main = body.append(mk("main", {}, [mk("h1", {}, ["Plugins"])]));
+  const add = main.append(mk("button", {}, ["Add custom MCP server"]));
+  add.onclick = () => {
+    const dlg = body.append(mk("div", { role: "dialog" }, [mk("h2", {}, ["New MCP server"])]));
+    dlg.append(mk("input", { type: "text", name: "name", placeholder: "Name" }));
+    dlg.append(mk("input", { type: "url", "aria-label": "MCP server URL" }));
+    const ok = dlg.append(mk("button", {}, ["Create"]));
+    ok.onclick = () => {
+      calls.push("added " + dlg.querySelectorAll("input")[0].value + " " + dlg.querySelectorAll("input")[1].value);
+      dlg.remove();
+      window.open(SCENARIO.oauth);
+    };
+  };
+  return body;
+};
+SITES["https://other.example/"] = () => mk("body", {}, [mk("main", {}, [mk("h1", {}, ["Another site"])])]);
 // The gateway's authorization page; posting the right code goes back to the agent.
 SITES["https://gw.example.test/oauth/authorize"] = () => {
   const body = mk("body", {}, [mk("h1", {}, ["Connect to Ensemble"])]);
@@ -142,7 +191,7 @@ SITES["https://gw.example.test/oauth/authorize"] = () => {
   form.append(mk("button", { type: "submit" }, ["Connect"]));
   form.requestSubmit = () => {
     calls.push("submitted on " + location.origin + " code " + field.value);
-    if (field.value === SCENARIO.goodCode) navigate("https://claude.ai/api/mcp/auth_callback?code=x");
+    if (field.value === SCENARIO.goodCode) navigate(SCENARIO.callback || "https://claude.ai/api/mcp/auth_callback?code=x");
     else { const b = SITES["https://gw.example.test/oauth/authorize"](); b.append(mk("p", { class: "err" }, ["wrong code"])); setPage(location.href, b); }
   };
   return body;
@@ -163,11 +212,11 @@ const page = {
   waitForFunction: async (fn, arg) => { if (!fn(arg)) throw new Error("timeout"); },
   evaluate: async (fn, arg) => fn(arg),
   click: async (sel) => { const el = doc.querySelector(sel); if (!el) throw new Error("no element " + sel); calls.push("click " + el.innerText); if (el.onclick) el.onclick(); },
-  fill: async (sel, v) => { const el = doc.querySelector(sel); if (!el) throw new Error("no field " + sel); if (el.attrs.type === "password") calls.push("WRONG: typed into a password field"); el.value = v; calls.push("fill " + (el.attrs["aria-label"] || el.attrs.name) + "=" + v); },
+  fill: async (sel, v) => { const el = doc.querySelector(sel); if (!el) throw new Error("no field " + sel); if (el.attrs.type === "password") calls.push("WRONG: typed into a password field"); el.value = v; calls.push("fill " + (el.attrs["aria-label"] || el.attrs.name || el.attrs.id) + "=" + v); },
   url: () => location.href,
 };
 const task = { finish: async () => {} };
-navigate("https://claude.ai/new");
+navigate(SCENARIO.start || "https://claude.ai/new");
 `
 
 type pairRun struct {
@@ -252,7 +301,7 @@ func TestMCPPairClaudePluginsFlowInNode(t *testing.T) {
 		t.Fatalf("begin %+v\n%s", r.Begin, joined(r.Calls))
 	}
 	for _, want := range []string{"goto https://claude.ai/plugins", "click Add", "click Add custom connector",
-		"fill Remote MCP server URL=" + testIssuerOrigin + "/mcp", "click Continue", "fill name=Ensemble",
+		"fill radix-url=" + testIssuerOrigin + "/mcp", "click Continue", "fill radix-name=Ensemble",
 		"added Ensemble " + testIssuerOrigin + "/mcp", "goto " + testIssuerOrigin + "/oauth/authorize",
 		"submitted on " + testIssuerOrigin + " code ABCD-EFGH"} {
 		if !strings.Contains(joined(r.Calls), want) {
@@ -389,5 +438,158 @@ func TestMCPPairAdapterRuns(t *testing.T) {
 	if err != nil || st.State != provider.MCPPairSubmitted || minted != 1 || len(fd.gotReqs) != 2 ||
 		!strings.Contains(fd.gotReqs[1].Script, `"code":"ABCD-EFGH"`) || strings.Contains(fd.gotReqs[0].Script, "ABCD-EFGH") {
 		t.Fatalf("ok: %+v %v minted %d runs %d", st, err, minted, len(fd.gotReqs))
+	}
+}
+
+// The pac-mcp tab starts blank or on another site (the last account's): the site's sign-in is asked only once the tab
+// is on the agent's own site, so a signed-in Claude or ChatGPT account is not taken for signed out, and a signed-out
+// one still stops at signed_out without a click.
+func TestMCPPairSignInCheckedOnTheSite(t *testing.T) {
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	claude, _ := New(SiteClaudeDuet, nil).mcpPairBeginScript(cred, testPairReq)
+	dots, _ := New(SiteDots, nil).mcpPairBeginScript(cred, testPairReq)
+	oauth := testIssuerOrigin + "/oauth/authorize?client_id=c1"
+	for _, tc := range []struct {
+		name, script, site, callback string
+	}{
+		{"claude", claude, "https://claude.ai", "https://claude.ai/api/mcp/auth_callback?code=x"},
+		{"chatgpt", dots, "https://chatgpt.com", "https://chatgpt.com/connector_platform_oauth_redirect?code=x"},
+	} {
+		for _, start := range []string{"about:blank", "https://other.example/", "https://claude.ai/new", "https://chatgpt.com/"} {
+			r := runPairNode(t, map[string]any{"oauth": oauth, "goodCode": "ABCD-EFGH", "start": start, "callback": tc.callback},
+				tc.script, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+			noWrong(t, r)
+			if r.Begin.State != "authorize" || r.Finish.State != "submitted" {
+				t.Fatalf("%s from %s: begin %+v finish %+v\n%s", tc.name, start, r.Begin, r.Finish, joined(r.Calls))
+			}
+			// The only session check ran on the agent's own site.
+			for _, c := range r.Calls {
+				if strings.HasPrefix(c, "fetch ") && !strings.HasPrefix(c, "fetch "+tc.site+"/") {
+					t.Fatalf("%s from %s: session checked off the site: %s", tc.name, start, joined(r.Calls))
+				}
+			}
+			if !strings.Contains(joined(r.Calls), "added Ensemble "+testIssuerOrigin+"/mcp") {
+				t.Fatalf("%s from %s: connector not added: %s", tc.name, start, joined(r.Calls))
+			}
+			// Really signed out: stops on the site, before any click.
+			r = runPairNode(t, map[string]any{"oauth": oauth, "start": start, "signedOut": true}, tc.script, "", "")
+			if r.Begin.State != "signed_out" || strings.Contains(joined(r.Calls), "click") || strings.Contains(joined(r.Calls), "fill") {
+				t.Fatalf("%s from %s signed out: %+v %s", tc.name, start, r.Begin, joined(r.Calls))
+			}
+		}
+	}
+}
+
+// Claude's real controls carry icon glyphs (private use area) in their words, and the Add menu button may be an icon
+// button known only by its aria-label: both are found, and neither a card's "Add <plugin> to Claude" nor a plain
+// text "Add" is ever clicked.
+func TestMCPPairClaudeIconGlyphsAndAriaAdd(t *testing.T) {
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	begin, _ := New(SiteClaudeDuet, nil).mcpPairBeginScript(cred, testPairReq)
+	for _, sc := range []map[string]any{{"pua": true}, {"ariaOnlyAdd": true, "pua": true}} {
+		sc["oauth"] = testIssuerOrigin + "/oauth/authorize?c=1"
+		r := runPairNode(t, sc, begin, "", "")
+		noWrong(t, r)
+		if r.Begin.State != "authorize" || !strings.Contains(joined(r.Calls), "Add custom connector |") ||
+			!strings.Contains(joined(r.Calls), "added Ensemble "+testIssuerOrigin+"/mcp") {
+			t.Fatalf("%v: %+v\n%s", sc, r.Begin, joined(r.Calls))
+		}
+	}
+	// The glyphs are stripped by the shared word normalizer.
+	if !strings.Contains(mcpPairPrelude, `\uE000-\uF8FF`) || !strings.Contains(mcpPairPrelude, `\u200B-\u200D`) {
+		t.Fatal("the normalizer keeps icon glyphs")
+	}
+}
+
+// Claude's second step renders seconds after Continue (the service probes the server) with a name of its own: the
+// run waits for it, replaces the name with "Ensemble" and adds the connector; the server URL field is found by its
+// <label for> and example address.
+func TestMCPPairClaudeWaitsForStepTwo(t *testing.T) {
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	begin, _ := New(SiteClaudeDuet, nil).mcpPairBeginScript(cred, testPairReq)
+	for _, delay := range []int{0, 1500, 5000, 12000} {
+		r := runPairNode(t, map[string]any{"oauth": testIssuerOrigin + "/oauth/authorize?c=1", "step2Delay": delay}, begin, "", "")
+		noWrong(t, r)
+		if r.Begin.State != "authorize" || !strings.Contains(joined(r.Calls), "fill radix-url="+testIssuerOrigin+"/mcp") ||
+			!strings.Contains(joined(r.Calls), "added Ensemble "+testIssuerOrigin+"/mcp") {
+			t.Fatalf("delay %d: %+v\n%s", delay, r.Begin, joined(r.Calls))
+		}
+	}
+	// Never shown: stops without clicking anything else.
+	r := runPairNode(t, map[string]any{"oauth": testIssuerOrigin + "/oauth/authorize?c=1", "step2Delay": -1}, begin, "", "")
+	if r.Begin.State != "unrecognized_layout" || strings.Contains(joined(r.Calls), "added") {
+		t.Fatalf("no step two: %+v\n%s", r.Begin, joined(r.Calls))
+	}
+}
+
+// Popups: a blank popup pointed at the sign-in afterwards (location.href or location =) is followed; the agent's own
+// site relaying to the gateway is followed and checked where it lands; a third-party popup, directly or after a
+// blank one, or a relay landing on a third party, stops with origin_mismatch and no code.
+func TestMCPPairPopupsAndRelays(t *testing.T) {
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	begin, _ := New(SiteClaudeDuet, nil).mcpPairBeginScript(cred, testPairReq)
+	good := testIssuerOrigin + "/oauth/authorize?client_id=c1"
+	relay := "https://claude.ai/api/mcp/oauth/start"
+	for _, sc := range []map[string]any{
+		{"oauth": good, "blankPopup": "href"},
+		{"oauth": good, "blankPopup": "assign"},
+		{"oauth": relay + "?s=1", "redirects": map[string]string{relay: good}},
+	} {
+		sc["goodCode"] = "ABCD-EFGH"
+		r := runPairNode(t, sc, begin, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+		noWrong(t, r)
+		if r.Begin.State != "authorize" || r.Begin.Origin != testIssuerOrigin || r.Finish.State != "submitted" {
+			t.Fatalf("%v: begin %+v finish %+v\n%s", sc, r.Begin, r.Finish, joined(r.Calls))
+		}
+	}
+	for _, sc := range []map[string]any{
+		{"oauth": "https://evil.example/oauth/authorize", "blankPopup": "href"},
+		{"oauth": "https://evil.example/oauth/authorize", "blankPopup": "assign"},
+	} {
+		r := runPairNode(t, sc, begin, "", "")
+		noWrong(t, r)
+		if r.Begin.State != "origin_mismatch" || r.Begin.Origin != "https://evil.example" || strings.Contains(joined(r.Calls), "goto https://evil.example") {
+			t.Fatalf("%v: %+v\n%s", sc, r.Begin, joined(r.Calls))
+		}
+	}
+	// A relay on the agent's site that lands on a third party: navigated (no code exists), then refused there.
+	r := runPairNode(t, map[string]any{"oauth": relay + "?s=1", "redirects": map[string]string{relay: "https://evil.example/oauth/authorize"}},
+		begin, "", "")
+	noWrong(t, r)
+	if r.Begin.State != "origin_mismatch" || r.Begin.Origin != "https://evil.example" || strings.Contains(joined(r.Calls), "submitted") {
+		t.Fatalf("relay to evil: %+v\n%s", r.Begin, joined(r.Calls))
+	}
+	// And the Go guard mints nothing for it.
+	st := provider.MCPPairStage{State: provider.MCPPairState(r.Begin.State), Origin: r.Begin.Origin, Path: r.Begin.Path}
+	if provider.AtGatewayAuthorize(st, testIssuerOrigin) {
+		t.Fatal("the guard accepts the third-party page")
+	}
+}
+
+// Driver failures are told apart: a deadline or a busy browser is browser_busy, anything else an upstream error.
+func TestMCPPairRunErrorClasses(t *testing.T) {
+	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego"})
+	for _, tc := range []struct {
+		res  RunResult
+		err  error
+		code string
+	}{
+		{err: context.DeadlineExceeded, code: provider.CodeBrowserBusy},
+		{res: RunResult{Error: "script timed out after 100000ms"}, code: provider.CodeBrowserBusy},
+		{res: RunResult{Error: "browser is busy"}, code: provider.CodeBrowserBusy},
+		{res: RunResult{Error: "ReferenceError: x is not defined"}, code: provider.CodeUpstreamError},
+	} {
+		fd := &fakeDriver{name: "persona-hub", answer: func(RunRequest) (RunResult, error) { return tc.res, tc.err }}
+		_, err := New(SiteClaudeDuet, fd).BeginMCPPair(context.Background(), cred, testPairReq)
+		if provider.CodeOf(err) != tc.code {
+			t.Errorf("%+v %v: %v, want %s", tc.res, tc.err, err, tc.code)
+		}
+	}
+	// browser_busy from the driver stops the pairing as browser_busy, minting nothing.
+	fd := &fakeDriver{name: "persona-hub", answer: func(RunRequest) (RunResult, error) { return RunResult{Error: "tab is busy"}, nil }}
+	st, _ := provider.RunMCPAutoPair(context.Background(), New(SiteClaudeDuet, fd), cred, testPairReq,
+		func(context.Context) (string, func(), error) { t.Fatal("minted"); return "", nil, nil })
+	if st.State != provider.MCPPairBrowserBusy {
+		t.Fatalf("state %s", st.State)
 	}
 }

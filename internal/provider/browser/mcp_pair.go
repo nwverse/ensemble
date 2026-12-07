@@ -86,7 +86,9 @@ var mcpPairLocks sync.Map
 // mcpPairPrelude is what each in-page helper starts with (page.evaluate sends a function's own text, so every helper
 // carries its own): word normalizing, visibility, the open dialog to look in first, and clearing earlier marks.
 const mcpPairPrelude = `
-  const __norm = t => String(t || "").replace(/\s+/g, " ").trim();
+  // Icon glyphs (private use area) and zero-width characters are not words: Claude's menu items read
+  // "\ue099 Add custom connector".
+  const __norm = t => String(t || "").replace(/[\uE000-\uF8FF\u200B-\u200D\u2060\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
   const __visible = el => {
     if (!el || el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") return false;
     if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
@@ -104,12 +106,16 @@ const mcpPairPrelude = `
 // which is the owner's to tick.
 const mcpPairJS = `
 const __pairMark = (A) => {` + mcpPairPrelude + `
+  if (A.dialogOnly && !__dialogs.length) return "";
   const pats = (A.pats || []).map(p => new RegExp("^(" + p + ")$", "i"));
   const ctrls = __scope.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"], [role="link"]');
   for (const el of ctrls) {
     if (!__visible(el)) continue;
     if (A.menu && el.getAttribute("aria-haspopup") === null) continue;
-    const words = [__norm(el.getAttribute("aria-label")), __norm(el.innerText || el.textContent)].filter(Boolean);
+    // ariaOnly: only a control whose own aria-label says it (an icon button), never one named by its text (a card's
+    // "Add" or "Add <plugin> to Claude").
+    const words = A.ariaOnly ? [__norm(el.getAttribute("aria-label"))].filter(Boolean)
+      : [__norm(el.getAttribute("aria-label")), __norm(el.innerText || el.textContent)].filter(Boolean);
     if (!words.some(w => pats.some(p => p.test(w)))) continue;
     if (A.row) {
       let r = el.parentElement, hit = false;
@@ -132,11 +138,24 @@ const __pairField = (kind) => {` + mcpPairPrelude + `
     if (!__visible(el) || el.readOnly) continue;
     let label = [el.getAttribute("name"), el.getAttribute("id"), el.getAttribute("placeholder"), el.getAttribute("aria-label"),
       el.getAttribute("autocomplete")].map(__norm).join(" ");
-    const lab = typeof el.closest === "function" ? el.closest("label") : null;
-    if (lab) label += " " + __norm(lab.innerText || lab.textContent);
+    // Its label: a wrapping <label>, el.labels, a <label for> naming its id (compared, not put into a selector), and
+    // what aria-labelledby points at.
+    const labs = [];
+    const wrap = typeof el.closest === "function" ? el.closest("label") : null;
+    if (wrap) labs.push(wrap);
+    for (const l of Array.from(el.labels || [])) labs.push(l);
+    const id = el.getAttribute("id");
+    if (id) for (const l of document.querySelectorAll("label[for]")) if (l.getAttribute("for") === id) labs.push(l);
+    for (const ref of String(el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)) {
+      const r = typeof document.getElementById === "function" ? document.getElementById(ref) : null;
+      if (r) labs.push(r);
+    }
+    for (const l of labs) label += " " + __norm(l.innerText || l.textContent);
     if (never.test(label)) continue;
     if (kind === "url" && type === "url") { el.setAttribute("data-pac-mcp", "field"); return '[data-pac-mcp="field"]'; }
-    if (!want.test(label)) continue;
+    // A server URL field is often known only by its example address ("https://mcp.example.com/mcp").
+    const urlHint = kind === "url" && /^\s*https?:\/\//i.test(String(el.getAttribute("placeholder") || ""));
+    if (!urlHint && !want.test(label)) continue;
     if (kind === "name" && /(url|server|地址)/i.test(label)) continue;
     el.setAttribute("data-pac-mcp", "field");
     return '[data-pac-mcp="field"]';
@@ -173,16 +192,23 @@ if (ARGS.family === "gemini") {
   prefix = acct.prefix || "";
   settingsURL = ARGS.origin + prefix + ARGS.paths[0];
 }
-const signedIn = await page.evaluate(() => SIGNED_IN).catch(() => true);
-if (!signedIn) return stop("signed_out");
-// The connector page: the first of the paths that is recognized.
+// The connector page: the first of the paths that is recognized. The site's own sign-in is asked only once the tab is
+// on the site (the pac-mcp tab starts blank or on the last account's site, where the check's fetch fails).
 let scan = null;
+let checked = false;
 for (let i = 0; i < ARGS.paths.length; i++) {
   const p = ARGS.paths[i];
   if (i > 0 && ARGS.paths.slice(0, i).some(q => p.startsWith(q + "/"))) continue;
   if (ARGS.family !== "gemini" || i > 0) {
     await page.goto(ARGS.origin + prefix + p);
     await page.waitForLoadState("domcontentloaded").catch(() => {});
+  }
+  if (!checked) {
+    checked = true;
+    const at0 = await here();
+    if (at0.origin !== ARGS.origin) return stop("signed_out", "left_site");
+    const signedIn = await page.evaluate(() => SIGNED_IN).catch(() => true);
+    if (!signedIn) return stop("signed_out");
   }
   await page.waitForFunction((m) => {
     const t = String(document.body ? document.body.innerText : "");
@@ -208,15 +234,38 @@ const patchOpen = async () => {
     if (window.__pacOpenPatched) return;
     window.__pacOpenPatched = true;
     window.__pacOpened = "";
+    // A blank popup is opened first and pointed at the sign-in afterwards (popup.location.href = ...): the address
+    // recorded is the first one that is not blank.
+    const rec = (u) => { u = String(u || "").trim(); if (u && u !== "about:blank") window.__pacOpened = u; };
     window.open = function (u) {
-      window.__pacOpened = String(u || "");
-      return { closed: false, close() {}, focus() {}, postMessage() {}, location: {} };
+      rec(u);
+      const loc = {
+        get href() { return window.__pacOpened || "about:blank"; },
+        set href(v) { rec(v); },
+        assign(v) { rec(v); },
+        replace(v) { rec(v); },
+        toString() { return window.__pacOpened || "about:blank"; },
+      };
+      return {
+        closed: false, opener: window, close() {}, focus() {}, blur() {}, postMessage() {},
+        document: { write() {}, writeln() {}, open() {}, close() {}, title: "" },
+        get location() { return loc; },
+        set location(v) { rec(v); },
+      };
     };
   }).catch(() => {});
 };
 const click = async (pats, row, menu) => {
   await patchOpen();
   const sel = await page.evaluate(__pairMark, { pats, row: row || "", menu: !!menu }).catch(() => "");
+  if (!sel) return false;
+  await page.click(sel);
+  await sleep(900);
+  return true;
+};
+const clickAria = async (pats) => {
+  await patchOpen();
+  const sel = await page.evaluate(__pairMark, { pats, ariaOnly: true }).catch(() => "");
   if (!sel) return false;
   await page.click(sel);
   await sleep(900);
@@ -232,6 +281,7 @@ const fill = async (kind, value) => {
 const W = {
   addCustom: "add custom connector|add a custom connector|add custom app|add a custom app|add custom mcp server|add custom mcp|create custom connector|添加自定义连接器|添加自定义应用|添加自訂連接器",
   add: "add|\\+ ?add|add connector|add plugin|新增|添加",
+  addAria: "add|添加",
   customTab: "custom apps|custom connectors|自定义应用|自定义连接器",
   cont: "continue|next|继续|下一步",
   submit: "add|save|create|connect|添加|保存|创建|连接",
@@ -241,13 +291,31 @@ const W = {
 if (!mine) {
   if (ARGS.family === "gemini") await click([W.customTab]);
   let opened = await click([W.addCustom]);
-  if (!opened && ARGS.family === "claude") opened = (await click([W.add], "", true)) && (await click([W.addCustom]));
+  if (!opened && ARGS.family === "claude") {
+    // The Add menu: a menu button first; else only an icon button whose aria-label is exactly "Add".
+    let menu = await click([W.add], "", true);
+    if (!menu) menu = await clickAria([W.addAria]);
+    opened = menu && (await click([W.addCustom]));
+  }
   if (!opened && ARGS.family === "chatgpt") opened = await click([W.create]);
   if (!opened) return stop(ARGS.family === "chatgpt" ? "plan_blocked" : "unrecognized_layout", "no_add_control");
   if (!(await fill("url", ARGS.serverURL))) return stop("unrecognized_layout", "no_url_field");
-  let named = await fill("name", ARGS.name);
+  await fill("name", ARGS.name);
   if (await click([W.cont])) {
-    if (!named) named = await fill("name", ARGS.name);
+    // The second step renders after the service probes the server (seconds): wait for its name field or its submit
+    // button in the dialog, or for the sign-in to start, or a human check.
+    const end = Date.now() + 15000;
+    while (Date.now() < end) {
+      if (await page.evaluate(__pairField, "name").catch(() => "")) break;
+      if (await page.evaluate(__pairMark, { pats: [W.submit], dialogOnly: true }).catch(() => "")) break;
+      if ((await here()).origin !== ARGS.origin) break;
+      if (await page.evaluate(() => String(window.__pacOpened || "")).catch(() => "")) break;
+      const hc = await page.evaluate(__mcpScan, ARGS).catch(() => null);
+      if (hc && hc.error) return stop("human_check");
+      await sleep(400);
+    }
+    // The service fills in a name of its own: it is always replaced.
+    await fill("name", ARGS.name);
   }
   const ack = await page.evaluate(__pairUnchecked).catch(() => "");
   if (ack) return stop("unrecognized_layout", "needs_acknowledgement");
@@ -279,7 +347,9 @@ if (w.opened) {
   const base = await Promise.resolve().then(() => page.url()).catch(() => ARGS.origin);
   try { u = new URL(w.opened, base || ARGS.origin); } catch (e) { u = null; }
   if (!u) return stop("unrecognized_layout", "bad_popup_url");
-  if (u.origin !== ARGS.issuerOrigin) return { state: "origin_mismatch", origin: u.origin, path: u.pathname, settings: settingsURL };
+  // The gateway itself, or the agent's own site relaying to it (an OAuth start URL that redirects): only those are
+  // navigated to, and no code exists before the gateway's own page is checked below. Any other host stops here.
+  if (u.origin !== ARGS.issuerOrigin && u.origin !== ARGS.origin) return { state: "origin_mismatch", origin: u.origin, path: u.pathname, settings: settingsURL };
   await page.goto(u.href);
   await page.waitForLoadState("domcontentloaded").catch(() => {});
 } else if (!w.here) {
@@ -393,7 +463,7 @@ func (a *Adapter) BeginMCPPair(ctx context.Context, credential string, req provi
 	}
 	var ans mcpPairAnswer
 	if err := a.mcpPairRun(ctx, credential, script, &ans); err != nil {
-		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+		return provider.MCPPairStage{}, err // RunMCPAutoPair names the state from the error's code
 	}
 	return ans.stage(), nil
 }
@@ -409,7 +479,7 @@ func (a *Adapter) FinishMCPPair(ctx context.Context, credential string, req prov
 	}
 	var ans mcpPairAnswer
 	if err := a.mcpPairRun(ctx, credential, mcpPairFinishScript(req, code), &ans); err != nil {
-		return provider.MCPPairStage{State: provider.MCPPairFailed}, err
+		return provider.MCPPairStage{}, err // RunMCPAutoPair names the state from the error's code
 	}
 	return ans.stage(), nil
 }
@@ -429,9 +499,12 @@ func (a *Adapter) mcpPairRun(ctx context.Context, credential, script string, out
 	res, err := a.driver.Run(ctx, RunRequest{MachineID: cred.MachineID, Backend: cred.Backend, ProfileID: cred.ProfileID,
 		Slot: mcpPairSlot, Script: script, TimeoutMS: int(mcpPairTimeout / time.Millisecond)})
 	if err != nil {
-		return &provider.Error{Code: provider.CodeNetworkError, Retryable: true}
+		return classifyDriverError(ctx, err)
 	}
 	if strings.TrimSpace(res.Error) != "" {
+		if isBrowserTimeoutOrBusy(res.Error) {
+			return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
+		}
 		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	payload := scriptValue(res.Output)

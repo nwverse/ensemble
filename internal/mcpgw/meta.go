@@ -66,10 +66,17 @@ func (s *Store) PutGatewayMeta(ctx context.Context, m GatewayMeta, now time.Time
 	return err
 }
 
-// TouchGatewayMeta moves the heartbeat to now.
+// TouchGatewayMeta moves the heartbeat to now; ErrNotFound when there is no row to move (RunHeartbeat then writes it
+// whole again).
 func (s *Store) TouchGatewayMeta(ctx context.Context, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE mcp_gateway_meta SET updated_at = ?, stopped_at = 0 WHERE id = 1`, now.UnixMilli())
-	return err
+	res, err := s.db.ExecContext(ctx, `UPDATE mcp_gateway_meta SET updated_at = ?, stopped_at = 0 WHERE id = 1`, now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // StopGatewayMeta records a clean shutdown.

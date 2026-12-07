@@ -45,6 +45,16 @@ func TestGatewayMetaLifecycle(t *testing.T) {
 	if m.UpdatedAt != e.clock.Now().UnixMilli() || m.StartedAt != start.UnixMilli() || !m.Live(start.Add(MetaStaleAfter)) {
 		t.Fatalf("after heartbeat %+v", m)
 	}
+	// A missing row is said, so the heartbeat can write it whole again.
+	if _, err := e.store.DB().Exec(`DELETE FROM mcp_gateway_meta`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.TouchGatewayMeta(ctx, e.clock.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("touch without a row: %v", err)
+	}
+	if err := e.store.PutGatewayMeta(ctx, e.gw.Meta(), e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.store.StopGatewayMeta(ctx, e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +112,21 @@ func TestRunHeartbeat(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("heartbeat never moved: %+v", m)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The row deleted under a running gateway: the next heartbeat writes it whole again.
+	if _, err := st.DB().Exec(`DELETE FROM mcp_gateway_meta`); err != nil {
+		t.Fatal(err)
+	}
+	clk.Add(time.Minute)
+	for {
+		m, err = st.GatewayMeta(context.Background())
+		if err == nil && m.UpdatedAt == clk.Now().UnixMilli() && m.Issuer == testIssuer && m.HasGitHubROToken {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("heartbeat did not heal the deleted row: %+v %v", m, err)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
