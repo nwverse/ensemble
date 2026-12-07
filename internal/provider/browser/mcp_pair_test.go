@@ -216,12 +216,47 @@ SITES["https://evil.example/oauth/authorize"] = () => {
   globalThis.__evilField = field;
   return body;
 };
+let snapNodes = {};
+let snapSeq = 0;
 const page = {
   goto: async (u) => { calls.push("goto " + new URL(u).origin + new URL(u).pathname); navigate(u); },
   waitForLoadState: async () => {},
   waitForFunction: async (fn, arg) => { if (!fn(arg)) throw new Error("timeout"); },
-  evaluate: async (fn, arg) => fn(arg),
-  click: async (sel) => { const el = doc.querySelector(sel); if (!el) throw new Error("no element " + sel); if (el.disabled || el.attrs["aria-disabled"] === "true" || el.closest("[inert]") || el.getBoundingClientRect().width === 0) throw new Error("not clickable " + sel); calls.push("click " + (el.innerText || el.attrs["aria-label"] || el.tag)); if (el.onclick) el.onclick(); },
+  evaluate: async (fn, arg) => new Function("document", "window", "location", "navigator", "fetch", "__arg", "return (" + fn.toString() + ")(__arg)")(doc, globalThis, globalThis.location, globalThis.navigator, globalThis.fetch, arg),
+  snapshot: async (opts) => {
+    if (opts && opts.scope === "subtree" && opts.root) {
+      const host = snapNodes[opts.root];
+      if (!host || !host._subButtons) return "";
+      const out = ["iframe [ref=" + opts.root.slice(1) + ", url=" + (host.attrs.src || "") + "]"];
+      for (const b of host._subButtons) {
+        if (b.removed) continue;
+        const id = ++snapSeq;
+        snapNodes["@" + id] = b;
+        if (b.attrs["aria-label"]) {
+          out.push('  button "' + b.attrs["aria-label"] + '" [ref=' + id + ', loc=css:button[aria-label="' + b.attrs["aria-label"] + '"]]');
+        } else {
+          out.push('  button [ref=' + id + ', loc=role:button[name="' + b.innerText + '"]]');
+          out.push('    text "' + b.innerText + '"');
+        }
+      }
+      return out.join("\n");
+    }
+    snapNodes = {};
+    const out = ["root"];
+    for (const f of doc.querySelectorAll("iframe")) {
+      const id = ++snapSeq;
+      snapNodes["@" + id] = f;
+      out.push("  iframe [ref=" + id + ", url=" + (f.attrs.src || "") + "]");
+    }
+    return out.join("\n");
+  },
+  click: async (sel) => {
+    const el = String(sel).startsWith("@") ? snapNodes[sel] : doc.querySelector(sel);
+    if (!el || el.removed) throw new Error("no element " + sel);
+    if (el.disabled || el.attrs["aria-disabled"] === "true" || (el.closest && el.closest("[inert]")) || el.getBoundingClientRect().width === 0) throw new Error("not clickable " + sel);
+    calls.push("click " + (el.innerText || el.attrs["aria-label"] || el.tag));
+    if (el.onclick) el.onclick();
+  },
   fill: async (sel, v) => { const el = doc.querySelector(sel); if (!el) throw new Error("no field " + sel); if (el.closest("[inert]") || el.getBoundingClientRect().width === 0) throw new Error("hidden/inert field " + sel); if (el.attrs.type === "password") calls.push("WRONG: typed into a password field"); el.value = v; calls.push("fill " + (el.attrs["aria-label"] || el.attrs.name || el.attrs.id || el.attrs.placeholder) + "=" + v); if (el.oninput) el.oninput(); },
   url: () => location.href,
 };
@@ -630,7 +665,9 @@ SITES["https://chatgpt.com/plugins"] = () => {
         mk("h1", {}, [SCENARIO.sidebarPlugin]),
         ...(SCENARIO.alreadyConnected
           ? [mk("button", {}, [SCENARIO.zh ? "断开连接" : "Disconnect"])]
-          : [mk("button", { "aria-label": SCENARIO.zh ? "连接" : "Connect" }, [SCENARIO.zh ? "连接" : "Connect"])]),
+          : (SCENARIO.continueConnectingAria
+            ? [mk("button", { "aria-label": SCENARIO.zh ? "继续连接应用" : "Continue connecting app" }, [])]
+            : [mk("button", { "aria-label": SCENARIO.zh ? "连接" : "Connect" }, [SCENARIO.zh ? "连接" : "Connect"])])),
       ])]);
       const act = detail.querySelector("main button");
       if (!SCENARIO.alreadyConnected) {
@@ -718,6 +755,23 @@ SITES["https://chatgpt.com/plugins"] = () => {
 	if r.Begin.State != "already_connected" || strings.Contains(joined(r.Calls), "detail connect") {
 		t.Fatalf("chatgpt already connected: %+v\n%s", r.Begin, joined(r.Calls))
 	}
+
+	// 5. Existing sidebar plugin showing icon/aria-only "继续连接应用" reaches /oauth/authorize.
+	r = runPairNode(t, map[string]any{"start": "about:blank", "oauth": oauth, "callback": cb, "goodCode": "ABCD-EFGH", "zh": true, "sidebarPlugin": "Ensemble", "continueConnectingAria": true},
+		buildChatGPTMenuScript+begin, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+	noWrong(t, r)
+	if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "detail connect Ensemble") {
+		t.Fatalf("chatgpt continue connecting aria: begin=%+v finish=%+v\n%s", r.Begin, r.Finish, joined(r.Calls))
+	}
+
+	// 6. Gateway returning "unknown client" on /oauth/authorize surfaces detail "stale_client".
+	staleGW := `SITES["` + testIssuerOrigin + `/oauth/authorize"] = () => mk("body", {}, [mk("pre", {}, ["unknown client"])]);` + "\n"
+	r = runPairNode(t, map[string]any{"start": "about:blank", "oauth": oauth, "zh": true, "sidebarPlugin": "Ensemble", "continueConnectingAria": true},
+		buildChatGPTMenuScript+staleGW+begin, "", "")
+	noWrong(t, r)
+	if r.Begin.State != "unrecognized_layout" || r.Begin.Detail != "stale_client" {
+		t.Fatalf("chatgpt stale client: %+v\n%s", r.Begin, joined(r.Calls))
+	}
 }
 
 // Real Gemini /u/<n>/apps -> /u/<n>/customize/connectors flows (EN and ZH "关联应用"), skipping zero-sized hidden
@@ -760,7 +814,37 @@ const makeGeminiPage = (idx, zh) => () => {
       consent.append(mk("label", {}, [chk, zh ? "我了解并接受关联此自定义应用所带来的安全和隐私风险。" : "I understand and accept the security and privacy risks of connecting this custom app."]));
       const connBtn = consent.append(mk("button", { disabled: "" }, [zh ? "关联" : "Connect"]));
       chk.onclick = () => { chk.checked = true; delete connBtn.attrs.disabled; calls.push("ticked gemini consent"); };
-      connBtn.onclick = () => { calls.push("connected gemini " + urlIn.value); consent.remove(); window.open(SCENARIO.oauth); };
+      connBtn.onclick = () => {
+        calls.push("connected gemini " + urlIn.value);
+        consent.remove();
+        if (SCENARIO.loginIframe) {
+          const dlg2 = body.append(mk("gal-data-usage-notice-dialog", { role: "dialog" }));
+          const ifr = dlg2.append(mk("iframe", { src: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2Fu%2F0%2Faccountlinking%2Fusage%2Fnotice" }));
+          const contBtn = mk("button", {}, ["Continue"]);
+          contBtn.onclick = () => calls.push("WRONG: clicked login Continue");
+          const agreeBtn = mk("button", {}, ["Agree and continue"]);
+          agreeBtn.onclick = () => calls.push("WRONG: clicked inside login iframe");
+          ifr._subButtons = [contBtn, agreeBtn];
+          return;
+        }
+        if (!SCENARIO.googleLinking) {
+          window.open(SCENARIO.oauth);
+          return;
+        }
+        const gal = body.append(mk("gal-data-usage-notice-dialog", { role: "dialog" }));
+        const ifr = gal.append(mk("iframe", { src: "https://myaccount.google.com/u/" + idx + "/accountlinking/usage/notice?session_key=s1&origin=https%3A%2F%2Fgemini.google.com" }));
+        setTimeout(() => {
+          const accordionBtn = mk("button", {}, ["Execute Model Context Protocol (MCP) server tools"]);
+          accordionBtn.onclick = () => calls.push("WRONG: clicked accordion");
+          const cancelBtn = mk("button", {}, [zh ? "取消" : "Cancel"]);
+          cancelBtn.onclick = () => calls.push("WRONG: clicked linking cancel");
+          const agreeBtn = mk("button", {}, [zh ? "同意并继续" : "Agree and continue"]);
+          const scrollBtn = mk("button", { "aria-label": zh ? "向下滚动" : "Scroll down" }, [""]);
+          scrollBtn.onclick = () => { scrollBtn.removed = true; calls.push("gal scrolled"); };
+          agreeBtn.onclick = () => { calls.push("gal agreed"); navigate(SCENARIO.oauth); };
+          ifr._subButtons = [accordionBtn, cancelBtn, agreeBtn, scrollBtn];
+        }, SCENARIO.linkingDelay || 0);
+      };
     };
   };
   return body;
@@ -829,5 +913,47 @@ SITES["https://gemini.google.com/u/2/customize/connectors"] = makeGeminiPage(2, 
 	noWrong(t, r)
 	if r.Begin.State != "unrecognized_layout" || r.Begin.Detail != "needs_acknowledgement" || strings.Contains(joined(r.Calls), "ticked gemini consent") {
 		t.Fatalf("gemini mismatch url: %+v\n%s", r.Begin, joined(r.Calls))
+	}
+
+	// 5. Cross-origin Google Account Linking usage notice iframe (EN & ZH): scrolls inside iframe subtree,
+	// ignores accordion/Cancel, clicks Agree and continue / 同意并继续, and lands on gateway authorize.
+	for _, tc := range []struct {
+		name  string
+		idx   string
+		email string
+		begin string
+	}{
+		{"en", "0", "owner@example.com", beginEN},
+		{"zh", "2", "other@example.com", beginZH},
+	} {
+		scLink := map[string]any{
+			"start":         "about:blank",
+			"oauth":         oauth,
+			"callback":      cb,
+			"goodCode":      "ABCD-EFGH",
+			"googleLinking": true,
+			"linkingDelay":  3500,
+			"geminiUsers":   map[string]string{"0": "owner@example.com", "2": "other@example.com"},
+			"redirects":     map[string]string{"https://gemini.google.com/u/" + tc.idx + "/apps": "https://gemini.google.com/u/" + tc.idx + "/customize/connectors"},
+		}
+		r = runPairNode(t, scLink, buildGeminiScript+tc.begin, "", mcpPairFinishScript(testPairReq, "ABCD-EFGH"))
+		noWrong(t, r)
+		if r.Begin.State != "authorize" || r.Finish.State != "submitted" || !strings.Contains(joined(r.Calls), "gal scrolled") || !strings.Contains(joined(r.Calls), "gal agreed") {
+			t.Fatalf("gemini linking %s: begin=%+v finish=%+v\n%s", tc.name, r.Begin, r.Finish, joined(r.Calls))
+		}
+	}
+
+	// 6. Negative: accounts.google.com login iframe carrying accountlinking in its query string must NEVER be clicked.
+	scLogin := map[string]any{
+		"start":       "about:blank",
+		"oauth":       oauth,
+		"loginIframe": true,
+		"geminiUsers": map[string]string{"0": "owner@example.com"},
+		"redirects":   map[string]string{"https://gemini.google.com/u/0/apps": "https://gemini.google.com/u/0/customize/connectors"},
+	}
+	r = runPairNode(t, scLogin, buildGeminiScript+beginEN, "", "")
+	noWrong(t, r)
+	if r.Begin.State != "unrecognized_layout" {
+		t.Fatalf("gemini login iframe: %+v\n%s", r.Begin, joined(r.Calls))
 	}
 }

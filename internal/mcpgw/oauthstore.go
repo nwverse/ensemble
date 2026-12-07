@@ -60,7 +60,7 @@ func (s *Store) countClients(ctx context.Context) (int, error) {
 }
 
 // orphanAfter is how long a registered client may go without pairing before registration reclaims it.
-const orphanAfter = 15 * time.Minute
+const orphanAfter = 7 * 24 * time.Hour
 
 // errRegistryFull is a registry of max clients that all hold live tokens.
 var errRegistryFull = errors.New("client registry is full")

@@ -110,6 +110,13 @@ const mcpPairPrelude = `
   };
   const __dialogs = Array.from(document.querySelectorAll('[role="dialog"], dialog, [aria-modal="true"]')).filter(__visible);
   const __scope = __dialogs.length ? __dialogs[__dialogs.length - 1] : document;
+  const __boxChecked = (el) => {
+    if (el.checked === true || el.getAttribute("aria-checked") === "true") return true;
+    const wrap = typeof el.closest === "function" ? el.closest("label") : null;
+    if (!wrap) return false;
+    return Array.from(wrap.querySelectorAll('[role="checkbox"], input[type="checkbox"]'))
+      .some(x => x.checked === true || x.getAttribute("aria-checked") === "true");
+  };
   for (const e of document.querySelectorAll("[data-pac-mcp]")) e.removeAttribute("data-pac-mcp");
 `
 
@@ -199,13 +206,6 @@ const __pairPluginLink = (name) => {` + mcpPairPrelude + `
   }
   return "";
 };
-const __pairBoxChecked = (el) => {
-  if (el.checked === true || el.getAttribute("aria-checked") === "true") return true;
-  const wrap = typeof el.closest === "function" ? el.closest("label") : null;
-  if (!wrap) return false;
-  return Array.from(wrap.querySelectorAll('[role="checkbox"], input[type="checkbox"]'))
-    .some(x => x.checked === true || x.getAttribute("aria-checked") === "true");
-};
 const __pairConsentBox = (A) => {` + mcpPairPrelude + `
   if (!A || (A.family !== "gemini" && A.family !== "chatgpt") || !__dialogs.length) return "";
   const dlg = __scope;
@@ -216,7 +216,7 @@ const __pairConsentBox = (A) => {` + mcpPairPrelude + `
     : /(understand.*continue|trust|risk|\u6211\u5df2\u4e86\u89e3.*\u7ee7\u7eed|\u4fe1\u4efb|\u98ce\u9669)/i;
   const boxes = Array.from(dlg.querySelectorAll('[role="checkbox"]')).concat(Array.from(dlg.querySelectorAll('input[type="checkbox"]')));
   for (const el of boxes) {
-    if (!__visible(el) || __pairBoxChecked(el)) continue;
+    if (!__visible(el) || __boxChecked(el)) continue;
     let r = el.parentElement, text = __norm(el.getAttribute("aria-label") || "");
     for (const ref of String(el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)) {
       const n = typeof document.getElementById === "function" ? document.getElementById(ref) : null;
@@ -238,7 +238,7 @@ const __pairHasVisibleDialog = () => {` + mcpPairPrelude + `
 };
 const __pairUnchecked = () => {` + mcpPairPrelude + `
   for (const el of __scope.querySelectorAll('input[type="checkbox"], [role="checkbox"]')) {
-    if (!__visible(el) || __pairBoxChecked(el)) continue;
+    if (!__visible(el) || __boxChecked(el)) continue;
     let r = el.parentElement, text = "";
     for (let d = 0; r && d < 4; d++, r = r.parentElement) { text = __norm(r.innerText || r.textContent); if (text) break; }
     if (/(trust|understand|risk|acknowledge|信任|了解|风险)/i.test(text)) return text.slice(0, 60);
@@ -358,7 +358,7 @@ const W = {
   customTab: "custom apps|custom connectors|自定义应用|自定义连接器",
   cont: "continue|next|继续|下一步",
   submit: "add|save|create|create as a plugin|create plugin|connect|添加|保存|创建|创建为插件|创建插件|连接|关联",
-  connect: "connect|set up|连接|去连接|关联|安装|install",
+  connect: "connect|set up|continue connecting(?: app)?|连接|去连接|继续连接(?:应用)?|关联|安装|install",
   continueConnect: "continue to .+|继续连接到.+",
   disconnect: "disconnect|断开连接|断开",
   create: "create|create app|create connector|new connector|创建",
@@ -450,6 +450,62 @@ if (!mine && !handledExisting) {
     await sleep(800);
   }
 }
+// Gemini opens Google's Account Linking usage notice in a cross-origin myaccount.google.com iframe after
+// Connect: document.querySelector cannot cross its boundary, so act through ego-browser's subtree snapshot.
+let lastGalAgreeAt = 0;
+let galScrollClicks = 0;
+const hasGoogleLinking = () => page.evaluate(() =>
+  Array.from(document.querySelectorAll("iframe[src]")).some(f => {
+    try {
+      const u = new URL(f.getAttribute("src") || f.src || "", location.href);
+      return u.hostname === "myaccount.google.com" && /^\/(?:u\/\d+\/)?accountlinking\/usage\/notice\b/i.test(u.pathname);
+    } catch (e) { return false; }
+  })
+).catch(() => false);
+const stepGoogleLinking = async () => {
+  if (ARGS.family !== "gemini" || typeof page.snapshot !== "function") return false;
+  if (!(await hasGoogleLinking())) return false;
+  const snap = await page.snapshot().catch(() => "");
+  const fm = snap && snap.match(/iframe \[ref=(\d+),[^\]]*url=https:\/\/myaccount\.google\.com\/(?:u\/\d+\/)?accountlinking\/usage\/notice\b[^\n]*/i);
+  if (!fm) return true;
+  const sub = await page.snapshot({ scope: "subtree", root: "@" + fm[1] }).catch(() => "");
+  if (!sub) return true;
+  const btns = [];
+  const lines = sub.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)button(?:\s+"([^"]*)")?\s+\[ref=(\d+)([^\]]*)\]/);
+    if (!m) continue;
+    let label = m[2] || ((m[4].match(/name="([^"]*)"/) || [])[1] || "");
+    if (!label) {
+      const indent = m[1].length;
+      for (let j = i + 1; j < lines.length; j++) {
+        const lm = lines[j].match(/^(\s*)(.*)$/);
+        if (!lm || lm[1].length <= indent) break;
+        const tm = lm[2].match(/^text\s+"([^"]*)"$/);
+        if (tm && tm[1]) { label = tm[1]; break; }
+      }
+    }
+    btns.push({ ref: "@" + m[3], label: label.trim() });
+  }
+  const scrollRe = /^(?:scroll down|scroll to bottom|向下滚动|往下滚动|向下捲動|捲動至底部)$/i;
+  const agreeRe = /^(?:agree and continue|agree & continue|同意并继续|同意並繼續|我同意并继续|我同意並繼續|同意并关联|同意並關聯|同意并连接)$/i;
+  const sb = btns.find(b => scrollRe.test(b.label));
+  if (sb && galScrollClicks < 6) {
+    galScrollClicks++;
+    await page.click(sb.ref).catch(() => {});
+    await sleep(350);
+    return true;
+  }
+  const ab = btns.find(b => agreeRe.test(b.label));
+  if (ab && Date.now() - lastGalAgreeAt >= 2500) {
+    lastGalAgreeAt = Date.now();
+    await page.click(ab.ref).catch(() => {});
+    await sleep(700);
+    return true;
+  }
+  return true;
+};
+
 // The sign-in: this tab goes to the gateway, or a popup URL was caught; ChatGPT may first probe DCR and ask
 // "Continue to <name>" or place the new plugin in the sidebar; else the connector's own Connect starts it.
 const waitOAuth = async (ms) => {
@@ -461,6 +517,7 @@ const waitOAuth = async (ms) => {
     if (o) return { opened: o };
     const hc = await page.evaluate(__mcpScan, ARGS).catch(() => null);
     if (hc && hc.error) return { human: true };
+    if (ARGS.family === "gemini") await stepGoogleLinking();
     await sleep(500);
   }
   return {};
@@ -503,15 +560,19 @@ if (ARGS.family === "chatgpt" && !handledExisting) {
   }
   if (!w.here && !w.opened && !w.human) w = await waitOAuth(1000);
 } else {
-  w = await waitOAuth(12000);
+  w = await waitOAuth(ARGS.family === "gemini" ? 25000 : 15000);
 }
 if (!w.here && !w.opened && !w.human) {
   const cur = await here();
   if (cur.origin && cur.origin !== ARGS.origin && cur.origin !== ARGS.issuerOrigin) {
     return { state: "origin_mismatch", origin: cur.origin, path: cur.path, settings: settingsURL };
   }
-  await click([W.connect], ARGS.name);
-  w = await waitOAuth(12000);
+  if (ARGS.family === "gemini" && await hasGoogleLinking()) {
+    w = await waitOAuth(10000);
+  } else {
+    await click([W.connect], ARGS.name);
+    w = await waitOAuth(ARGS.family === "gemini" ? 20000 : 15000);
+  }
 }
 if (!w.here && !w.opened && !w.human) {
   const cur = await here();
@@ -538,9 +599,10 @@ const at = await page.evaluate(() => ({
   origin: String(location.origin || ""),
   path: String(location.pathname || ""),
   form: !!document.querySelector('form[action="/oauth/authorize"] input[name="pair_code"]'),
-})).catch(() => ({ origin: "", path: "", form: false }));
+  staleClient: /unknown client/i.test(String(document.body && document.body.innerText || "")),
+})).catch(() => ({ origin: "", path: "", form: false, staleClient: false }));
 if (at.origin !== ARGS.issuerOrigin) return { state: "origin_mismatch", origin: at.origin, path: at.path, settings: settingsURL };
-if (at.path !== "/oauth/authorize" || !at.form) return { state: "unrecognized_layout", detail: "gateway_page", origin: at.origin, path: at.path, settings: settingsURL };
+if (at.path !== "/oauth/authorize" || !at.form) return { state: "unrecognized_layout", detail: at.staleClient ? "stale_client" : "gateway_page", origin: at.origin, path: at.path, settings: settingsURL };
 return { state: "authorize", origin: at.origin, path: at.path, settings: settingsURL };
 `
 

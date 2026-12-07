@@ -55,8 +55,19 @@ func TestAuthorizeCSPAllowsExactCallbackOrigin(t *testing.T) {
 	if csp := w.Header().Get("Content-Security-Policy"); csp != baseCSP || strings.Contains(csp, "claude.ai") {
 		t.Fatalf("metadata CSP: %q", csp)
 	}
-	if got := authorizeCSP("https://claude.ai:443/cb"); !strings.Contains(got, "form-action 'self' https://claude.ai:443;") {
+	if got := authorizeCSP("https://claude.ai:443/cb"); !strings.Contains(got, "form-action 'self' https://claude.ai:443;") || strings.Contains(got, "gemini.google.com") {
 		t.Fatalf("explicit port: %q", got)
+	}
+	for _, host := range []string{
+		"oauth-redirect.googleusercontent.com",
+		"oauth-redirect-sandbox.googleusercontent.com",
+		"oauth-redirect-test.googleusercontent.com",
+	} {
+		got := authorizeCSP("https://" + host + "/r/x")
+		want := "form-action 'self' https://" + host + " https://gemini.google.com;"
+		if !strings.Contains(got, want) {
+			t.Fatalf("google redirector %s CSP: %q, want substring %q", host, got, want)
+		}
 	}
 }
 
@@ -83,9 +94,9 @@ func TestRegisterReclaimsOrphanClients(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Step 1: an orphan older than 15 minutes goes; one with a live family, one with an unexpired code and a fresh one
+	// Step 1: an orphan older than orphanAfter goes; one with a live family, one with an unexpired code and a fresh one
 	// stay.
-	old := now.Add(-20 * time.Minute)
+	old := now.Add(-(orphanAfter + time.Hour))
 	orphan, paired, pairing := reg(old), reg(old), reg(old)
 	liveFamily(paired)
 	if err := e.store.putAuthCode(ctx, "hash_pairing", authCode{ClientID: pairing, RedirectURI: testRedirect, Challenge: "c",

@@ -179,12 +179,20 @@ func (g *Gateway) Handler() http.Handler {
 const baseCSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 // authorizeCSP is baseCSP with form-action also allowing the origin of redirect, a URI CheckRedirectURI accepted.
+// Google's OAuth redirector responds with a 302 to Gemini, which Chromium checks against the form's form-action.
 func authorizeCSP(redirect string) string {
 	u, err := url.Parse(redirect)
 	if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(u.Host, " ;,'\"") {
 		return baseCSP
 	}
-	return "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://" + u.Host +
+	formAction := "'self' https://" + u.Host
+	switch strings.ToLower(u.Hostname()) {
+	case "oauth-redirect.googleusercontent.com",
+		"oauth-redirect-sandbox.googleusercontent.com",
+		"oauth-redirect-test.googleusercontent.com":
+		formAction += " https://gemini.google.com"
+	}
+	return "default-src 'none'; style-src 'unsafe-inline'; form-action " + formAction +
 		"; base-uri 'none'; frame-ancestors 'none'"
 }
 
