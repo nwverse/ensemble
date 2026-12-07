@@ -589,7 +589,7 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 		// second copy of the home
 		v.Title = l.t(accountsTitle, "Accounts")
 		about := wire.Section{Items: []wire.Component{{Type: "text", Text: accountsAbout(l)}}}
-		v.Sections = []wire.Section{about, pairedSection(r, l, a.clock(r), at, status.Accounts, false), gatewayEntry(l, at, "")}
+		v.Sections = []wire.Section{about, pairedSection(r, l, a.clock(r), at, status.Accounts, false), a.gatewayListEntry(ctx, l, a.clock(r), at)}
 		return v
 	}
 	about := wire.Section{Items: []wire.Component{{Type: "text",
@@ -614,7 +614,7 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 		v.Sections = append(append(v.Sections, chooser), a.addSections(r, l, at, status.Providers)...)
 		return v
 	}
-	v.Sections = append(v.Sections, pairedSection(r, l, a.clock(r), at, status.Accounts, true), gatewayEntry(l, at, ""))
+	v.Sections = append(v.Sections, pairedSection(r, l, a.clock(r), at, status.Accounts, true), a.gatewayListEntry(ctx, l, a.clock(r), at))
 	return v
 }
 
@@ -1147,13 +1147,18 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	if space.MountsRepos(ctx, acct.AccountID) {
 		sections = append(sections, reposEntry(l, at, acct))
 	}
-	sections = append(sections, gatewayEntry(l, at, acct.AccountID))
+	gwSec, gwPairing := a.accountGatewaySection(ctx, l, a.clock(r), at, acct)
+	sections = append(sections, gwSec)
 	if takeoverSupported(acct.Provider) && a.hub != nil {
 		sec, pending := a.machineSection(ctx, l, acct)
 		sections = append(sections, sec)
 		if pending {
 			v.RefreshAfter = 10
 		}
+	}
+	if gwPairing {
+		// this account's automatic pairing is queued or running: its progress shows above as it moves
+		v.RefreshAfter = 5
 	}
 	sections = append(sections, wire.Section{Title: l.t("移除", "Remove"), Items: []wire.Component{
 		{Type: "button", Title: l.t("移除这个账号（保留聊天记录）", "Remove (keep the chats)"), Role: "destructive", Action: &wire.Action{ID: actRemove,

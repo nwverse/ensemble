@@ -286,6 +286,128 @@ func gatewayEntry(l lang, at, account string) wire.Section {
 			State: ext.EncodeState(pageState{Page: pageMCPGateway, Account: account})}}}}}
 }
 
+// gatewayListEntry is gatewayEntry on the home and on 账号 with a line on the gateway as it is now (online or not,
+// paired accounts, accounts one tap can pair) once the gateway has run. The two pages word it differently: they never
+// draw the same section (pages_test.go).
+func (a *accounts) gatewayListEntry(ctx context.Context, l lang, c clock, at string) wire.Section {
+	sec := gatewayEntry(l, at, "")
+	view, _, err := readGW(ctx, a.club, a.gw, c.now)
+	if err != nil || !view.Set || view.Meta == nil {
+		return sec
+	}
+	paired := 0
+	for _, ga := range view.Accounts {
+		if ga.Paired != nil {
+			paired++
+		}
+	}
+	auto := len(gwAutoTargets(view))
+	row := wire.Component{Type: "row", Key: "gw-summary", Icon: "link", Badge: gwLiveBadge(l, view)}
+	if at == AccountsUI {
+		row.Title = l.t("网关概况", "Gateway overview")
+		row.Value = fmt.Sprintf(l.t("已配对 %d 个账号", "%d paired"), paired)
+		row.Subtitle = fmt.Sprintf(l.t("还有 %d 个账号可以一键自动配对", "%d more can pair with one tap"), auto)
+	} else {
+		row.Title = l.t("网关现在", "Gateway now")
+		row.Value = fmt.Sprintf(l.t("%d 个已连回 · %d 个可一键配对", "%d connected · %d one-tap"), paired, auto)
+	}
+	sec.Items = append([]wire.Component{row}, sec.Items...)
+	return sec
+}
+
+// gwAutoPairTitle is the one-click pairing button on an account's page.
+func gwAutoPairTitle(l lang, ga gwAccount) string {
+	if ga.Paired != nil {
+		return l.t("重新一键自动配对", "Auto pair again")
+	}
+	return l.t("一键自动配对", "One-click auto pair")
+}
+
+// accountGatewaySection is the 反向 MCP block of an account's own page: its pairing as the gateway sees it now, its
+// row of a running or finished automatic pairing, and the one step that pairs it from here (one tap in the browser
+// for an automatic agent, a code by hand for a manual one), with the full gateway page one tap away. Its buttons
+// carry their own values and never submit the page: the account page's other fields (name, model, assistant control)
+// are not theirs to send. refresh says the page should be drawn again soon (this account's pairing is under way).
+func (a *accounts) accountGatewaySection(ctx context.Context, l lang, c clock, at string, acct protocol.Account) (sec wire.Section, refresh bool) {
+	id := acct.AccountID
+	manage := wire.Component{Type: "button", Title: l.t("管理反向 MCP（档位、配对码与仓库）", "Manage reverse MCP (tier, code & repos)"),
+		Action: &wire.Action{ID: "open", Push: &wire.Push{UI: at, Title: l.t("反向 MCP 网关", "Reverse MCP gateway"),
+			State: ext.EncodeState(pageState{Page: pageMCPGateway, Account: id})}}}
+	sec = wire.Section{Title: l.t("反向 MCP", "Reverse MCP"),
+		Footer: l.t("让这个账号的云端 Agent 通过反向 MCP 网关连回 Ensemble：读收件箱、上报状态、提交产物。配对码只显示在管理页上，从不写进页面状态。",
+			"Lets this account's cloud agent connect back to Ensemble through the reverse MCP gateway: inbox, status, artifacts. A pairing code shows only on the management page and never in the page state.")}
+	view, _, err := readGW(ctx, a.club, a.gw, c.now)
+	ga, ok := view.account(id)
+	if err != nil || !ok {
+		sec.Items = []wire.Component{manage}
+		return sec, false
+	}
+	var job gwJob
+	if a.gwState != nil {
+		job = a.gwState.snapshot()
+	}
+	set := view.Set && view.Meta != nil
+	manual := ga.Level == provider.MCPSupported || ga.Level == provider.MCPPartial
+	if !set {
+		sec.Items = append(sec.Items,
+			wire.Component{Type: "row", Title: l.t("连接状态", "Connection"), Value: l.t("网关还没运行过", "Gateway not started"),
+				Badge: &wire.Badge{Text: l.t("未启动", "Not started"), Tone: wire.ToneNeutral}},
+			wire.Component{Type: "text", Style: "secondary", Text: l.t("在运行 Persona 的电脑上启动反向 MCP 网关后，这里会显示这个账号的配对状态，并能直接配对。",
+				"Once the reverse MCP gateway runs on the computer with Persona, this shows the account's pairing and pairs it from here.")})
+	} else {
+		words, badge := pairedWords(l, c, ga.Paired)
+		sec.Items = append(sec.Items, wire.Component{Type: "row", Title: l.t("连接状态", "Connection"), Value: words, Badge: badge})
+		switch {
+		case !ga.Eligible:
+			sec.Items = append(sec.Items, wire.Component{Type: "text", Style: "secondary", Text: l.t("这个账号已暂停或助手指挥为「关」，网关不让它配对：先在上面打开助手指挥。",
+				"This account is paused or its assistant control is off, so the gateway does not pair it: turn on assistant control above first.")})
+		case !view.Live:
+			sec.Items = append(sec.Items, wire.Component{Type: "text", Style: "secondary", Text: l.t("网关现在离线（超过 3 分钟没有心跳），等它重新在线后才能配对。",
+				"The gateway is offline (no heartbeat for 3 minutes); pairing waits until it is back.")})
+		}
+	}
+	// This account's row of the automatic pairing job, live.
+	if i := slices.IndexFunc(job.Rows, func(r gwRow) bool { return r.AccountID == id }); i >= 0 {
+		r := job.Rows[i]
+		words, tone := gwStateWords(l, r.State)
+		row := wire.Component{Type: "row", Key: "gwjob-" + id, Title: l.t("自动配对", "Automatic pairing"), Value: c.at(l, r.At.UnixMilli()),
+			Subtitle: r.Detail, Badge: &wire.Badge{Text: words, Tone: tone}}
+		sec.Items = append(sec.Items, row)
+		if r.State == "running" || r.State == "queued" {
+			refresh = true
+		}
+		if gwNeedsManual(r.State) {
+			if httpsURL(r.SettingsURL) {
+				sec.Items = append(sec.Items, wire.Component{Type: "link", Title: l.t("打开连接器设置页", "Open the connector settings"), URL: r.SettingsURL})
+			}
+			if view.mcpURL() != "" {
+				sec.Items = append(sec.Items, wire.Component{Type: "text", Text: gwManual(l, view.mcpURL())})
+			}
+		}
+	}
+	switch {
+	case set && ga.Eligible && ga.Auto && view.Live && !job.Running:
+		sec.Items = append(sec.Items, wire.Component{Type: "button", Title: gwAutoPairTitle(l, ga),
+			Action: &wire.Action{ID: actGWAutoPair, Values: map[string]string{fieldGWAccount: id, fieldGWTier: string(mcpgw.TierL2)},
+				Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加 Ensemble 连接器，并在浏览器到达本网关的授权页后自动填入新配对码（L2 档位，后台进行，进度显示在这页）。遇到登录或人机验证会停下。继续吗？",
+					"In the browser Persona controls on your computer, adds the Ensemble connector to this account and, once the browser is on this gateway's authorization page, enters a fresh code (tier L2, in the background, progress on this page). A sign-in or human check stops it. Continue?")}})
+	case set && ga.Eligible && ga.Auto && view.Live && job.Running:
+		sec.Items = append(sec.Items, wire.Component{Type: "text", Style: "secondary", Text: l.t("自动配对正在进行，结束后才能再一键自动配对。",
+			"An automatic pairing is running; one-click pairing is available again once it ends.")})
+	case set && ga.Eligible && !ga.Auto && manual:
+		sec.Items = append(sec.Items, wire.Component{Type: "button", Title: l.t("生成配对码（手动配对）", "Generate pairing code (manual)"),
+			Action: &wire.Action{ID: actGWIssue, Values: map[string]string{fieldGWAccount: id, fieldGWTier: string(mcpgw.TierL2)},
+				Confirm: l.t("为这个账号生成一个 10 分钟内有效、只能用一次的配对码（L2），只显示在接下来打开的反向 MCP 页上，再按那里的步骤在该服务里手动添加连接器。继续吗？",
+					"Generate a one-time pairing code (L2, 10 minutes) for this account, shown only on the reverse MCP page that opens next, then add the connector by hand in the service as described there. Continue?")}})
+	}
+	if !ga.Auto && !manual {
+		sec.Items = append(sec.Items, wire.Component{Type: "text", Style: "secondary", Text: l.t("这个服务不支持添加自定义远端 MCP 连接器，所以不能和反向 MCP 网关配对。",
+			"This service does not support custom remote MCP connectors, so it cannot pair with the reverse MCP gateway.")})
+	}
+	sec.Items = append(sec.Items, manage)
+	return sec, refresh
+}
+
 func tierChoices(l lang) []wire.Choice {
 	return []wire.Choice{
 		{Value: string(mcpgw.TierL2), Title: l.t("L2：收件箱、上报、产物、申请交接", "L2: inbox, status, artifacts, hand-offs")},
@@ -357,13 +479,7 @@ func (a *accounts) mcpGatewayView(ctx context.Context, r *ext.UIRequest, l lang,
 				"Start it on the computer running Persona: personal-agent-club mcp-gateway -data <the extension's data folder> -issuer https://<your public address> (behind an HTTPS proxy or tunnel). Once it runs, this page shows it online with its address; no shell needed after that.")}}
 	default:
 		m := view.Meta
-		badge := &wire.Badge{Text: l.t("在线", "Online"), Tone: wire.TonePositive}
-		if !view.Live {
-			badge = &wire.Badge{Text: l.t("离线", "Offline"), Tone: wire.ToneDanger}
-			if m.StoppedAt != 0 {
-				badge = &wire.Badge{Text: l.t("已停止", "Stopped"), Tone: wire.ToneCaution}
-			}
-		}
+		badge := gwLiveBadge(l, view)
 		token := l.t("未启用（只能读公开仓库）", "Off (public repositories only)")
 		if m.HasGitHubROToken {
 			token = l.t("已启用（只读）", "On (read-only)")
@@ -399,12 +515,29 @@ func (a *accounts) mcpGatewayView(ctx context.Context, r *ext.UIRequest, l lang,
 		v.Sections = append(sections, a.gwAccountSections(l, c, view, acct, job.Running)...)
 		return v
 	}
+	// One-click pairing comes right below the gateway's state (and a running job's progress), above the accounts, so
+	// it is on the first screen of a phone; the global grant follows the accounts.
+	set := view.Set && view.Meta != nil
+	if set {
+		sections = append(sections, a.gwAutoPairSection(l, view, job.Running))
+	}
 	sections = append(sections, a.gwAccountsSection(l, c, at, view))
-	if view.Set && view.Meta != nil {
-		sections = append(sections, a.gwGlobalSections(l, view, job.Running)...)
+	if set {
+		sections = append(sections, a.gwGlobalGrantSection(l, view))
 	}
 	v.Sections = sections
 	return v
+}
+
+// gwLiveBadge is the gateway's state in a word: online, offline, or stopped.
+func gwLiveBadge(l lang, view gwView) *wire.Badge {
+	switch {
+	case view.Live:
+		return &wire.Badge{Text: l.t("在线", "Online"), Tone: wire.TonePositive}
+	case view.Meta != nil && view.Meta.StoppedAt != 0:
+		return &wire.Badge{Text: l.t("已停止", "Stopped"), Tone: wire.ToneCaution}
+	}
+	return &wire.Badge{Text: l.t("离线", "Offline"), Tone: wire.ToneDanger}
 }
 
 func cmpOr(s, def string) string {
@@ -523,7 +656,8 @@ func gwGrantTargets(view gwView) []gwAccount {
 	return out
 }
 
-func (a *accounts) gwGlobalSections(l lang, view gwView, running bool) []wire.Section {
+// gwAutoPairSection is the top-level page's one-click pairing of every unpaired automatic account.
+func (a *accounts) gwAutoPairSection(l lang, view gwView, running bool) wire.Section {
 	targets := gwAutoTargets(view)
 	auto := wire.Section{Title: l.t("一键自动配对", "Pair all automatically"),
 		Footer: l.t("在电脑上 Persona 控制的浏览器里，给每个还没配对的 Claude、Gemini、ChatGPT 账号添加名为 Ensemble 的连接器并完成授权，一个接一个在后台进行。只在浏览器到达本网关自己的授权页、且地址核对一致后才生成配对码；从不输入密码、两步验证码或通行密钥，也不绕过人机验证。",
@@ -548,6 +682,11 @@ func (a *accounts) gwGlobalSections(l lang, view gwView, running bool) []wire.Se
 					"Adds the Ensemble connector to %d accounts in your computer's browser, one by one in the background (you may leave this page). A sign-in or human check stops that account. Continue?"), len(targets))}},
 		}
 	}
+	return auto
+}
+
+// gwGlobalGrantSection grants repositories to every account that can pair or is paired.
+func (a *accounts) gwGlobalGrantSection(l lang, view gwView) wire.Section {
 	grant := wire.Section{Title: l.t("全局放行 GitHub 仓库", "Grant GitHub repositories to all"),
 		Footer: l.t("写 owner/name，一行或逗号分隔一个；不接受网址、通配符或带令牌的写法，有一个不合格就全部不放行。放行给所有能配对或已配对的账号；网关只读 GitHub，写操作仍要你在手机上批准。",
 			"Write owner/name, one per line or comma-separated; no URLs, wildcards or tokens, and one bad entry grants nothing. Granted to every account that can pair or is paired; the gateway only reads GitHub, and writes still need your approval on the phone."),
@@ -558,7 +697,7 @@ func (a *accounts) gwGlobalSections(l lang, view gwView, running bool) []wire.Se
 				Confirm: fmt.Sprintf(l.t("把这些仓库放行给 %d 个账号：它们配对的 Agent 可以通过网关读取这些仓库、提交需要你批准的修改建议。继续吗？",
 					"Grant these repositories to %d accounts: their paired agents may read them through the gateway and propose changes for your approval. Continue?"), len(gwGrantTargets(view)))}},
 		}}
-	return []wire.Section{auto, grant}
+	return grant
 }
 
 func (a *accounts) gwAccountSections(l lang, c clock, view gwView, ga gwAccount, running bool) []wire.Section {
@@ -592,17 +731,28 @@ func (a *accounts) gwAccountSections(l lang, c clock, view gwView, ga gwAccount,
 	pair.Items = append(pair.Items, wire.Component{Type: "row", Title: l.t("连接地址", "Server URL"), Value: view.mcpURL()})
 	if ga.Eligible {
 		pair.Items = append(pair.Items,
-			wire.Component{Type: "field", Name: fieldGWTier, Label: l.t("权限档位", "Tier"), Kind: wire.FieldKindChoice, Choices: tierChoices(l), Value: string(mcpgw.TierL2)},
+			wire.Component{Type: "field", Name: fieldGWTier, Label: l.t("权限档位", "Tier"), Kind: wire.FieldKindChoice, Choices: tierChoices(l), Value: string(mcpgw.TierL2)})
+		// One-click pairing first, right below the tier it submits; a code by hand after it.
+		if ga.Auto {
+			switch {
+			case !view.Live:
+				pair.Items = append(pair.Items, wire.Component{Type: "text", Text: l.t("网关离线，暂时不能一键自动配对：等它重新在线，或先用下面的配对码手动配对。",
+					"The gateway is offline, so one-click pairing waits until it is back; meanwhile pair by hand with a code below.")})
+			case running:
+				pair.Items = append(pair.Items, wire.Component{Type: "text", Text: l.t("已有一个自动配对正在进行（进度见上方），结束后才能再一键自动配对。",
+					"An automatic pairing is running (see above); one-click pairing is available again once it ends.")})
+			default:
+				pair.Items = append(pair.Items, wire.Component{Type: "button", Title: l.t("一键自动配对", "One-click auto pair"),
+					Action: &wire.Action{ID: actGWAutoPair, Submit: true, Values: map[string]string{fieldGWAccount: id},
+						Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加 Ensemble 连接器，并在浏览器到达本网关的授权页后自动填入新配对码（后台进行）。遇到登录或人机验证会停下。继续吗？",
+							"In the browser Persona controls on your computer, adds the Ensemble connector to this account and, once the browser is on this gateway's authorization page, enters a fresh code (in the background). A sign-in or human check stops it. Continue?")}})
+			}
+		}
+		pair.Items = append(pair.Items,
 			wire.Component{Type: "button", Title: l.t("生成配对码", "Generate a pairing code"), Action: &wire.Action{ID: actGWIssue, Submit: true,
 				Values: map[string]string{fieldGWAccount: id},
 				Confirm: l.t("生成一个 10 分钟内有效、只能用一次的配对码。拿到它的人可以让一个 Agent 以这个账号的身份、按所选档位连接 Ensemble。继续吗？",
 					"Generate a one-time pairing code valid for 10 minutes. Whoever holds it can connect one agent to Ensemble as this account at the chosen tier. Continue?")}})
-		if ga.Auto && view.Live && !running {
-			pair.Items = append(pair.Items, wire.Component{Type: "button", Title: l.t("在浏览器里自动配对", "Pair automatically in the browser"),
-				Action: &wire.Action{ID: actGWAutoPair, Submit: true, Values: map[string]string{fieldGWAccount: id},
-					Confirm: l.t("会在你电脑上 Persona 控制的浏览器里给这个账号添加 Ensemble 连接器，并在浏览器到达本网关的授权页后自动填入新配对码（后台进行）。遇到登录或人机验证会停下。继续吗？",
-						"In the browser Persona controls on your computer, adds the Ensemble connector to this account and, once the browser is on this gateway's authorization page, enters a fresh code (in the background). A sign-in or human check stops it. Continue?")}})
-		}
 		pair.Footer = gwManual(l, view.mcpURL())
 	}
 	if ga.Paired != nil {
@@ -800,6 +950,8 @@ func (a *accounts) gwAction(ctx context.Context, r *ext.UIRequest, l lang, st pa
 		if !a.startGWJob(view, targets, tier) {
 			return refuse(l.t("已经有一个自动配对在进行，等它结束", "An automatic pairing is already running; wait for it"))
 		}
+		// The page stays where it was (an account's own page included): it is drawn again with the toast and the job's
+		// first row, and redraws itself while the job runs.
 		return note(fmt.Sprintf(l.t("已开始在后台自动配对 %d 个账号，进度会显示在这页", "Pairing %d account(s) in the background; progress shows here"), len(targets)), wire.ToneNeutral)
 	}
 	return refuse(l.t("不认识的操作", "Unknown action"))

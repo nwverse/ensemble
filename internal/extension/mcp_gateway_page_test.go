@@ -132,7 +132,8 @@ func newGWFixture(t *testing.T, live bool) *gwFixture {
 	dir := t.TempDir()
 	fx.duet = &pairTestProvider{quotaTestProvider: quotaTestProvider{name: "claude_duet"}, stage: map[string]provider.MCPPairStage{}}
 	fx.gemini = &pairTestProvider{quotaTestProvider: quotaTestProvider{name: "gemini_tasks"}, stage: map[string]provider.MCPPairStage{}}
-	fx.club = core.New(core.Options{Registry: provider.NewRegistry(fx.duet, fx.gemini, echo.New()), FollowUps: []time.Duration{}, WatchLimit: -1})
+	// cue (remote MCP partial, no automatic pairing) is registered for the manual-pairing tests; no account by default.
+	fx.club = core.New(core.Options{Registry: provider.NewRegistry(fx.duet, fx.gemini, echo.New(), &quotaTestProvider{name: "cue"}), FollowUps: []time.Duration{}, WatchLimit: -1})
 	t.Cleanup(fx.club.Close)
 	ctx := context.Background()
 	space, err := fx.club.Space(ctx, core.DefaultSpace)
@@ -626,5 +627,339 @@ func TestMCPGatewayStatusTool(t *testing.T) {
 	res, _ = (&tools{club: none.club, handoffs: none.watch}).gatewayStatus(ctx, json.RawMessage(`{}`))
 	if !strings.Contains(res.Text, `"state":"not_set_up"`) {
 		t.Fatalf("no gateway: %s", res.Text)
+	}
+}
+
+// gwWriteActions are the gateway's actions that change something: each asks first.
+var gwWriteActions = []string{actGWAutoPair, actGWAutoPairAll, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke}
+
+// gwSection is the first section of v whose title starts with title, or nil.
+func gwSection(v *wire.View, title string) *wire.Section {
+	if i := sectionIndex(v, title); i >= 0 {
+		return &v.Sections[i]
+	}
+	return nil
+}
+
+// actionIn is the first action with id among items, and its index; -1 when there is none.
+func actionIn(items []wire.Component, id string) (*wire.Action, int) {
+	for i, c := range items {
+		if c.Action != nil && c.Action.ID == id {
+			return c.Action, i
+		}
+	}
+	return nil, -1
+}
+
+// allConfirm holds every write action of v to a confirmation.
+func allConfirm(t *testing.T, where string, v *wire.View) {
+	t.Helper()
+	for id, acts := range buttons(v) {
+		if !slices.Contains(gwWriteActions, id) {
+			continue
+		}
+		for _, a := range acts {
+			if a.Confirm == "" {
+				t.Errorf("%s: %s asks no confirmation", where, id)
+			}
+		}
+	}
+}
+
+// decodeChecked holds v to wire.DecodeCheckedViewJSON as the hub reads it.
+func decodeChecked(t *testing.T, where string, v *wire.View) {
+	t.Helper()
+	raw, _ := json.Marshal(v)
+	if _, err := wire.DecodeCheckedViewJSON(raw); err != nil {
+		t.Fatalf("%s: DecodeCheckedViewJSON: %v\n%s", where, err, raw)
+	}
+}
+
+// An account's own page pairs it in one tap: the button carries its own account and tier and never submits the page's
+// other fields, starts the job in the background, stays on the account page with the job's row, and redraws every 5
+// seconds while the pairing is queued or running; once paired it offers to pair again.
+func TestAccountPageOneClickAutoPair(t *testing.T) {
+	fx := newGWFixture(t, true)
+	ctx := context.Background()
+	acctPage := pageState{Page: pageAccount, Account: fx.duetID}
+	for _, l := range bothLocales {
+		for _, ui := range []string{HomeUI, AccountsUI} {
+			v := fx.render(t, l, ui, acctPage)
+			decodeChecked(t, string(l)+" "+ui, v)
+			allConfirm(t, string(l)+" "+ui+" account page", v)
+			sec := gwSection(v, l.t("反向 MCP", "Reverse MCP"))
+			if sec == nil {
+				t.Fatalf("%s %s: no reverse MCP block: %s", l, ui, text(v))
+			}
+			auto, _ := actionIn(sec.Items, actGWAutoPair)
+			if auto == nil || auto.Submit || auto.Confirm == "" || auto.Values[fieldGWAccount] != fx.duetID || auto.Values[fieldGWTier] != string(mcpgw.TierL2) {
+				t.Fatalf("%s %s: one-click button %+v", l, ui, auto)
+			}
+			raw, _ := json.Marshal(sec)
+			for _, want := range []string{l.t("一键自动配对", "One-click auto pair"), l.t("未配对", "Not paired"), `\"p\":\"` + pageMCPGateway,
+				l.t("管理反向 MCP（档位、配对码与仓库）", "Manage reverse MCP (tier, code")} {
+				if !strings.Contains(string(raw), want) {
+					t.Errorf("%s %s: the block lacks %q: %s", l, ui, want, raw)
+				}
+			}
+			if v.RefreshAfter == 5 {
+				t.Errorf("%s %s: refreshes every 5 s with nothing running", l, ui)
+			}
+		}
+	}
+
+	// A tap: the action answers at once and the page stays the account's, showing the queued or running row.
+	gate := make(chan struct{})
+	fx.duet.gate = gate
+	v := fx.render(t, "zh-Hans", HomeUI, acctPage)
+	auto, _ := actionIn(gwSection(v, "反向 MCP").Items, actGWAutoPair)
+	began := time.Now()
+	res := fx.act(t, acctPage, actGWAutoPair, auto.Values)
+	if time.Since(began) > 2*time.Second || !strings.Contains(res.Toast, "后台") {
+		t.Fatalf("the action waited (%v): %s", time.Since(began), res.Toast)
+	}
+	acct, _ := fx.space.Account(ctx, fx.duetID)
+	if res.View == nil || res.View.Title != accountTitle("zh-Hans", acct) || gwSection(res.View, "反向 MCP") == nil || gwSection(res.View, "网关状态") != nil {
+		t.Fatalf("left the account page: %s", text(res.View))
+	}
+	if res.View.RefreshAfter != 5 || !strings.Contains(text(res.View), "gwjob-"+fx.duetID) {
+		t.Fatalf("no live progress in place: %d %s", res.View.RefreshAfter, text(res.View))
+	}
+	if acct.OwnerName != "" {
+		t.Fatalf("the tap changed the account's name: %q", acct.OwnerName)
+	}
+	if v := fx.render(t, "en", AccountsUI, acctPage); v.RefreshAfter != 5 || !strings.Contains(text(v), "Automatic pairing") {
+		t.Fatalf("running page: %d %s", v.RefreshAfter, text(v))
+	}
+	// Another automatic account's page waits for the running job: no button, a line saying why, no 5-second redraw.
+	other := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageAccount, Account: fx.geminiID})
+	if a, _ := actionIn(gwSection(other, "反向 MCP").Items, actGWAutoPair); a != nil || !strings.Contains(text(other), "自动配对正在进行") || other.RefreshAfter == 5 {
+		t.Fatalf("other account while running: %d %s", other.RefreshAfter, text(other))
+	}
+	close(gate)
+	if r := rowOf(waitJob(t, fx.a.gwState), fx.duetID); r.State != "paired" {
+		t.Fatalf("row %+v", r)
+	}
+	done := fx.render(t, "zh-Hans", HomeUI, acctPage)
+	sec := gwSection(done, "反向 MCP")
+	again, _ := actionIn(sec.Items, actGWAutoPair)
+	raw, _ := json.Marshal(sec)
+	if done.RefreshAfter == 5 || again == nil || again.Submit || again.Confirm == "" || !strings.Contains(string(raw), "重新一键自动配对") ||
+		!strings.Contains(string(raw), "已配对 L2") || !strings.Contains(string(raw), "已配对") {
+		t.Fatalf("paired account page: %d %s", done.RefreshAfter, raw)
+	}
+	if en := fx.render(t, "en", HomeUI, acctPage); !strings.Contains(text(en), "Auto pair again") {
+		t.Fatalf("en paired: %s", text(en))
+	}
+
+	// A stopped row shows the manual way inline: the connector page and the steps.
+	fx.a.gwState.setRow(gwRow{AccountID: fx.geminiID, Name: "Gemini", State: string(provider.MCPPairHumanCheck), SettingsURL: "https://gemini.google.com/u/0/apps"})
+	g := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageAccount, Account: fx.geminiID})
+	for _, want := range []string{"人机验证", "https://gemini.google.com/u/0/apps", "手动配对", gwTestIssuer + "/mcp"} {
+		if !strings.Contains(text(g), want) {
+			t.Errorf("stopped row lacks %q: %s", want, text(g))
+		}
+	}
+
+	// A switched-off account is told to turn on assistant control, with no pairing button.
+	off := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageAccount, Account: fx.offID})
+	if a, _ := actionIn(gwSection(off, "反向 MCP").Items, actGWAutoPair); a != nil || !strings.Contains(text(off), "先在上面打开助手指挥") {
+		t.Fatalf("off account: %s", text(off))
+	}
+}
+
+// An offline gateway offers no tap on the account page, and a gateway that never ran leaves the block as an entry
+// with a short note: the account page draws either way.
+func TestAccountPageGatewayOfflineAndNotStarted(t *testing.T) {
+	fx := newGWFixture(t, true)
+	if err := fx.st.TouchGatewayMeta(context.Background(), time.Now().Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	v := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageAccount, Account: fx.duetID})
+	if a, _ := actionIn(gwSection(v, "反向 MCP").Items, actGWAutoPair); a != nil || !strings.Contains(text(v), "网关现在离线") {
+		t.Fatalf("offline: %s", text(v))
+	}
+
+	empty := newGWFixture(t, false)
+	empty.watch.close()
+	empty.watch.setDir(t.TempDir())
+	for _, l := range bothLocales {
+		v := empty.render(t, l, HomeUI, pageState{Page: pageAccount, Account: empty.duetID})
+		decodeChecked(t, "not started "+string(l), v)
+		sec := gwSection(v, l.t("反向 MCP", "Reverse MCP"))
+		if sec == nil {
+			t.Fatalf("%s: no block: %s", l, text(v))
+		}
+		raw, _ := json.Marshal(sec)
+		if a, _ := actionIn(sec.Items, actGWAutoPair); a != nil || !strings.Contains(string(raw), l.t("未启动", "Not started")) ||
+			!strings.Contains(string(raw), `\"p\":\"`+pageMCPGateway) {
+			t.Fatalf("%s not started: %s", l, raw)
+		}
+	}
+}
+
+// A manual-only service with custom remote MCP connectors gets a code by hand from its page (opening the account's
+// gateway page with the code, which never enters the page state); a service without them is told so honestly.
+func TestAccountPageManualPairAndUnsupported(t *testing.T) {
+	fx := newGWFixture(t, true)
+	ctx := context.Background()
+	cue, err := fx.space.AddAccount(ctx, protocol.AddAccountParams{Provider: "cue", Credential: "cred-cue-0001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setControl(t, fx.club, cue.AccountID, core.ControlConfirm)
+	st := pageState{Page: pageAccount, Account: cue.AccountID}
+	for _, l := range bothLocales {
+		v := fx.render(t, l, AccountsUI, st)
+		decodeChecked(t, "cue "+string(l), v)
+		allConfirm(t, "cue "+string(l), v)
+		sec := gwSection(v, l.t("反向 MCP", "Reverse MCP"))
+		issue, _ := actionIn(sec.Items, actGWIssue)
+		if a, _ := actionIn(sec.Items, actGWAutoPair); a != nil || issue == nil || issue.Submit || issue.Confirm == "" ||
+			issue.Values[fieldGWAccount] != cue.AccountID || issue.Values[fieldGWTier] != string(mcpgw.TierL2) ||
+			!strings.Contains(text(v), l.t("生成配对码（手动配对）", "Generate pairing code (manual)")) {
+			t.Fatalf("%s cue block: %s", l, text(v))
+		}
+	}
+	v := fx.render(t, "zh-Hans", HomeUI, st)
+	issue, _ := actionIn(gwSection(v, "反向 MCP").Items, actGWIssue)
+	res := fx.act(t, st, actGWIssue, issue.Values)
+	code, ok := fx.a.gwState.code(cue.AccountID)
+	if !ok || code.Tier != mcpgw.TierL2 || !strings.Contains(text(res.View), code.Code) || strings.Contains(res.View.State, code.Code) ||
+		!strings.HasPrefix(res.View.Title, "反向 MCP · ") || !strings.Contains(text(res.View), gwTestIssuer+"/mcp") || !strings.Contains(text(res.View), "手动配对") {
+		t.Fatalf("manual code page: %+v %s", code, text(res.View))
+	}
+
+	for _, l := range bothLocales {
+		e := fx.render(t, l, HomeUI, pageState{Page: pageAccount, Account: fx.echoID})
+		sec := gwSection(e, l.t("反向 MCP", "Reverse MCP"))
+		raw, _ := json.Marshal(sec)
+		if a, _ := actionIn(sec.Items, actGWAutoPair); a != nil {
+			t.Fatalf("echo offers automatic pairing: %s", raw)
+		}
+		if a, _ := actionIn(sec.Items, actGWIssue); a != nil {
+			t.Fatalf("echo offers a code: %s", raw)
+		}
+		if !strings.Contains(string(raw), l.t("不支持添加自定义远端 MCP 连接器", "does not support custom remote MCP connectors")) {
+			t.Fatalf("echo has no honest note: %s", raw)
+		}
+	}
+}
+
+// The account's gateway page puts one-click pairing right below the tier and above the code by hand, and says why
+// when it cannot (offline, a job running); the gateway page puts one-click pairing below the gateway's state and above
+// the accounts, with the global grant after them.
+func TestMCPGatewayOneClickPlacement(t *testing.T) {
+	fx := newGWFixture(t, true)
+	pairOrder := func(v *wire.View) (field, auto, issue int) {
+		sec := gwSection(v, "配对")
+		if sec == nil {
+			t.Fatalf("no 配对: %s", text(v))
+		}
+		field = slices.IndexFunc(sec.Items, func(c wire.Component) bool { return c.Name == fieldGWTier })
+		_, auto = actionIn(sec.Items, actGWAutoPair)
+		_, issue = actionIn(sec.Items, actGWIssue)
+		return
+	}
+	duet := pageState{Page: pageMCPGateway, Account: fx.duetID}
+	v := fx.render(t, "zh-Hans", HomeUI, duet)
+	if field, auto, issue := pairOrder(v); field < 0 || auto != field+1 || issue <= auto {
+		t.Fatalf("order tier %d auto %d issue %d: %s", field, auto, issue, text(v))
+	}
+	if !strings.Contains(text(v), `"一键自动配对"`) || strings.Contains(text(v), "在浏览器里自动配对") {
+		t.Fatalf("button title: %s", text(v))
+	}
+	if a := buttons(v)[actGWAutoPair]; len(a) != 1 || !a[0].Submit {
+		t.Fatalf("the subpage button must submit the tier: %+v", a)
+	}
+	for _, l := range bothLocales {
+		v := fx.render(t, l, AccountsUI, duet)
+		decodeChecked(t, "subpage "+string(l), v)
+		allConfirm(t, "subpage "+string(l), v)
+	}
+
+	// The gateway page: 网关状态 < 一键自动配对 < 账号 < 全局放行.
+	for _, l := range bothLocales {
+		top := fx.render(t, l, HomeUI, pageState{Page: pageMCPGateway})
+		decodeChecked(t, "top "+string(l), top)
+		allConfirm(t, "top "+string(l), top)
+		s, a, acc, g := sectionIndex(top, l.t("网关状态", "Gateway")), sectionIndex(top, l.t("一键自动配对", "Pair all automatically")),
+			sectionIndex(top, l.t("账号", "Accounts")), sectionIndex(top, l.t("全局放行 GitHub 仓库", "Grant GitHub repositories to all"))
+		if s != 0 || a != 1 || acc != 2 || g != 3 {
+			t.Fatalf("%s: status %d auto %d accounts %d grant %d", l, s, a, acc, g)
+		}
+	}
+
+	// Running: the subpage says why instead of the button; the gateway page shows the job between the state and the
+	// one-click block.
+	gate := make(chan struct{})
+	fx.gemini.gate = gate
+	fx.act(t, pageState{Page: pageMCPGateway, Account: fx.geminiID}, actGWAutoPair, map[string]string{fieldGWAccount: fx.geminiID})
+	v = fx.render(t, "zh-Hans", HomeUI, duet)
+	sec := gwSection(v, "配对")
+	why := slices.IndexFunc(sec.Items, func(c wire.Component) bool { return strings.Contains(c.Text, "已有一个自动配对正在进行") })
+	if _, auto, issue := pairOrder(v); auto >= 0 || why < 0 || why > issue {
+		t.Fatalf("running subpage: why %d issue %d: %s", why, issue, text(v))
+	}
+	top := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageMCPGateway})
+	if s, j, a, acc := sectionIndex(top, "网关状态"), sectionIndex(top, "自动配对进度"), sectionIndex(top, "一键自动配对"), sectionIndex(top, "账号"); s != 0 || j != 1 || a != 2 || acc != 3 {
+		t.Fatalf("running top: status %d job %d auto %d accounts %d", s, j, a, acc)
+	}
+	close(gate)
+	waitJob(t, fx.a.gwState)
+
+	// Offline: the subpage says why, above the code by hand.
+	if err := fx.st.TouchGatewayMeta(context.Background(), time.Now().Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	v = fx.render(t, "zh-Hans", HomeUI, duet)
+	sec = gwSection(v, "配对")
+	why = slices.IndexFunc(sec.Items, func(c wire.Component) bool {
+		return strings.Contains(c.Text, "网关离线，暂时不能一键自动配对")
+	})
+	if _, auto, issue := pairOrder(v); auto >= 0 || why < 0 || why > issue {
+		t.Fatalf("offline subpage: why %d issue %d: %s", why, issue, text(v))
+	}
+}
+
+// With a gateway, the home's and 账号's entries carry a line on it (online, paired, one-tap pairable), worded
+// differently so the two pages still never draw the same section or title.
+func TestGatewayEntrySummaryOnHomeAndAccounts(t *testing.T) {
+	fx := newGWFixture(t, true)
+	for _, l := range bothLocales {
+		home := fx.render(t, l, HomeUI, pageState{})
+		list := fx.render(t, l, AccountsUI, pageState{})
+		decodeChecked(t, "home "+string(l), home)
+		decodeChecked(t, "accounts "+string(l), list)
+		for _, v := range []*wire.View{home, list} {
+			if !strings.Contains(text(v), `"key":"gw-summary"`) || !strings.Contains(text(v), l.t("在线", "Online")) {
+				t.Fatalf("%s: no gateway summary: %s", l, text(v))
+			}
+		}
+		if !strings.Contains(text(home), l.t("0 个已连回 · 2 个可一键配对", "0 connected · 2 one-tap")) ||
+			!strings.Contains(text(list), l.t("还有 2 个账号可以一键自动配对", "2 more can pair with one tap")) {
+			t.Fatalf("%s summary counts: home %s\nlist %s", l, text(home), text(list))
+		}
+		for _, a := range sectionJSON(home) {
+			for _, b := range sectionJSON(list) {
+				if a == b {
+					t.Errorf("%s: both draw %s", l, a)
+				}
+			}
+		}
+		for _, hs := range home.Sections {
+			for _, ls := range list.Sections {
+				if hs.Title != "" && hs.Title == ls.Title {
+					t.Errorf("%s: both have a section titled %q", l, hs.Title)
+				}
+			}
+		}
+	}
+	// Offline shows in the summary.
+	if err := fx.st.TouchGatewayMeta(context.Background(), time.Now().Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if v := fx.render(t, "zh-Hans", HomeUI, pageState{}); !strings.Contains(text(v), "离线") {
+		t.Fatalf("offline summary: %s", text(v))
 	}
 }
