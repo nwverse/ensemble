@@ -183,7 +183,7 @@ func (g *Gateway) uploadTicket(ctx context.Context, c caller, raw json.RawMessag
 	return map[string]any{
 		"ticket_id":  t.TicketID,
 		"method":     "PUT",
-		"upload_url": g.issuer + "/upload/" + secret,
+		"upload_url": c.uploadBase(g.issuer) + "/upload/" + secret,
 		"expires_at": now.Add(UploadTicketTTL).UTC().Format("2006-01-02T15:04:05Z"),
 		"headers":    map[string]string{"Content-Type": "application/octet-stream", "Content-Length": fmt.Sprint(a.SizeBytes)},
 		"size_bytes": a.SizeBytes,

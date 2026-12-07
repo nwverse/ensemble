@@ -97,7 +97,7 @@ func TestMCPGatewayRunsBesideTheOwner(t *testing.T) {
 	d.listening = func(a []net.Addr) { addrCh <- a[0].String() }
 	codeCh := make(chan int, 1)
 	go func() {
-		codeCh <- runWith([]string{"mcp-gateway", "-data", root, "-listen", "127.0.0.1:0", "-issuer", "https://mcp.example.test"}, d)
+		codeCh <- runWith([]string{"mcp-gateway", "-data", root, "-listen", "127.0.0.1:0", "-issuer", "https://mcp.example.test", "-tailscale-funnel=false"}, d)
 	}()
 	var addr string
 	select {
@@ -115,8 +115,15 @@ func TestMCPGatewayRunsBesideTheOwner(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
+	// The pairing window is closed by default: the metadata is not there, like any path that does not exist.
+	if c := get("/.well-known/oauth-protected-resource"); c != 404 {
+		t.Fatalf("metadata with the window closed: %d", c)
+	}
+	if c := runWith([]string{"mcp-pair", "-data", root, "-account", "a_on", "-open-window", "5m"}, d); c != 0 {
+		t.Fatalf("mcp-pair -open-window: %d %s", c, errOut.String())
+	}
 	if c := get("/.well-known/oauth-protected-resource"); c != 200 {
-		t.Fatalf("metadata: %d", c)
+		t.Fatalf("metadata with the window open: %d", c)
 	}
 	for _, p := range []string{"/", "/v1/spaces/default/status"} {
 		if c := get(p); c != 404 {

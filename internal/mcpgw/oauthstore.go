@@ -336,15 +336,23 @@ func (s *Store) refresh(ctx context.Context, token string, now time.Time, check 
 	return out, f.Token, tx.Commit()
 }
 
-// accessToken is the live access token's family, or ErrNotFound (unknown, expired, revoked).
+// errTokenStale is an access token the gateway issued to a pairing that is still live, but which itself expired or
+// was revoked: its client holds a real credential and should refresh.
+var errTokenStale = errors.New("access token expired")
+
+// accessToken is the live access token's family; errTokenStale for an expired or revoked token of a live family,
+// ErrNotFound for anything else (unknown, or its family revoked or lapsed).
 func (s *Store) accessToken(ctx context.Context, token string, now time.Time) (Token, error) {
 	f, tokExp, _, revoked, err := s.familyByToken(ctx, s.db, hashHex(token), kindAccess)
 	if err != nil {
 		return Token{}, err
 	}
 	nowMs := now.UnixMilli()
-	if f.Revoked || revoked.Valid || nowMs >= tokExp || nowMs >= f.Expires {
+	if f.Revoked || nowMs >= f.Expires {
 		return Token{}, ErrNotFound
+	}
+	if revoked.Valid || nowMs >= tokExp {
+		return f.Token, errTokenStale
 	}
 	return f.Token, nil
 }

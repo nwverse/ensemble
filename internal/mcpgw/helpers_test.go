@@ -64,6 +64,9 @@ type env struct {
 	clock *clock
 	accts *fakeAccounts
 	dir   string
+	// keepOpen keeps the pairing window open before every request, with no budget or failure limit: the tests of
+	// everything but the window itself (window_test.go turns it off).
+	keepOpen bool
 }
 
 const testIssuer = "https://gw.example.test"
@@ -85,10 +88,20 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, gw: gw, h: gw.Handler(), store: st, clock: clk, accts: accts, dir: dir}
+	gw.windowBudget, gw.windowMaxFail = 1<<30, 1<<30
+	return &env{t: t, gw: gw, h: gw.Handler(), store: st, clock: clk, accts: accts, dir: dir, keepOpen: true}
 }
 
 func (e *env) do(r *http.Request) *httptest.ResponseRecorder {
+	if e.keepOpen {
+		if w, err := e.store.PairingWindow(context.Background(), e.clock.Now()); err != nil {
+			e.t.Fatal(err)
+		} else if !w.Open {
+			if _, err := e.store.OpenPairingWindow(context.Background(), MaxPairingWindow, WindowByOwner, false, e.clock.Now()); err != nil {
+				e.t.Fatal(err)
+			}
+		}
+	}
 	if r.RemoteAddr == "" || r.RemoteAddr == "192.0.2.1:1234" {
 		r.RemoteAddr = "192.0.2.1:1234"
 	}

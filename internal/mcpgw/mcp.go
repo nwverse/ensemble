@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -73,6 +74,15 @@ type caller struct {
 	Token
 	version string
 	modern  bool
+	issuer  string // the address the request came in on
+}
+
+// uploadBase is the address upload URLs are handed out at: the one the request came in on.
+func (c caller) uploadBase(def string) string {
+	if c.issuer != "" {
+		return c.issuer
+	}
+	return def
 }
 
 func (c caller) source(tool, field string) EnvelopeSource {
@@ -85,26 +95,45 @@ func (g *Gateway) originAllowed(r *http.Request) bool {
 	if o == "" {
 		return true
 	}
-	if strings.EqualFold(o, g.issuer) {
+	if strings.EqualFold(o, g.issuer) || strings.EqualFold(o, g.issuerFor(r)) {
 		return true
 	}
 	u, err := url.Parse(o)
 	return err == nil && u.Scheme == "https" && (u.Port() == "" || u.Port() == "443") && g.redirects[strings.ToLower(u.Hostname())]
 }
 
-// authenticate checks the bearer token: live, bound to this resource, its account usable. It writes the 401/403
-// itself when not.
-func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (Token, bool) {
-	challenge := `Bearer resource_metadata="` + g.resourceMetadataURL() + `", scope="` + TierL0.Scope() + `"`
+// bearer reads the request's bearer token: the token (ok), errTokenStale (a token of a live pairing that expired or
+// was revoked), ErrNotFound (none, or not one the gateway issued to a live pairing), or another error.
+func (g *Gateway) bearer(r *http.Request) (Token, error) {
 	auth := r.Header.Get("Authorization")
 	scheme, tok, _ := strings.Cut(auth, " ")
 	if auth == "" || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(tok) == "" {
-		w.Header().Set("WWW-Authenticate", challenge)
-		http.Error(w, "authorization required", http.StatusUnauthorized)
-		return Token{}, false
+		return Token{}, ErrNotFound
 	}
 	t, err := g.cfg.Store.accessToken(r.Context(), strings.TrimSpace(tok), g.now())
-	if err != nil || t.Resource != g.resource {
+	if err == nil && !g.ownResource(t.Resource) {
+		return Token{}, ErrNotFound
+	}
+	return t, err
+}
+
+// authenticate checks the bearer token: live, bound to one of the gateway's addresses, its account usable. It writes
+// the answer itself when not: while the pairing window is closed a request without a credential the gateway issued
+// gets the 404 of a path that does not exist (window.go); otherwise the usual 401 challenge (or 403 for a paused
+// account).
+func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (Token, bool) {
+	t, err := g.bearer(r)
+	if err != nil && !errors.Is(err, errTokenStale) && !g.window(r).Open {
+		g.hide(w, r)
+		return Token{}, false
+	}
+	challenge := `Bearer resource_metadata="` + g.resourceMetadataURL(r) + `", scope="` + TierL0.Scope() + `"`
+	if err != nil {
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", challenge)
+			http.Error(w, "authorization required", http.StatusUnauthorized)
+			return Token{}, false
+		}
 		w.Header().Set("WWW-Authenticate", challenge+`, error="invalid_token", error_description="the access token is invalid or expired"`)
 		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return Token{}, false
@@ -119,6 +148,12 @@ func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (Token, b
 
 func (g *Gateway) mcp(w http.ResponseWriter, r *http.Request) {
 	setReadDeadline(w, smallReadTimeout)
+	if _, err := g.bearer(r); err != nil && !errors.Is(err, errTokenStale) && !g.window(r).Open {
+		// No credential the gateway issued, and the pairing window is closed: there is nothing here (any method,
+		// any origin).
+		g.hide(w, r)
+		return
+	}
 	if !g.originAllowed(r) {
 		writeRPC(w, http.StatusForbidden, nil, nil, &rpcError{Code: codeInvalidRequest, Message: "origin not allowed"})
 		return
@@ -168,7 +203,7 @@ func (g *Gateway) mcp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notification := len(req.ID) == 0 || string(req.ID) == "null"
-	c := caller{Token: tok}
+	c := caller{Token: tok, issuer: g.issuerFor(r)}
 	if req.Method == "initialize" {
 		g.initialize(w, r, req, c)
 		return

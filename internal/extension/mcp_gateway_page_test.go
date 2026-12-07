@@ -359,7 +359,15 @@ func TestMCPGatewayIssueAndDisconnect(t *testing.T) {
 	if err != nil || strings.Contains(out.Text, code.Code) {
 		t.Fatalf("tool shows the code: %v %s", err, out.Text)
 	}
-	// The code signs an agent in, once.
+	// While the pairing window is closed the gateway is not there for a new agent; the code waits.
+	if signInWithCode(fx.gw.Handler(), code.Code) {
+		t.Fatal("signed in with the pairing window closed")
+	}
+	if !strings.Contains(res.Toast, "配对窗口现在关着") {
+		t.Fatalf("issue toast does not say the window is closed: %s", res.Toast)
+	}
+	// Opened on the page (without closing after the first pairing), the code signs an agent in, once.
+	fx.act(t, pageState{Page: pageMCPGateway}, actGWWindowOpen, map[string]string{fieldGWMinutes: "5", fieldGWCloseOn: "false"})
 	if !signInWithCode(fx.gw.Handler(), code.Code) || signInWithCode(fx.gw.Handler(), code.Code) {
 		t.Fatal("the code did not work exactly once")
 	}
@@ -590,6 +598,7 @@ func TestMCPGatewayStatusTool(t *testing.T) {
 	_ = fx.st.GrantRepo(ctx, fx.duetID, "octo/app", time.Now())
 	fx.act(t, pageState{Page: pageMCPGateway}, actGWIssue, map[string]string{fieldGWAccount: fx.duetID})
 	code, _ := fx.a.gwState.code(fx.duetID)
+	fx.act(t, pageState{Page: pageMCPGateway}, actGWWindowOpen, nil)
 	if !signInWithCode(fx.gw.Handler(), code.Code) {
 		t.Fatal("sign in")
 	}
@@ -631,7 +640,8 @@ func TestMCPGatewayStatusTool(t *testing.T) {
 }
 
 // gwWriteActions are the gateway's actions that change something: each asks first.
-var gwWriteActions = []string{actGWAutoPair, actGWAutoPairAll, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke}
+var gwWriteActions = []string{actGWAutoPair, actGWAutoPairAll, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke,
+	actGWWindowOpen, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault}
 
 // gwSection is the first section of v whose title starts with title, or nil.
 func gwSection(v *wire.View, title string) *wire.Section {
@@ -878,15 +888,16 @@ func TestMCPGatewayOneClickPlacement(t *testing.T) {
 		allConfirm(t, "subpage "+string(l), v)
 	}
 
-	// The gateway page: 网关状态 < 一键自动配对 < 账号 < 全局放行.
+	// The gateway page: 网关状态 < 配对窗口 < 一键自动配对 < 账号 < 对外地址 < 全局放行.
 	for _, l := range bothLocales {
 		top := fx.render(t, l, HomeUI, pageState{Page: pageMCPGateway})
 		decodeChecked(t, "top "+string(l), top)
 		allConfirm(t, "top "+string(l), top)
-		s, a, acc, g := sectionIndex(top, l.t("网关状态", "Gateway")), sectionIndex(top, l.t("一键自动配对", "Pair all automatically")),
-			sectionIndex(top, l.t("账号", "Accounts")), sectionIndex(top, l.t("全局放行 GitHub 仓库", "Grant GitHub repositories to all"))
-		if s != 0 || a != 1 || acc != 2 || g != 3 {
-			t.Fatalf("%s: status %d auto %d accounts %d grant %d", l, s, a, acc, g)
+		s, w, a, acc, f, g := sectionIndex(top, l.t("网关状态", "Gateway")), sectionIndex(top, l.t("配对窗口", "Pairing window")),
+			sectionIndex(top, l.t("一键自动配对", "Pair all automatically")), sectionIndex(top, l.t("账号", "Accounts")),
+			sectionIndex(top, l.t("对外地址", "Public address")), sectionIndex(top, l.t("全局放行 GitHub 仓库", "Grant GitHub repositories to all"))
+		if s != 0 || w != 1 || a != 2 || acc != 3 || f != 4 || g != 5 {
+			t.Fatalf("%s: status %d window %d auto %d accounts %d funnel %d grant %d", l, s, w, a, acc, f, g)
 		}
 	}
 
@@ -902,11 +913,18 @@ func TestMCPGatewayOneClickPlacement(t *testing.T) {
 		t.Fatalf("running subpage: why %d issue %d: %s", why, issue, text(v))
 	}
 	top := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageMCPGateway})
-	if s, j, a, acc := sectionIndex(top, "网关状态"), sectionIndex(top, "自动配对进度"), sectionIndex(top, "一键自动配对"), sectionIndex(top, "账号"); s != 0 || j != 1 || a != 2 || acc != 3 {
-		t.Fatalf("running top: status %d job %d auto %d accounts %d", s, j, a, acc)
+	if s, j, w, a, acc := sectionIndex(top, "网关状态"), sectionIndex(top, "自动配对进度"), sectionIndex(top, "配对窗口"), sectionIndex(top, "一键自动配对"), sectionIndex(top, "账号"); s != 0 || j != 1 || w != 2 || a != 3 || acc != 4 {
+		t.Fatalf("running top: status %d job %d window %d auto %d accounts %d", s, j, w, a, acc)
+	}
+	// The job opened the pairing window for itself, and closes it when it ends.
+	if w, _ := fx.st.PairingWindow(context.Background(), time.Now()); !w.Open || w.OpenedBy != mcpgw.WindowByAutoPair {
+		t.Fatalf("window while the job runs: %+v", w)
 	}
 	close(gate)
 	waitJob(t, fx.a.gwState)
+	if w, _ := fx.st.PairingWindow(context.Background(), time.Now()); w.Open || w.CloseReason != mcpgw.WindowClosedAutoPair {
+		t.Fatalf("window after the job: %+v", w)
+	}
 
 	// Offline: the subpage says why, above the code by hand.
 	if err := fx.st.TouchGatewayMeta(context.Background(), time.Now().Add(-10*time.Minute)); err != nil {

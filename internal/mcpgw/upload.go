@@ -23,6 +23,10 @@ import (
 // hold a URL but not the OAuth token); the bound account is checked again here.
 func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
+		if !g.window(r).Open {
+			g.hide(w, r) // only a ticket the gateway handed out shows there is anything here
+			return
+		}
 		w.Header().Set("Allow", "PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -37,6 +41,10 @@ func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
 	now := g.now()
 	t, err := g.cfg.Store.claimTicket(ctx, secret, now)
 	if errors.Is(err, ErrNotFound) {
+		if !g.window(r).Open {
+			g.hide(w, r)
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "ticket_invalid", "message": "unknown, used or expired ticket"})
 		return
 	}

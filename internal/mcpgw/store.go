@@ -196,6 +196,41 @@ var migrations = []string{
 		started_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL,
 		stopped_at INTEGER NOT NULL DEFAULT 0);`,
+	// 6: the pairing window (one row: closed until the owner opens it for a few minutes, see window.go), its audit
+	// trail, and the Tailscale Funnel the owner can switch on (one row: what the owner asked for and what the gateway
+	// did, see funnel.go).
+	`CREATE TABLE mcp_pairing_window (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		gen INTEGER NOT NULL DEFAULT 0,
+		opened_at INTEGER NOT NULL DEFAULT 0,
+		open_until INTEGER NOT NULL DEFAULT 0,
+		opened_by TEXT NOT NULL DEFAULT '',
+		close_on_pair INTEGER NOT NULL DEFAULT 0,
+		failures INTEGER NOT NULL DEFAULT 0,
+		closed_at INTEGER NOT NULL DEFAULT 0,
+		close_reason TEXT NOT NULL DEFAULT '');
+	INSERT INTO mcp_pairing_window (id) VALUES (1);
+	CREATE TABLE mcp_pairing_audit (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		at INTEGER NOT NULL,
+		event TEXT NOT NULL,
+		detail TEXT NOT NULL DEFAULT '',
+		ip TEXT NOT NULL DEFAULT '',
+		count INTEGER NOT NULL DEFAULT 1);
+	CREATE INDEX mcp_pairing_audit_at ON mcp_pairing_audit (at);
+	CREATE TABLE mcp_funnel (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		desired INTEGER NOT NULL DEFAULT 0,
+		desired_at INTEGER NOT NULL DEFAULT 0,
+		state TEXT NOT NULL DEFAULT 'off',
+		url TEXT NOT NULL DEFAULT '',
+		port INTEGER NOT NULL DEFAULT 0,
+		target TEXT NOT NULL DEFAULT '',
+		detail TEXT NOT NULL DEFAULT '',
+		checks TEXT NOT NULL DEFAULT '{}',
+		default_issuer TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL DEFAULT 0);
+	INSERT INTO mcp_funnel (id) VALUES (1);`,
 }
 
 // OpenExistingStore opens the gateway database at path only if it is there (ErrNotFound if not): Persona's extension

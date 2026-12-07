@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 )
@@ -152,11 +153,13 @@ type PairedAccount struct {
 	LastUsedAt int64 `json:"last_used_at"`
 	// ExpiresAt is when the last of them lapses without another refresh.
 	ExpiresAt int64 `json:"expires_at"`
+	// Resources are the gateway addresses (<issuer>/mcp) its live pairings were made at, sorted.
+	Resources []string `json:"resources,omitempty"`
 }
 
 // PairedAccounts lists every account with at least one live (unrevoked, unexpired) token family at now, by account.
 func (s *Store) PairedAccounts(ctx context.Context, now time.Time) ([]PairedAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT f.account_id, f.tier, f.created_at, f.expires_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT f.account_id, f.tier, f.resource, f.created_at, f.expires_at,
 		COALESCE((SELECT MAX(t.created_at) FROM mcp_tokens t WHERE t.family_id = f.family_id), f.created_at)
 		FROM mcp_token_families f WHERE f.revoked_at IS NULL AND f.expires_at > ?`, now.UnixMilli())
 	if err != nil {
@@ -165,9 +168,9 @@ func (s *Store) PairedAccounts(ctx context.Context, now time.Time) ([]PairedAcco
 	defer rows.Close()
 	by := map[string]*PairedAccount{}
 	for rows.Next() {
-		var acct, tier string
+		var acct, tier, res string
 		var created, expires, used int64
-		if err := rows.Scan(&acct, &tier, &created, &expires, &used); err != nil {
+		if err := rows.Scan(&acct, &tier, &res, &created, &expires, &used); err != nil {
 			return nil, err
 		}
 		p := by[acct]
@@ -176,6 +179,10 @@ func (s *Store) PairedAccounts(ctx context.Context, now time.Time) ([]PairedAcco
 			by[acct] = p
 		}
 		p.Families++
+		if !slices.Contains(p.Resources, res) {
+			p.Resources = append(p.Resources, res)
+			slices.Sort(p.Resources)
+		}
 		if Tier(tier).rank() > p.Tier.rank() {
 			p.Tier = Tier(tier)
 		}

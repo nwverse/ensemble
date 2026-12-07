@@ -25,6 +25,18 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.46 adds
+
+- **The reverse MCP gateway's pairing window, closed by default, and one-click Tailscale Funnel.** Like Bluetooth
+  pairing mode, new clients see nothing: while the window is closed the OAuth metadata, registration and
+  authorization page, and any `/mcp`, token or upload request without a credential the gateway issued, answer the
+  same `404` as a path that does not exist. Paired agents keep calling and refreshing. The 反向 MCP 网关 page opens
+  it for 10 (or 5, 30) minutes with a countdown, optionally closing after the first pairing; automatic pairing opens
+  and closes its own short window; failed attempts and per-address budgets close it early; openings, closings and
+  refusals (per address, once a minute) are audited. The page can also publish the gateway through Tailscale Funnel
+  (checks, `tailscale funnel --bg` on 443, 8443 or 10000, the `ts.net` address served beside the old one, made the
+  default only when the owner says so). `club_mcp_gateway_status` reports `pairing_window` and `funnel`.
+
 ## What 0.7.45 adds
 
 - **Gemini Account Linking iframe, two-hop CSP relay, client retention, and ChatGPT resume fixes (#113).**

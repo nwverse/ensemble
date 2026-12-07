@@ -60,21 +60,22 @@ func (g *Gateway) wellKnown(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	iss := g.issuerFor(r)
 	switch r.URL.Path {
 	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
 		writeJSON(w, http.StatusOK, map[string]any{
-			"resource":                 g.resource,
-			"authorization_servers":    []string{g.issuer},
+			"resource":                 iss + "/mcp",
+			"authorization_servers":    []string{iss},
 			"scopes_supported":         scopesSupported,
 			"bearer_methods_supported": []string{"header"},
 			"resource_name":            "Ensemble",
 		})
 	case "/.well-known/oauth-authorization-server":
 		writeJSON(w, http.StatusOK, map[string]any{
-			"issuer":                                         g.issuer,
-			"authorization_endpoint":                         g.issuer + "/oauth/authorize",
-			"token_endpoint":                                 g.issuer + "/oauth/token",
-			"registration_endpoint":                          g.issuer + "/oauth/register",
+			"issuer":                                         iss,
+			"authorization_endpoint":                         iss + "/oauth/authorize",
+			"token_endpoint":                                 iss + "/oauth/token",
+			"registration_endpoint":                          iss + "/oauth/register",
 			"response_types_supported":                       []string{"code"},
 			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 			"code_challenge_methods_supported":               []string{"S256"},
@@ -87,17 +88,22 @@ func (g *Gateway) wellKnown(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (g *Gateway) resourceMetadataURL() string {
-	return g.issuer + "/.well-known/oauth-protected-resource/mcp"
+func (g *Gateway) resourceMetadataURL(r *http.Request) string {
+	return g.issuerFor(r) + "/.well-known/oauth-protected-resource/mcp"
+}
+
+// pairFail counts a failed pairing attempt against the open pairing window (window.go).
+func (g *Gateway) pairFail(r *http.Request, why string) {
+	g.windowFail(r.Context(), g.window(r), why)
 }
 
 func (g *Gateway) oauth(w http.ResponseWriter, r *http.Request) {
 	setReadDeadline(w, smallReadTimeout)
 	switch r.URL.Path {
 	case "/oauth/register":
-		g.register(w, r)
+		g.pairingOnly(g.register)(w, r)
 	case "/oauth/authorize":
-		g.authorize(w, r)
+		g.pairingOnly(g.authorize)(w, r)
 	case "/oauth/token":
 		g.token(w, r)
 	default:
@@ -148,17 +154,20 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if !g.limits.allow("register:"+g.clientIP(r), registerPerHour, time.Hour, g.now()) {
 		g.log.Warn("mcp gateway: client registration rejected", "reason", "rate_limited")
+		g.pairFail(r, "register_rejected")
 		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many registrations; try again later")
 		return
 	}
 	var req registerRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxFormBytes)).Decode(&req); err != nil {
 		g.log.Warn("mcp gateway: client registration rejected", "reason", "invalid_json")
+		g.pairFail(r, "register_rejected")
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "the body must be JSON client metadata")
 		return
 	}
 	if len(req.RedirectURIs) == 0 || len(req.RedirectURIs) > maxRedirectURIs {
 		g.log.Warn("mcp gateway: client registration rejected", "reason", "invalid_redirect_uri_count", "count", len(req.RedirectURIs))
+		g.pairFail(r, "register_rejected")
 		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "one to ten redirect_uris are required")
 		return
 	}
@@ -166,6 +175,7 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		if !CheckRedirectURI(u, g.redirects) {
 			// Not a cloud agent's known callback: refused outright. Log hostname only, never paths or queries.
 			g.log.Warn("mcp gateway: client registration rejected", "reason", "redirect_host_not_allowed", "host", redirectHostForLog(u), "count", len(req.RedirectURIs))
+			g.pairFail(r, "register_rejected")
 			oauthError(w, http.StatusForbidden, "invalid_redirect_uri", "redirect URI host is not on the gateway's allow list")
 			return
 		}
@@ -176,12 +186,14 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if method != "none" && method != "client_secret_post" && method != "client_secret_basic" {
 		g.log.Warn("mcp gateway: client registration rejected", "reason", "unsupported_auth_method", "method", method)
+		g.pairFail(r, "register_rejected")
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "token_endpoint_auth_method must be none, client_secret_post or client_secret_basic")
 		return
 	}
 	for _, gt := range req.GrantTypes {
 		if gt != "authorization_code" && gt != "refresh_token" {
 			g.log.Warn("mcp gateway: client registration rejected", "reason", "unsupported_grant_type", "grant_type", gt)
+			g.pairFail(r, "register_rejected")
 			oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "only authorization_code and refresh_token grants")
 			return
 		}
@@ -189,6 +201,7 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 	for _, rt := range req.ResponseTypes {
 		if rt != "code" {
 			g.log.Warn("mcp gateway: client registration rejected", "reason", "unsupported_response_type", "response_type", rt)
+			g.pairFail(r, "register_rejected")
 			oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "only the code response type")
 			return
 		}
@@ -257,14 +270,15 @@ func canonicalResource(raw string) string {
 	return scheme + "://" + host + strings.TrimSuffix(u.EscapedPath(), "/")
 }
 
-// resourceOK is whether a client's resource parameter names this gateway: absent, the protected resource itself, or
-// the issuer's root (clients that derive the resource from the server's origin). Each is bound to g.resource.
-func (g *Gateway) resourceOK(raw string) bool {
+// resourceOK is whether a client's resource parameter names this gateway at the address the request came in on
+// (iss): absent, the protected resource itself, or the issuer's root (clients that derive the resource from the
+// server's origin). Each is bound to iss+"/mcp".
+func (g *Gateway) resourceOK(iss, raw string) bool {
 	if raw == "" {
 		return true
 	}
 	c := canonicalResource(raw)
-	return c != "" && (c == g.resource || c == g.issuer)
+	return c != "" && (c == iss+"/mcp" || c == iss)
 }
 
 // checkAuthorize validates the request. A bad client or redirect is shown on the page (never redirected to); any
@@ -290,8 +304,8 @@ func (g *Gateway) checkAuthorize(r *http.Request, p authorizeParams) (redirectOK
 		return true, "invalid_request", "PKCE with code_challenge_method=S256 is required"
 	case !pkceRe.MatchString(p.CodeChallenge) || len(p.CodeChallenge) != 43:
 		return true, "invalid_request", "code_challenge must be a base64url SHA-256"
-	case !g.resourceOK(p.Resource):
-		return true, "invalid_target", "resource must be " + g.resource
+	case !g.resourceOK(g.issuerFor(r), p.Resource):
+		return true, "invalid_target", "resource must be " + g.issuerFor(r) + "/mcp"
 	case len(p.State) > maxStateBytes:
 		return true, "invalid_request", "state is too long"
 	}
@@ -357,7 +371,7 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, desc, http.StatusBadRequest)
 				return
 			}
-			redirectWith(w, r, p.RedirectURI, map[string]string{"error": code, "error_description": desc, "state": p.State, "iss": g.issuer})
+			redirectWith(w, r, p.RedirectURI, map[string]string{"error": code, "error_description": desc, "state": p.State, "iss": g.issuerFor(r)})
 			return
 		}
 		g.renderAuthorize(w, r, p, http.StatusOK, "")
@@ -378,17 +392,19 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, desc, http.StatusBadRequest)
 				return
 			}
-			redirectWith(w, r, p.RedirectURI, map[string]string{"error": code, "error_description": desc, "state": p.State, "iss": g.issuer})
+			redirectWith(w, r, p.RedirectURI, map[string]string{"error": code, "error_description": desc, "state": p.State, "iss": g.issuerFor(r)})
 			return
 		}
 		now := g.now()
 		if !g.limits.allow("authorize:"+g.clientIP(r), authorizePer10m, 10*time.Minute, now) {
+			g.pairFail(r, "authorize_rate_limited")
 			g.renderAuthorize(w, r, p, http.StatusTooManyRequests, "尝试太多次了，请过几分钟再试。")
 			return
 		}
 		account, tier, err := g.cfg.Store.ConsumePair(r.Context(), r.PostForm.Get("pair_code"), now)
 		if err != nil {
 			if errors.Is(err, ErrPairInvalid) {
+				g.pairFail(r, "wrong_pairing_code")
 				g.renderAuthorize(w, r, p, http.StatusUnauthorized, "配对码不对、已用过或已过期。请重新生成一个。")
 				return
 			}
@@ -397,18 +413,18 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := CheckReadable(r.Context(), g.cfg.Accounts, account); err != nil {
 			redirectWith(w, r, p.RedirectURI, map[string]string{"error": "access_denied",
-				"error_description": "the account is removed, paused or its assistant control is off", "state": p.State, "iss": g.issuer})
+				"error_description": "the account is removed, paused or its assistant control is off", "state": p.State, "iss": g.issuerFor(r)})
 			return
 		}
 		authCodeValue := randomToken("egw_ac_", 32)
 		if err := g.cfg.Store.putAuthCode(r.Context(), hashHex(authCodeValue), authCode{ClientID: p.ClientID,
-			RedirectURI: p.RedirectURI, Challenge: p.CodeChallenge, Resource: g.resource, AccountID: account, Tier: tier,
+			RedirectURI: p.RedirectURI, Challenge: p.CodeChallenge, Resource: g.issuerFor(r) + "/mcp", AccountID: account, Tier: tier,
 			ExpiresAt: now.Add(AuthCodeTTL).UnixMilli()}); err != nil {
 			http.Error(w, "server error", http.StatusInternalServerError)
 			return
 		}
 		g.log.Info("mcp gateway: paired", "client", p.ClientID, "account", account, "tier", string(tier))
-		redirectWith(w, r, p.RedirectURI, map[string]string{"code": authCodeValue, "state": p.State, "iss": g.issuer})
+		redirectWith(w, r, p.RedirectURI, map[string]string{"code": authCodeValue, "state": p.State, "iss": g.issuerFor(r)})
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -449,35 +465,61 @@ func (g *Gateway) authenticateClient(r *http.Request) (Client, bool) {
 	return Client{}, false
 }
 
+// token is the token endpoint. Paired clients use it at any time to refresh, and a client that was handed an
+// authorization code while the pairing window was open redeems it even if the window closed since: both prove
+// themselves with the client's credentials and a live grant. While the window is closed, anything that does not
+// (unknown client, wrong secret, unknown, used or expired grant, another grant type, an over-budget address) is
+// answered exactly like a path that does not exist. While it is open the usual OAuth errors are given, and failed
+// code exchanges count against the window.
 func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
+	win := g.window(r)
+	grant := ""
+	fail := func(status int, code, desc string, basic bool) {
+		if !win.Open {
+			g.hide(w, r)
+			return
+		}
+		if grant != "refresh_token" {
+			g.windowFail(r.Context(), win, "token_"+code)
+		}
+		if basic {
+			w.Header().Set("WWW-Authenticate", `Basic realm="ensemble"`)
+		}
+		oauthError(w, status, code, desc)
+	}
 	if r.Method != http.MethodPost {
+		if !win.Open {
+			g.hide(w, r)
+			return
+		}
 		w.Header().Set("Allow", "POST")
 		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
 		return
 	}
 	now := g.now()
 	if !g.limits.allow("token:"+g.clientIP(r), tokenPerMinute, time.Minute, now) {
-		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many requests")
+		fail(http.StatusTooManyRequests, "invalid_request", "too many requests", false)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "bad form")
+		fail(http.StatusBadRequest, "invalid_request", "bad form", false)
 		return
 	}
+	grant = r.PostForm.Get("grant_type")
 	client, ok := g.authenticateClient(r)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", `Basic realm="ensemble"`)
-		oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+		fail(http.StatusUnauthorized, "invalid_client", "client authentication failed", true)
 		return
 	}
-	if !g.resourceOK(r.PostForm.Get("resource")) {
-		oauthError(w, http.StatusBadRequest, "invalid_target", "resource must be "+g.resource)
+	iss := g.issuerFor(r)
+	if !g.resourceOK(iss, r.PostForm.Get("resource")) {
+		fail(http.StatusBadRequest, "invalid_target", "resource must be "+iss+"/mcp", false)
 		return
 	}
 	var out issued
 	var err error
-	switch r.PostForm.Get("grant_type") {
+	switch grant {
 	case "authorization_code":
 		verifier := r.PostForm.Get("code_verifier")
 		out, _, err = g.cfg.Store.redeemCode(r.Context(), r.PostForm.Get("code"), now, func(c authCode) error {
@@ -488,33 +530,37 @@ func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
 				return errInvalidGrant
 			case !pkceRe.MatchString(verifier) || !equalHash(S256(verifier), c.Challenge):
 				return errInvalidGrant
-			case c.Resource != g.resource:
+			case !g.ownResource(c.Resource):
 				return errInvalidGrant
 			}
 			return CheckReadable(r.Context(), g.cfg.Accounts, c.AccountID)
 		})
 	case "refresh_token":
 		out, _, err = g.cfg.Store.refresh(r.Context(), r.PostForm.Get("refresh_token"), now, func(t Token) error {
-			if t.ClientID != client.ClientID || t.Resource != g.resource {
+			if t.ClientID != client.ClientID || !g.ownResource(t.Resource) {
 				return errInvalidGrant
 			}
 			return CheckReadable(r.Context(), g.cfg.Accounts, t.AccountID)
 		})
 	default:
-		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")
+		fail(http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token", false)
 		return
 	}
 	switch {
 	case errors.Is(err, errInvalidGrant):
-		oauthError(w, http.StatusBadRequest, "invalid_grant", "the grant is invalid, expired, used or revoked")
+		fail(http.StatusBadRequest, "invalid_grant", "the grant is invalid, expired, used or revoked", false)
 		return
 	case errors.Is(err, ErrAccountInactive):
+		// A live grant of an account the owner paused: the credential is real, the usual answer.
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the account is removed, paused or its assistant control is off")
 		return
 	case err != nil:
 		g.log.Warn("mcp gateway: token endpoint failed", "err", err)
 		oauthError(w, http.StatusInternalServerError, "server_error", "try again")
 		return
+	}
+	if grant == "authorization_code" {
+		g.pairedNow(r.Context())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":  out.Access,

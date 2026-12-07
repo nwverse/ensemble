@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -53,6 +54,10 @@ type Config struct {
 	// LoadGitHubTokenFile). Empty: public allowlisted repositories only. It is attached only to GET requests to
 	// GitHubAPIBase for repositories on the calling account's allowlist, and never logged.
 	GitHubToken string
+	// Tailscale is this computer's Tailscale, for the one-click Funnel (funnel.go); nil switches the Funnel off.
+	Tailscale Tailscale
+	// FunnelTarget is the local URL a Funnel publishes (the gateway's own listener, http://127.0.0.1:<port>).
+	FunnelTarget string
 }
 
 // Gateway serves the four route prefixes.
@@ -67,6 +72,13 @@ type Gateway struct {
 	log        *slog.Logger
 	extractMu  sync.Mutex // one archive unpacked at a time, so concurrent uploads cannot overrun the quota
 	gh         *ghClient  // read-only GitHub access (GET only, GitHubAPIBase only)
+	rejected   rejects    // requests turned away while the pairing window is closed, until the next AuditTick
+	// windowBudget and windowMaxFail are windowPerAddress and MaxWindowFailures (tests raise them).
+	windowBudget, windowMaxFail int
+	// funnelIssuer is the live Tailscale Funnel address the gateway also answers on ("" when off).
+	funnelIssuer  atomic.Value
+	funnelSeen    int64     // the owner's last Funnel request FunnelTick acted on (desired_at)
+	funnelChecked time.Time // when FunnelTick last looked at Tailscale
 }
 
 // CheckIssuer validates an issuer URL and returns it canonical (no trailing slash).
@@ -125,8 +137,12 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{cfg: cfg, issuer: issuer, resource: issuer + "/mcp", redirects: redirects, sessionKey: key,
-		limits: newLimiter(), now: now, log: log, gh: newGHClient(GitHubAPIBase, cfg.GitHubToken, nil)}
+		limits: newLimiter(), now: now, log: log, windowBudget: windowPerAddress, windowMaxFail: MaxWindowFailures, gh: newGHClient(GitHubAPIBase, cfg.GitHubToken, nil)}
 	g.sweepIncoming()
+	g.setFunnelIssuer("")
+	if f, err := cfg.Store.Funnel(context.Background()); err == nil && cfg.Tailscale != nil {
+		g.setFunnelIssuer(liveURL(f))
+	}
 	return g, nil
 }
 
@@ -165,8 +181,12 @@ func (g *Gateway) Issuer() string { return g.issuer }
 // Handler is the gateway's HTTP handler: the four prefixes and nothing else.
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/", g.wellKnown)
+	// Pairing-only endpoints exist only while the pairing window is open (window.go); the bare prefixes never
+	// redirect to them, so nothing tells them apart from a path that does not exist.
+	mux.HandleFunc("/.well-known/", g.pairingOnly(g.wellKnown))
+	mux.HandleFunc("/.well-known", http.NotFound)
 	mux.HandleFunc("/oauth/", g.oauth)
+	mux.HandleFunc("/oauth", http.NotFound)
 	mux.HandleFunc("/mcp", g.mcp)
 	mux.HandleFunc("/upload/", g.upload)
 	mux.HandleFunc("/upload", http.NotFound) // no redirect to /upload/

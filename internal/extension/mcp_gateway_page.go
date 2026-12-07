@@ -46,7 +46,17 @@ const (
 	actGWRepoRevoke  = "gw_repo_revoke"
 	actGWAutoPair    = "gw_autopair"
 	actGWAutoPairAll = "gw_autopair_all"
+	// The pairing window (mcpgw/window.go) and the one-click Tailscale Funnel (mcpgw/funnel.go).
+	actGWWindowOpen    = "gw_window_open"
+	actGWWindowClose   = "gw_window_close"
+	actGWFunnelOn      = "gw_funnel_on"
+	actGWFunnelOff     = "gw_funnel_off"
+	actGWFunnelDefault = "gw_funnel_default"
 )
+
+// gwActions are every action of the page (accounts.go routes them here).
+var gwActions = []string{actGWRefresh, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke, actGWAutoPair, actGWAutoPairAll,
+	actGWWindowOpen, actGWWindowClose, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault}
 
 const (
 	fieldGWAccount = "gw_account"
@@ -54,6 +64,10 @@ const (
 	fieldGWRepos   = "gw_repos"
 	fieldGWScope   = "gw_scope"
 	fieldGWRepo    = "gw_repo"
+	fieldGWMinutes = "gw_minutes"
+	fieldGWCloseOn = "gw_close_on_pair"
+	fieldGWIssuer  = "gw_issuer"
+	gwIssuerFunnel = "funnel"
 	gwScopeAll     = "__all__"
 	// gwConnectorName is the connector's default name on the agents' pages.
 	gwConnectorName = "Ensemble"
@@ -185,19 +199,64 @@ type gwAccount struct {
 	Repos    []string
 }
 
-// gwView is what the page and the tool read: the gateway's metadata, the accounts with their pairings and repositories.
+// gwView is what the page and the tool read: the gateway's metadata, the accounts with their pairings and repositories,
+// the pairing window, the Tailscale Funnel and the last day's audit.
 type gwView struct {
 	Set      bool // the database is there (the gateway ran at least once)
 	Meta     *mcpgw.GatewayMeta
 	Live     bool
 	Accounts []gwAccount
+	Window   mcpgw.PairingWindow
+	Funnel   mcpgw.FunnelState
+	Audit    mcpgw.AuditSummary
+}
+
+// issuer is the default address new pairings are given: the live Funnel's when the owner made it the default, else
+// the gateway's -issuer.
+func (v gwView) issuer() string {
+	if v.Funnel.On() && v.Funnel.DefaultIssuer == v.Funnel.URL {
+		return v.Funnel.URL
+	}
+	if v.Meta == nil {
+		return ""
+	}
+	return v.Meta.Issuer
 }
 
 func (v gwView) mcpURL() string {
 	if v.Meta == nil {
 		return ""
 	}
+	if iss := v.issuer(); iss != v.Meta.Issuer {
+		return iss + "/mcp"
+	}
 	return v.Meta.MCPURL()
+}
+
+// funnelDefault says whether the Funnel address is the default.
+func (v gwView) funnelDefault() bool { return v.Meta != nil && v.issuer() != v.Meta.Issuer }
+
+// needsRepair are the paired accounts none of whose live pairings were made at issuer: switching the default to
+// issuer leaves them connected where they are, and they need pairing again to use issuer.
+func (v gwView) needsRepair(issuer string) []gwAccount {
+	var out []gwAccount
+	for _, ga := range v.Accounts {
+		if ga.Paired != nil && !slices.Contains(ga.Paired.Resources, issuer+"/mcp") {
+			out = append(out, ga)
+		}
+	}
+	return out
+}
+
+// pairedAt are the paired accounts with a live pairing made at issuer.
+func (v gwView) pairedAt(issuer string) []gwAccount {
+	var out []gwAccount
+	for _, ga := range v.Accounts {
+		if ga.Paired != nil && slices.Contains(ga.Paired.Resources, issuer+"/mcp") {
+			out = append(out, ga)
+		}
+	}
+	return out
 }
 
 // readGW reads the gateway's view. A missing database is not an error (Set false).
@@ -235,6 +294,15 @@ func readGW(ctx context.Context, club *core.Club, gw gwStore, now time.Time) (gw
 			for _, r := range list {
 				repos[r.AccountID] = append(repos[r.AccountID], r.Repo)
 			}
+		}
+		if w, err := st.PairingWindow(ctx, now); err == nil {
+			out.Window = w
+		}
+		if f, err := st.Funnel(ctx); err == nil {
+			out.Funnel = f
+		}
+		if a, err := st.PairingAudit(ctx, now.Add(-24*time.Hour)); err == nil {
+			out.Audit = a
 		}
 	}
 	for _, a := range status.Accounts {
@@ -481,6 +549,8 @@ func (a *accounts) mcpGatewayView(ctx context.Context, r *ext.UIRequest, l lang,
 	job := a.gwState.snapshot()
 	if job.Running {
 		v.RefreshAfter = 5
+	} else if view.Window.Open || view.Funnel.State == mcpgw.FunnelPending {
+		v.RefreshAfter = 30 // the window's countdown, the Funnel's outcome
 	}
 	var sections []wire.Section
 	status := wire.Section{Title: l.t("网关状态", "Gateway")}
@@ -531,11 +601,12 @@ func (a *accounts) mcpGatewayView(ctx context.Context, r *ext.UIRequest, l lang,
 	// it is on the first screen of a phone; the global grant follows the accounts.
 	set := view.Set && view.Meta != nil
 	if set {
-		sections = append(sections, a.gwAutoPairSection(l, view, job.Running))
+		// The pairing window first: new pairings, by hand or automatic, start there.
+		sections = append(sections, a.gwWindowSection(l, c, view), a.gwAutoPairSection(l, view, job.Running))
 	}
 	sections = append(sections, a.gwAccountsSection(l, c, at, view))
 	if set {
-		sections = append(sections, a.gwGlobalGrantSection(l, view))
+		sections = append(sections, a.gwFunnelSection(l, c, view), a.gwGlobalGrantSection(l, view))
 	}
 	v.Sections = sections
 	return v
@@ -741,6 +812,13 @@ func (a *accounts) gwAccountSections(l lang, c clock, view gwView, ga gwAccount,
 				"One use, shown only here. Enter it on the authorization page the agent opens when connecting to Ensemble.")})
 	}
 	pair.Items = append(pair.Items, wire.Component{Type: "row", Title: l.t("连接地址", "Server URL"), Value: view.mcpURL()})
+	if view.Window.Open {
+		pair.Items = append(pair.Items, wire.Component{Type: "row", Title: l.t("配对窗口", "Pairing window"),
+			Badge: &wire.Badge{Text: l.t("开放中", "Open"), Tone: wire.ToneCaution}, Value: c.at(l, view.Window.OpenUntil) + l.t("关闭", "")})
+	} else {
+		pair.Items = append(pair.Items, wire.Component{Type: "text", Text: l.t("配对窗口关着：用配对码手动配对前，先在反向 MCP 网关页「开启配对」（一键自动配对会自己开关）。",
+			"Pairing is closed: before pairing by hand with a code, open it on the reverse MCP gateway page (automatic pairing opens and closes it by itself).")})
+	}
 	if ga.Eligible {
 		pair.Items = append(pair.Items,
 			wire.Component{Type: "field", Name: fieldGWTier, Label: l.t("权限档位", "Tier"), Kind: wire.FieldKindChoice, Choices: tierChoices(l), Value: string(mcpgw.TierL2)})
@@ -836,6 +914,13 @@ func (a *accounts) gwAction(ctx context.Context, r *ext.UIRequest, l lang, st pa
 	if gst == nil || view.Meta == nil {
 		return refuse(l.t("反向 MCP 网关还没有运行过：先在电脑上启动 personal-agent-club mcp-gateway", "The reverse MCP gateway has not run yet: start personal-agent-club mcp-gateway first"))
 	}
+	if msg, tone, ok, err := a.gwWindowAction(actionReq{ctx: ctx, l: l, now: now, loc: a.clock(r).loc, action: r.Action,
+		values: r.Values}, view, gst); ok {
+		if err != nil {
+			return refuse(reason(l, err, ""))
+		}
+		return note(msg, tone)
+	}
 	account := strings.TrimSpace(r.Values[fieldGWAccount])
 	if account == "" {
 		account = st.Account
@@ -864,6 +949,9 @@ func (a *accounts) gwAction(ctx context.Context, r *ext.UIRequest, l lang, st pa
 		a.gwState.setCode(account, gwCode{Code: t.Code, Tier: t.Tier, Expires: t.ExpiresAt})
 		st.Page, st.Account = pageMCPGateway, account
 		msg := l.t("配对码已生成，10 分钟内有效、只能用一次", "Pairing code generated: one use, 10 minutes")
+		if !view.Window.Open {
+			msg += l.t("。配对窗口现在关着：在反向 MCP 网关页「开启配对」后，Agent 才能连上来", ". Pairing is closed now: open it on the reverse MCP gateway page before the agent connects")
+		}
 		if !view.Live {
 			msg += l.t("（网关现在离线，要等它在线才能用）", " (the gateway is offline now; it works once it is back)")
 		}
@@ -985,10 +1073,13 @@ func (a *accounts) startGWJob(view gwView, targets []gwAccount, tier mcpgw.Tier)
 		g.job.Rows = append(g.job.Rows, gwRow{AccountID: t.Acct.AccountID, Name: accountTitle("zh", t.Acct), State: "queued", At: g.now()})
 	}
 	g.mu.Unlock()
-	issuer := view.Meta.Issuer
+	issuer := view.issuer()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*gwPairPerAccount)
 	go func() {
 		defer cancel()
+		// The job opens the pairing window for itself, one account at a time, and closes it when done (restoring a
+		// window the owner had open, if it has time left).
+		win := &gwJobWindow{a: a}
 		defer func() {
 			g.mu.Lock()
 			g.job.Running, g.job.Finished = false, g.now()
@@ -998,11 +1089,13 @@ func (a *accounts) startGWJob(view gwView, targets []gwAccount, tier mcpgw.Tier)
 				changed()
 			}
 		}()
+		defer win.done() // before the job reads finished
 		for _, t := range targets {
 			if ctx.Err() != nil {
 				g.setRow(gwRow{AccountID: t.Acct.AccountID, Name: accountTitle("zh", t.Acct), State: string(provider.MCPPairFailed), Detail: "timeout"})
 				continue
 			}
+			win.open()
 			a.runGWPair(ctx, issuer, t, tier)
 		}
 	}()
@@ -1040,7 +1133,7 @@ func (a *accounts) runGWPair(ctx context.Context, issuer string, t gwAccount, ti
 	// provider.RunMCPAutoPair) and the gateway is still the one at this issuer, live.
 	mint := func(mctx context.Context) (string, func(), error) {
 		m, err := gst.GatewayMeta(mctx)
-		if err != nil || !m.Live(g.now()) || provider.OriginOf(m.Issuer) != issuerOrigin {
+		if err != nil || !m.Live(g.now()) || provider.OriginOf(gwIssuerOf(mctx, gst, m)) != issuerOrigin {
 			return "", nil, errors.New("the gateway is offline or its address changed")
 		}
 		ticket, err := gst.IssuePair(mctx, id, tier, g.now())
@@ -1094,4 +1187,70 @@ func (a *accounts) runGWPair(ctx context.Context, issuer string, t gwAccount, ti
 		case <-time.After(g.confirmEvery):
 		}
 	}
+}
+
+// gwIssuerOf is the default address for new pairings as the database says now (gwView.issuer).
+func gwIssuerOf(ctx context.Context, gst *mcpgw.Store, m mcpgw.GatewayMeta) string {
+	v := gwView{Meta: &m}
+	if f, err := gst.Funnel(ctx); err == nil {
+		v.Funnel = f
+	}
+	return v.issuer()
+}
+
+// gwJobWindow is the pairing window an automated pairing job opens for itself.
+type gwJobWindow struct {
+	a    *accounts
+	prev mcpgw.PairingWindow // the window before the job, read once
+	read bool
+	gen  int64 // the job's own window
+}
+
+// gwJobWindowFor is how long one account's window stays open: its pairing and the check after, with room to spare.
+const gwJobWindowFor = gwPairPerAccount + gwConfirmWait + 30*time.Second
+
+// open opens (or extends) the job's window for the next account.
+func (w *gwJobWindow) open() {
+	gst, _, err := w.a.gw.store()
+	if err != nil {
+		return
+	}
+	ctx := context.Background()
+	now := w.a.gwState.now()
+	if !w.read {
+		if p, err := gst.PairingWindow(ctx, now); err == nil {
+			w.prev = p
+		}
+		w.read = true
+	}
+	until := now.Add(gwJobWindowFor)
+	if w.prev.Open && time.UnixMilli(w.prev.OpenUntil).After(until) {
+		until = time.UnixMilli(w.prev.OpenUntil)
+	}
+	if nw, err := gst.OpenPairingWindowUntil(ctx, until, mcpgw.WindowByAutoPair, false, now); err == nil {
+		w.gen = nw.Gen
+	}
+}
+
+// done closes the job's window as soon as the job ends, or gives back the owner's window it replaced while that one
+// still has time left. A window someone opened since is left alone.
+func (w *gwJobWindow) done() {
+	if w.gen == 0 {
+		return
+	}
+	gst, _, err := w.a.gw.store()
+	if err != nil {
+		return
+	}
+	ctx := context.Background()
+	now := w.a.gwState.now()
+	cur, err := gst.PairingWindow(ctx, now)
+	if err != nil || cur.Gen != w.gen {
+		return
+	}
+	if w.prev.Open && w.prev.OpenedBy != mcpgw.WindowByAutoPair && time.UnixMilli(w.prev.OpenUntil).After(now) {
+		_, _ = gst.OpenPairingWindowUntil(ctx, time.UnixMilli(w.prev.OpenUntil), w.prev.OpenedBy, w.prev.CloseOnPair, now)
+		return
+	}
+	_, _ = gst.ClosePairingWindowGen(ctx, w.gen, mcpgw.WindowClosedAutoPair, now)
 }

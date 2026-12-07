@@ -1838,7 +1838,8 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 	switch r.Action {
 	case actRepoCheck, actRepoBind, actRepoAuthorize, actRepoResume, actRepoRefresh:
 		return a.repoAction(ctx, r, l, st)
-	case actGWRefresh, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke, actGWAutoPair, actGWAutoPairAll:
+	case actGWRefresh, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke, actGWAutoPair, actGWAutoPairAll,
+		actGWWindowOpen, actGWWindowClose, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault:
 		return a.gwAction(ctx, r, l, st)
 	case actSync:
 		// club.accounts.sync answers ok whether or not the sync worked (a failure is kept on the account), so the

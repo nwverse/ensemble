@@ -206,6 +206,70 @@ the extension runs without network. An approved proposal is carried out by the o
   (`ensemble_inbox_pull`, `ensemble_context_get` and the three GitHub reads); every tool that writes, and `/upload/`,
   is refused.
 
+## Pairing window (closed by default)
+
+Like Bluetooth pairing mode, the gateway is invisible to new clients unless the owner opens a pairing window
+(`internal/mcpgw/window.go`, schema 6 `mcp_pairing_window`). While it is closed:
+
+- the endpoints only a new pairing needs — `/.well-known/*` (both metadata documents, and every other well-known
+  path), `/oauth/register` and `/oauth/authorize`, in every method — answer exactly like a path that does not exist:
+  the same `404`, the same headers, the same body (`http.NotFound`). The bare `/.well-known` and `/oauth` do not
+  redirect either.
+- `/mcp`, `/oauth/token` and `/upload/` answer the same `404` to any request without a credential the gateway issued:
+  no bearer token, a forged or unknown one, a token of a revoked or lapsed pairing, an unknown client, a wrong client
+  secret, an unknown, used or expired refresh token or authorization code, or another grant type. No `401`, no
+  `WWW-Authenticate`.
+- paired clients are not affected: a live access token reaches `/mcp`; a client's own credentials with its refresh
+  token (or an authorization code minted while the window was open) reach `/oauth/token`. An access token that the
+  gateway issued to a pairing that is still live, but which itself expired, still gets the usual `401` challenge so
+  its client knows to refresh: only a holder of a once-valid token sees it. A paused account's live grant still gets
+  its `invalid_grant` / `403`.
+
+The owner opens it on the 反向 MCP 网关 page (*开启配对*, behind a confirmation: 10 minutes by default, or 5 or 30;
+optionally closing as soon as one account pairs) and the page counts down; `mcp-pair -open-window 10m` opens it from
+the shell. Automatic pairing opens a short window of its own for each account (`auto_pair`, 4½ minutes at most) and
+closes it the moment the job ends, giving back an owner's window it replaced if that one still has time left. While
+open, each address may send the pairing endpoints at most 40 requests per window (`429` after that), and every failed
+attempt — a wrong pairing code, a refused registration, a failed code exchange, an over-budget address — counts:
+10 close the window early (`too_many_failures`). A window always ends after at most 30 minutes.
+
+Opening, closing (with the reason: `expired`, `owner`, `paired`, `too_many_failures`, `auto_pair_done`) and the
+requests turned away while closed go to `mcp_pairing_audit` and the gateway's log. Refusals are counted per address in
+memory and written once a minute, one row per address with its count (and one log line for all of them), never one per
+request; rows older than 30 days are pruned. `club_mcp_gateway_status` reports `pairing_window` (`open` / `closed`),
+`pairing_window_closes_at` or `pairing_window_closed_at` with the reason, and the last 24 hours' sums.
+
+## One-click Tailscale Funnel
+
+The 反向 MCP 网关 page can publish the gateway through Tailscale Funnel instead of (or beside) a server and domain of
+the owner's own (`internal/mcpgw/funnel.go`, `mcp_funnel`). The extension, sandboxed without network, cannot reach
+`tailscaled`; it only writes what the owner asked for (*通过 Tailscale Funnel 对外* / *关闭 Tailscale Funnel*, each
+behind a confirmation) into `mcp-gateway.db`, and `mcp-gateway` (with `-tailscale-funnel`, on by default) does it
+within five seconds:
+
+- It checks, read-only, that `tailscale` is installed and signed in (`BackendState` `Running`), that the node has the
+  `https` capability and a certificate domain for its own name, that the tailnet policy gives it the `funnel` node
+  attribute, and which Funnel ports (443, 8443, 10000, from `funnel-ports`) are allowed. It picks the first of them
+  where this node's own name serves nothing yet (or already serves exactly the gateway's listener); entries under
+  other host names are left alone. These checks run every minute, so the page can show what is missing before the
+  owner switches it on.
+- It runs `tailscale funnel --bg --yes --https=<port> http://127.0.0.1:<listen port>` and records
+  `https://<node>.<tailnet>.ts.net[:port]`. Off runs `tailscale funnel --yes --https=<port> off`, only when that port
+  still serves the gateway's own listener.
+- It never changes the tailnet's settings. What is missing is shown as the owner's steps: enable MagicDNS and HTTPS
+  Certificates in the admin console's DNS page; add `{"target": [...], "attr": ["funnel"]}` under `nodeAttrs` in the
+  policy; free a Funnel port.
+
+Once on, the gateway answers on both addresses: each request's issuer, metadata, authorization codes and upload URLs
+follow the `Host` it came in on, and tokens of either address are accepted on both. The default address — the one the
+page shows, codes are meant for and automatic pairing uses — stays the `-issuer` until the owner makes the Funnel
+address the default (*设为默认地址*); the confirmation names the paired accounts still connected at the old address
+(they keep working there and need pairing again only to move). Switching the Funnel off puts the default back.
+`ts.net` certificates go to Certificate Transparency logs, so the address is scanned like any other: the pairing
+window and the 404s apply the same on it. `club_mcp_gateway_status` reports `funnel.state` (`on` / `off`), the
+request and its progress, the URL, whether it is the default, what is missing, `public_url` / `mcp_url` and every
+address, and for each account the addresses it is paired at and whether it needs pairing again for the default.
+
 ## Running it
 
 ```sh
@@ -246,7 +310,10 @@ sandboxed without network: it learns everything from `mcp-gateway.db`.
 - **Repositories.** Grant one or more `owner/name` entries to one account, or to every account that can pair or is
   paired (*Grant to all accounts*). Every entry goes through `mcpgw.CanonicalRepo`; one malformed entry (a URL, a
   wildcard, a token, `..`) refuses the whole grant. Each granted repository has a one-tap remove (`Store.RevokeRepo`).
-- **Every change asks first** (`Action.Confirm`): codes, disconnects, grants, removals and automatic pairing.
+- **Pairing window and Tailscale Funnel.** See above: opening the window, switching the Funnel and changing the
+  default address.
+- **Every change asks first** (`Action.Confirm`): codes, disconnects, grants, removals, automatic pairing, opening
+  the pairing window, the Funnel switch and the default address.
 
 ### Automatic pairing in the owner's browser
 

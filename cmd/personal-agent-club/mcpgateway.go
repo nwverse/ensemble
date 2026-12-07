@@ -40,6 +40,7 @@ func runMCPGateway(args []string, d deps) int {
 	fs.Var(&extra, "allow-redirect-host", "an extra exact OAuth redirect host to accept in client registration (repeatable)")
 	var proxies stringList
 	fs.Var(&proxies, "trusted-proxy", "a reverse proxy address or CIDR whose X-Forwarded-For is believed for rate limits (repeatable; default none: the header is ignored)")
+	funnel := fs.Bool("tailscale-funnel", true, "let the owner switch on a Tailscale Funnel for the gateway from Ensemble's page (the gateway runs the tailscale command; it never changes the tailnet's settings)")
 	tokenFile := fs.String("github-ro-token-file", "", "optional file holding a read-only fine-grained GitHub token (github_pat_...) for private allowlisted repositories: a regular file, mode 0600 or stricter, owned by the data directory's owner (default none: public repositories only)")
 	if code, ok := parse(fs, args); !ok {
 		return code
@@ -100,6 +101,16 @@ func runMCPGateway(args []string, d deps) int {
 		fmt.Fprintln(d.stderr, "mcp-gateway:", err)
 		return 1
 	}
+	// The Funnel publishes this very listener, at a loopback address (a wildcard listen is reached at 127.0.0.1).
+	if *funnel {
+		if tcp, ok := ln.Addr().(*net.TCPAddr); ok {
+			host := "127.0.0.1"
+			if tcp.IP.IsLoopback() && tcp.IP.To4() == nil {
+				host = "[::1]"
+			}
+			gw.SetFunnel(mcpgw.TailscaleCLI{}, fmt.Sprintf("http://%s:%d", host, tcp.Port))
+		}
+	}
 	// No server-wide ReadTimeout: the handlers set their own body deadlines (60 s for /mcp and /oauth, 10 minutes for
 	// an upload), so a slow client cannot hold a connection or a claimed upload ticket open indefinitely.
 	srv := &http.Server{Handler: gw.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute,
@@ -122,6 +133,11 @@ func runMCPGateway(args []string, d deps) int {
 		gw.RunHeartbeat(hbCtx, mcpgw.HeartbeatEvery)
 	}()
 	defer func() { hbStop(); <-hbDone }()
+	// The pairing window's audit (a window that ran out, the requests turned away while closed) and the Funnel.
+	bgDone := make(chan struct{}, 2)
+	go func() { gw.RunAudit(hbCtx, time.Minute); bgDone <- struct{}{} }()
+	go func() { gw.RunFunnel(hbCtx, 5*time.Second); bgDone <- struct{}{} }()
+	defer func() { hbStop(); <-bgDone; <-bgDone }()
 	log.Info("mcp gateway listening", "addr", ln.Addr().String(), "issuer", gw.Issuer(), "resource", gw.Resource(),
 		"github_read_token", ghToken != "")
 	if d.listening != nil {
@@ -143,6 +159,7 @@ func runMCPPair(args []string, d deps) int {
 	account := fs.String("account", "", "the account the connecting agent acts as (see `accounts`)")
 	tierName := fs.String("tier", string(mcpgw.TierL0), "L0 (inbox, context, status), L1 (+ artifacts) or L2 (+ hand-off requests)")
 	asJSON := fs.Bool("json", false, "print the ticket as JSON")
+	window := fs.Duration("open-window", 0, "also open the gateway's pairing window for this long (5m to 30m; default 0: leave it as it is; the gateway answers 404 to new clients while it is closed)")
 	var repos stringList
 	fs.Var(&repos, "repo", "a GitHub repository owner/name to put on the account's allowlist (repeatable; default none: no repository is reachable)")
 	if code, ok := parse(fs, args); !ok {
@@ -198,6 +215,15 @@ func runMCPPair(args []string, d deps) int {
 	if err != nil {
 		fmt.Fprintln(d.stderr, "mcp-pair:", err)
 		return 1
+	}
+	if *window > 0 {
+		if _, err := st.OpenPairingWindow(context.Background(), *window, mcpgw.WindowByCLI, true, time.Now()); err != nil {
+			fmt.Fprintln(d.stderr, "mcp-pair: -open-window:", err)
+			return 1
+		}
+	}
+	if w, err := st.PairingWindow(context.Background(), time.Now()); err == nil && !w.Open {
+		fmt.Fprintln(d.stderr, "mcp-pair: note: the pairing window is closed, so the agent cannot reach the gateway's sign-in yet: open it on Ensemble's reverse MCP gateway page, or run again with -open-window 10m")
 	}
 	if *asJSON {
 		enc := json.NewEncoder(d.stdout)
