@@ -41,6 +41,8 @@ import (
 //   - The model picker (button aria-haspopup=menu, aria-label 「选择 ChatGPT 模型」) carries the selected model's slug
 //     as data-model-selection-label. In chat mode chatgpt.com/?model=<slug> selects a chat model (and the chat
 //     mode); in Work mode the model is one of the picker's menuitemradio rows, by title.
+//   - Deep Research is not a model of the picker but a tool of the chat composer (its "+" menu, 深度研究 / Deep
+//     research), shown as a pill in the composer once selected: chosen there, never by ?model=.
 type chatgptSite struct {
 	work bool
 }
@@ -160,8 +162,16 @@ const (
 	chatgptListBackoffMax = 60 * time.Minute
 	// chatgptLookups is how many conversations not seen yet a sync reads to learn their origin, one every 1.5 s.
 	chatgptLookups = 3
-	// chatgptReadCooldown is how long the login's background reads ask nothing after one was throttled.
-	chatgptReadCooldown = 2 * time.Minute
+	// chatgptReadCooldown is how long the login's background reads ask nothing after one was throttled; each
+	// throttle in a row doubles it, up to chatgptReadCooldownMax, and a read that goes through resets it.
+	chatgptReadCooldown    = 2 * time.Minute
+	chatgptReadCooldownMax = 30 * time.Minute
+	// The login's background conversation reads (a session's messages, a sidebar conversation's origin), whichever
+	// entry asks, are paced by a bucket of chatgptReadBurst reads refilled one every chatgptReadEvery: two entries
+	// syncing many old conversations at once otherwise read them back to back and trip ChatGPT's throttle, which
+	// then also refuses the owner's starts (their model list read).
+	chatgptReadBurst = 4
+	chatgptReadEvery = 15 * time.Second
 	// chatgptSeenMax is how many conversations a computer's login keeps known, chatgptSessionsMax how many an entry
 	// lists (the newest).
 	chatgptSeenMax     = 200
@@ -177,6 +187,18 @@ type chatgptListGate struct {
 	// cool is when the login's reads may go again after one was throttled (chatgptReadCooldown): meanwhile its
 	// background reads ask nothing, so the burst that tripped the throttle does not keep it tripped.
 	cool map[string]time.Time
+	// strikes is how many throttles in a row the login met (its cooldown doubles with each).
+	strikes map[string]int
+	// bucket is the login's background read budget (chatgptReadBurst, chatgptReadEvery).
+	bucket map[string]*chatgptBucket
+	// models is the last model list each entry read (listModels), per login and mode: a start resolves the model
+	// asked for from it without reading the throttled model list again.
+	models map[string][]provider.ModelOption
+}
+
+type chatgptBucket struct {
+	tokens float64
+	at     time.Time
 }
 
 type chatgptListState struct {
@@ -187,7 +209,8 @@ type chatgptListState struct {
 }
 
 func newChatGPTListGate() *chatgptListGate {
-	return &chatgptListGate{m: map[string]*chatgptListState{}, seen: map[string]map[string]chatgptConvItem{}, cool: map[string]time.Time{}}
+	return &chatgptListGate{m: map[string]*chatgptListState{}, seen: map[string]map[string]chatgptConvItem{}, cool: map[string]time.Time{},
+		strikes: map[string]int{}, bucket: map[string]*chatgptBucket{}, models: map[string][]provider.ModelOption{}}
 }
 
 // credKey is the computer, browser and profile cred names: one login's conversations.
@@ -243,11 +266,72 @@ func (g *chatgptListGate) cooling(ck string, now time.Time) bool {
 	return now.Before(g.cool[ck])
 }
 
-// throttled starts the login's read cooldown.
+// throttled starts the login's read cooldown, doubled for each throttle in a row (chatgptReadCooldownMax at most),
+// and empties its read budget.
 func (g *chatgptListGate) throttled(ck string, now time.Time) {
 	g.mu.Lock()
-	g.cool[ck] = now.Add(chatgptReadCooldown)
+	defer g.mu.Unlock()
+	g.strikes[ck]++
+	d := chatgptReadCooldown
+	for i := 1; i < g.strikes[ck] && d < chatgptReadCooldownMax; i++ {
+		d *= 2
+	}
+	g.cool[ck] = now.Add(min(d, chatgptReadCooldownMax))
+	g.bucket[ck] = &chatgptBucket{tokens: 0, at: now}
+}
+
+// eased says a read of the login went through: the next throttle starts its cooldown afresh.
+func (g *chatgptListGate) eased(ck string) {
+	g.mu.Lock()
+	delete(g.strikes, ck)
 	g.mu.Unlock()
+}
+
+// take grants up to n of the login's background reads now (0 when its budget is spent).
+func (g *chatgptListGate) take(ck string, now time.Time, n int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	b := g.bucket[ck]
+	if b == nil {
+		b = &chatgptBucket{tokens: chatgptReadBurst, at: now}
+		g.bucket[ck] = b
+	}
+	if now.After(b.at) {
+		b.tokens = min(float64(chatgptReadBurst), b.tokens+float64(now.Sub(b.at))/float64(chatgptReadEvery))
+		b.at = now
+	}
+	got := min(n, int(b.tokens))
+	if got < 0 {
+		got = 0
+	}
+	b.tokens -= float64(got)
+	return got
+}
+
+// refund gives back n reads granted but not made.
+func (g *chatgptListGate) refund(ck string, n int) {
+	if n <= 0 {
+		return
+	}
+	g.mu.Lock()
+	if b := g.bucket[ck]; b != nil {
+		b.tokens = min(float64(chatgptReadBurst), b.tokens+float64(n))
+	}
+	g.mu.Unlock()
+}
+
+// keepModels remembers the models mode offers the login at ck.
+func (g *chatgptListGate) keepModels(ck, mode string, models []provider.ModelOption) {
+	g.mu.Lock()
+	g.models[ck+"\x00"+mode] = slices.Clone(models)
+	g.mu.Unlock()
+}
+
+// modelsOf is the models last read for the login at ck in mode (nil when none was read yet).
+func (g *chatgptListGate) modelsOf(ck, mode string) []provider.ModelOption {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.models[ck+"\x00"+mode])
 }
 
 // known is the login's conversations at ck, newest first.
@@ -270,6 +354,12 @@ func (g *chatgptListGate) known(ck string) []chatgptConvItem {
 // chatgptReadLimited is a list that could not be read for ChatGPT's list throttle: a read's limit, not the account's.
 func chatgptReadLimited() error {
 	return &provider.Error{Code: provider.CodeRateLimited, HTTPStatus: 429, Retryable: true, ReadLimit: true}
+}
+
+// chatgptReadDeferred is a read this adapter did not make (cause "cooling" after a throttle, "paced" past the read
+// budget): no request went out, so no HTTP status, and like a throttle it is a read's limit, not the account's.
+func chatgptReadDeferred(cause string) error {
+	return &provider.Error{Code: provider.CodeRateLimited, Retryable: true, ReadLimit: true, Cause: cause}
 }
 
 // chatgptSidebarJS defines __cgptSidebar(): the conversations the page's own sidebar links to, as {id, title}.
@@ -316,6 +406,7 @@ func (c chatgptSite) listSessions(ctx context.Context, a *Adapter, credential st
 		}
 		return nil, chatgptReadLimited()
 	}
+	lookups := a.lists.take(ck, now, chatgptLookups)
 	known := a.lists.known(ck)
 	knownIDs := make([]string, 0, len(known))
 	for _, it := range known {
@@ -328,13 +419,15 @@ func (c chatgptSite) listSessions(ctx context.Context, a *Adapter, credential st
 		Looked    []chatgptConvItem `json:"looked"`
 		// LookupLimited says a sidebar conversation's read was throttled.
 		LookupLimited bool `json:"lookupLimited"`
+		// Tried is how many sidebar conversations were read (the rest of the granted reads are given back).
+		Tried int `json:"tried"`
 	}
 	filter := "&exclude_conversation_origin=tpp"
 	if c.work {
 		filter = "&conversation_origin=tpp"
 	}
 	script := dotsScript(dotsOrigin+"/", map[string]any{"limit": chatgptListLimit, "filter": filter, "list": doList,
-		"known": knownIDs, "lookups": chatgptLookups}, chatgptSidebarJS+`
+		"known": knownIDs, "lookups": lookups}, chatgptSidebarJS+`
     const s = await __session();
     const conv = i => ({ id: String(i.id || i.conversation_id || ""), title: String(i.title || ""), origin: String(i.conversation_origin || ""), update_time: String(i.update_time || ""), temporary: !!i.is_temporary_chat });
     let items = [], listError = "";
@@ -351,10 +444,11 @@ func (c chatgptSite) listSessions(ctx context.Context, a *Adapter, credential st
     const have = new Set([...(ARGS.known || []), ...items.map(i => i.id)]);
     const looked = [];
     await __cgptSidebarReady();
-    let lookupLimited = false;
+    let lookupLimited = false, tried = 0;
     for (const b of __cgptSidebar()) {
-      if (have.has(b.id) || looked.length >= ARGS.lookups) continue;
-      if (looked.length) await new Promise(r => setTimeout(r, 1500));
+      if (have.has(b.id) || tried >= ARGS.lookups) continue;
+      if (tried) await new Promise(r => setTimeout(r, 1500));
+      tried++;
       try {
         const j = await __api(s, "/backend-api/conversation/" + encodeURIComponent(b.id));
         const ut = typeof j.update_time === "number" ? new Date(j.update_time * 1000).toISOString() : String(j.update_time || "");
@@ -365,17 +459,21 @@ func (c chatgptSite) listSessions(ctx context.Context, a *Adapter, credential st
         if (m === "http 429") { lookupLimited = true; break; }
       }
     }
-    return { items, listError, looked, lookupLimited };
+    return { items, listError, looked, lookupLimited, tried };
 `)
 	if err := a.run(ctx, credential, script, &r); err != nil {
+		a.lists.refund(ck, lookups)
 		return nil, err
 	}
+	a.lists.refund(ck, lookups-min(max(r.Tried, len(r.Looked)), lookups))
 	if err := dotsReadError(r.Error); err != nil {
 		return nil, err
 	}
 	a.lists.learn(ck, r.Looked)
 	if r.LookupLimited || r.ListError == "http 429" {
 		a.lists.throttled(ck, now)
+	} else if len(r.Looked) > 0 || (doList && r.ListError == "") {
+		a.lists.eased(ck)
 	}
 	switch {
 	case !doList:
@@ -494,8 +592,14 @@ func (c chatgptSite) listMessages(ctx context.Context, a *Adapter, credential st
 		limit = 50
 	}
 	ck := chatgptCredKey(credential)
-	if a.lists.cooling(ck, a.clock()) {
-		return provider.RemotePage{}, chatgptReadLimited()
+	now := a.clock()
+	if a.lists.cooling(ck, now) {
+		return provider.RemotePage{}, chatgptReadDeferred("cooling")
+	}
+	if a.lists.take(ck, now, 1) == 0 {
+		// The login's read budget is spent for now (both entries' syncs share it): this session waits its next turn
+		// rather than add to a burst that trips ChatGPT's throttle.
+		return provider.RemotePage{}, chatgptReadDeferred("paced")
 	}
 	var r struct {
 		Error    string           `json:"error"`
@@ -514,6 +618,8 @@ func (c chatgptSite) listMessages(ctx context.Context, a *Adapter, credential st
 	}
 	if r.Error == "http 429" {
 		a.lists.throttled(ck, a.clock())
+	} else if r.Error == "" {
+		a.lists.eased(ck)
 	}
 	if err := dotsReadError(r.Error); err != nil {
 		return provider.RemotePage{}, err
@@ -549,42 +655,81 @@ func chatgptMessages(in []chatgptMessage) []provider.RemoteMessage {
 // chatgptPageJS defines, in the script (not the page), what a send and a start do on chatgpt.com:
 //   - __cgptState(): the composer's mode ("work", "chat", or "" where the page shows no switch, as in a
 //     conversation), and the slug the model picker names (data-model-selection-label), "" when it names none.
-//   - __cgptSetMode(want): clicks the header's switch to want and waits for it; false when it does not take.
+//   - __cgptSetMode(want): clicks the header's switch to want and waits for it; "" when it took, else why not.
 //   - __cgptResolve(work, wanted): the slug and title of the model wanted ("6 Pro", "GPT-6.2 Sol", or a slug)
 //     among the page's own models of that mode, matched by slug, title or category name; null when it has none.
-//   - __cgptPickWork(title): opens the picker and clicks the Work model titled title; false when no row is.
+//   - __cgptPick(slug, names): opens the picker and clicks the model's row (by data-testid or name, submenus too).
+//   - __cgptUseTool(src, hint): selects a composer tool (Deep research) from the "+" menu, else by the address hint.
 //   - __cgptPickerLabel(): the picker's slug, opening the picker to read it when its button does not say it.
 //   - __cgptType(text): types text into the composer and sends it (the send button, else Enter).
 const chatgptPageJS = `
 const __cgptState = () => page.evaluate(() => {
-  const groups = Array.from(document.querySelectorAll('[role="group"]'));
-  const grp = groups.find(g => {
-    const t = Array.from(g.querySelectorAll("button")).map(b => (b.innerText || "").trim());
-    return t.some(x => /^(聊天|Chat)$/i.test(x)) && t.some(x => /^(工作|Work)$/i.test(x));
-  });
-  const btn = re => grp ? Array.from(grp.querySelectorAll("button")).find(b => re.test((b.innerText || "").trim())) : null;
-  const chatB = btn(/^(聊天|Chat)$/i), workB = btn(/^(工作|Work)$/i);
-  const mode = workB && workB.getAttribute("aria-pressed") === "true" ? "work" : (chatB && chatB.getAttribute("aria-pressed") === "true" ? "chat" : "");
+  // The header's 「聊天 / 工作」 switch: a group of two controls (buttons, radios or tabs), whichever markup the page
+  // uses this week, the selected one told by aria-pressed, aria-checked, aria-selected or data-state.
+  const txt = e => String((e && (e.innerText || e.getAttribute("aria-label"))) || "").trim();
+  const isChat = e => /^(聊天|Chat)$/i.test(txt(e)), isWork = e => /^(工作|Work)$/i.test(txt(e));
+  const CTL = 'button, [role="radio"], [role="tab"], [role="option"]';
+  const vis = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  let grp = null;
+  for (const g of document.querySelectorAll('[role="group"], [role="radiogroup"], [role="tablist"], [role="toolbar"]')) {
+    const cs = Array.from(g.querySelectorAll(CTL));
+    if (cs.some(isChat) && cs.some(isWork)) { grp = g; break; }
+  }
+  if (!grp) {
+    // A bare pair: the nearest parent (at most 4 levels up) of a visible Work control that also holds a Chat one.
+    const w = Array.from(document.querySelectorAll(CTL)).filter(vis).find(isWork);
+    for (let p = w && w.parentElement, i = 0; p && i < 4 && !grp; p = p.parentElement, i++) {
+      if (Array.from(p.querySelectorAll(CTL)).some(isChat)) grp = p;
+    }
+  }
+  const pick = f => grp ? Array.from(grp.querySelectorAll(CTL)).find(f) : null;
+  const on = e => !!e && (["aria-pressed", "aria-checked", "aria-selected"].some(a => e.getAttribute(a) === "true") || /^(on|active|checked)$/.test(e.getAttribute("data-state") || ""));
+  const chatB = pick(isChat), workB = pick(isWork);
+  const mode = on(workB) ? "work" : (on(chatB) ? "chat" : "");
   const picker = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(b => /模型|model/i.test(b.getAttribute("aria-label") || ""));
   const lab = picker && picker.querySelector("[data-model-selection-label]");
-  return { mode, hasSwitch: !!grp, label: lab ? String(lab.getAttribute("data-model-selection-label") || "") : "", picker: !!picker, href: String(location.href) };
+  return { mode, hasSwitch: !!(chatB && workB), label: lab ? String(lab.getAttribute("data-model-selection-label") || "") : "", picker: !!picker, href: String(location.href) };
 }).catch(() => ({ mode: "", hasSwitch: false, label: "", picker: false, href: "" }));
+// __cgptSetMode(want) switches the header's switch to want: "" when it is (or now is) want, else why not ("no switch",
+// "did not take"). The switch is waited for (a fresh page draws it late), clicked with a real pointer (the page's
+// toggle reacts to pointer events, not to a script's click()), then, failing that, with the events dispatched.
 const __cgptSetMode = async (want) => {
   let st = await __cgptState();
-  if (st.mode === want) return true;
-  if (!st.hasSwitch) return false;
-  await page.evaluate((want) => {
-    const re = want === "work" ? /^(工作|Work)$/i : /^(聊天|Chat)$/i;
-    const grp = Array.from(document.querySelectorAll('[role="group"]')).find(g => Array.from(g.querySelectorAll("button")).some(b => /^(工作|Work)$/i.test((b.innerText || "").trim())) && Array.from(g.querySelectorAll("button")).some(b => /^(聊天|Chat)$/i.test((b.innerText || "").trim())));
-    const b = grp && Array.from(grp.querySelectorAll("button")).find(b => re.test((b.innerText || "").trim()));
-    if (b) b.click();
-  }, want).catch(() => {});
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 16 && !st.hasSwitch && st.mode !== want; i++) {
     await new Promise(r => setTimeout(r, 500));
     st = await __cgptState();
-    if (st.mode === want) return true;
   }
-  return false;
+  if (st.mode === want) return "";
+  if (!st.hasSwitch) return "no switch";
+  for (const how of ["pointer", "events"]) {
+    const sel = await page.evaluate((a) => {
+      const re = a.want === "work" ? /^(工作|Work)$/i : /^(聊天|Chat)$/i;
+      const txt = e => String((e && (e.innerText || e.getAttribute("aria-label"))) || "").trim();
+      const vis = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+      const other = a.want === "work" ? /^(聊天|Chat)$/i : /^(工作|Work)$/i;
+      const CTL = 'button, [role="radio"], [role="tab"], [role="option"]';
+      const b = Array.from(document.querySelectorAll(CTL)).filter(vis).find(e => {
+        if (!re.test(txt(e))) return false;
+        for (let p = e.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) if (Array.from(p.querySelectorAll(CTL)).some(o => other.test(txt(o)))) return true;
+        return false;
+      });
+      if (!b) return "";
+      if (a.how === "events") {
+        for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) b.dispatchEvent(new (t.startsWith("pointer") ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, button: 0 }));
+        b.click();
+        return "clicked";
+      }
+      b.setAttribute("data-ensemble-mode", a.want);
+      return '[data-ensemble-mode="' + a.want + '"]';
+    }, { want, how }).catch(() => "");
+    if (sel && sel !== "clicked") await page.click("loc=css:" + sel, { timeout: 4000 }).catch(() => {});
+    for (let i = 0; i < 10; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      st = await __cgptState();
+      if (st.mode === want) return "";
+    }
+  }
+  return "did not take";
 };
 const __cgptResolve = (work, wanted) => page.evaluate(async (a) => {
 ` + dotsPrelude + `
@@ -647,21 +792,90 @@ const __cgptPickerLabel = async () => {
   await __cgptClosePicker();
   return label;
 };
-const __cgptPickWork = async (title) => {
+// __cgptPick(slug, names) opens the model picker and clicks the row of slug (its data-testid) or named one of names,
+// opening the picker's submenus (more / legacy models) when the first level has none: "clicked", "missing",
+// "disabled" or "no picker". What the picker then shows is checked by the caller.
+const __cgptPick = async (slug, names) => {
   if (!(await __cgptOpenPicker())) return "no picker";
-  const res = await page.evaluate((title) => {
+  const find = () => page.evaluate((a) => {
     const norm = x => String(x || "").toLowerCase().replace(/[^a-z0-9一-鿿]+/g, "");
-    const clean = t => String(t || "").replace(/\s+/g, " ").replace(/\s*(将于|Retir|Deprecat|Sunset).*$/i, "").trim();
-    const rows = Array.from(document.querySelectorAll('[role="menu"] [role="menuitemradio"]'));
-    const row = rows.find(r => norm(clean(r.innerText)) === norm(title));
-    if (!row) return "missing";
+    const clean = t => String(t || "").replace(/\s*(将于|Retir|Deprecat|Sunset).*$/is, "").trim();
+    const want = new Set((a.names || []).map(norm).filter(Boolean));
+    const rows = Array.from(document.querySelectorAll('[role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitem"]'));
+    const row = rows.find(r => a.slug && (r.getAttribute("data-testid") || "") === "model-switcher-" + a.slug) ||
+      rows.find(r => { const t = clean(r.innerText); return want.has(norm(t)) || want.has(norm(t.split("\n")[0])); });
+    if (!row) {
+      const sub = rows.find(r => r.getAttribute("aria-haspopup") === "menu" && r.getAttribute("data-ensemble-opened") !== "1");
+      if (!sub) return "missing";
+      sub.setAttribute("data-ensemble-opened", "1");
+      sub.click();
+      return "submenu";
+    }
     if (row.getAttribute("aria-disabled") === "true" || row.hasAttribute("data-disabled")) return "disabled";
     row.click();
     return "clicked";
-  }, title).catch(() => "missing");
+  }, { slug, names }).catch(() => "missing");
+  let res = await find();
+  for (let i = 0; i < 3 && res === "submenu"; i++) {
+    await new Promise(r => setTimeout(r, 700));
+    res = await find();
+  }
+  if (res === "submenu") res = "missing";
   await new Promise(r => setTimeout(r, 900));
   await __cgptClosePicker();
   return res;
+};
+// __cgptToolOn(src) says the composer shows the tool named by the pattern src as selected (its pill).
+const __cgptToolOn = (src) => page.evaluate((src) => {
+  const re = new RegExp(src, "i");
+  const c = document.querySelector('#prompt-textarea, div.ProseMirror[contenteditable="true"]');
+  const form = c && (c.closest("form") || c.closest('[data-type="unified-composer"]'));
+  if (!form) return false;
+  return Array.from(form.querySelectorAll('button, [role="button"]')).some(e => {
+    const t = String(e.innerText || e.getAttribute("aria-label") || "").trim();
+    return t.length < 40 && re.test(t);
+  });
+}).catch(() => false);
+// __cgptUseTool(src) selects the composer tool named by src (Deep research / 深度研究): from the composer's "+"
+// menu (and its "more" submenu), else by the address's hint; "" when its pill then shows, else why not.
+const __cgptUseTool = async (src, hintURL) => {
+  if (await __cgptToolOn(src)) return "";
+  const plus = await page.evaluate(() => {
+    const c = document.querySelector('#prompt-textarea, div.ProseMirror[contenteditable="true"]');
+    const form = c && (c.closest("form") || c.closest('[data-type="unified-composer"]'));
+    const scope = form || document;
+    const b = scope.querySelector('[data-testid="composer-plus-btn"]') ||
+      Array.from(scope.querySelectorAll('button[aria-haspopup="menu"], button')).find(b => /添加|更多|工具|Add|More|Tools|Attach/i.test(b.getAttribute("aria-label") || ""));
+    if (!b) return "";
+    b.setAttribute("data-ensemble-plus", "1");
+    return '[data-ensemble-plus="1"]';
+  }).catch(() => "");
+  if (plus && await page.click("loc=css:" + plus, { timeout: 4000 }).then(() => true).catch(() => false)) {
+    await new Promise(r => setTimeout(r, 800));
+    for (let i = 0; i < 3; i++) {
+      const res = await page.evaluate((src) => {
+        const re = new RegExp(src, "i");
+        const rows = Array.from(document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitemcheckbox"]'));
+        const row = rows.find(r => re.test(String(r.innerText || "").trim().split("\n")[0]));
+        if (row) { row.click(); return "clicked"; }
+        const more = rows.find(r => r.getAttribute("aria-haspopup") === "menu" && r.getAttribute("data-ensemble-opened") !== "1");
+        if (!more) return "missing";
+        more.setAttribute("data-ensemble-opened", "1");
+        more.click();
+        return "submenu";
+      }, src).catch(() => "missing");
+      if (res !== "submenu") break;
+      await new Promise(r => setTimeout(r, 700));
+    }
+    await new Promise(r => setTimeout(r, 900));
+    if (await __cgptToolOn(src)) return "";
+    await __cgptClosePicker();
+  }
+  if (hintURL) {
+    await __open(hintURL);
+    if (await __cgptToolOn(src)) return "";
+  }
+  return plus ? "tool not offered" : "no tool menu";
 };
 const __cgptComposerSel = async () => page.evaluate(() => {
   const vis = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
@@ -759,11 +973,89 @@ const __cgptFind = (conv, text, since) => page.evaluate(async (a) => {
 }, { conv, text, since }).catch(() => null);
 `
 
-// chatgptSendScript is a send (conv set) or a start (conv "") in mode, with model (a name or slug, "" for the page's
-// current one): the page is loaded, the mode and model checked before anything is typed, the text sent and then read
-// back from the conversation.
-func chatgptSendScript(mode, conv, model, text string, at int64) string {
-	args, _ := json.Marshal(map[string]any{"mode": mode, "conv": conv, "model": model, "text": text, "at": at})
+// chatgptPick is the model a send or a start asks for: as asked (Model, "" for the page's current one), and what it
+// was resolved to before the page is opened: the slug and the names its picker row may carry (from the entry's last
+// model list, chatgptListGate.models; empty to resolve it on the page), or the composer tool it is (Tool, "research"
+// for Deep Research, which chatgpt.com offers in the composer's tools, not in the model picker).
+type chatgptPick struct {
+	Model string
+	Slug  string
+	Names []string
+	Tool  string
+}
+
+// chatgptToolResearch is Deep Research: a composer tool, never a picker model.
+const chatgptToolResearch = "research"
+
+// chatgptToolPatterns are the composer tools' names as the page shows them (its row in the "+" menu, its pill).
+var chatgptToolPatterns = map[string]string{chatgptToolResearch: `^(deep ?research|深度研究)$`}
+
+// chatgptModelNorm is a model's name or slug as matched: lower case, letters, digits and CJK only.
+func chatgptModelNorm(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r >= 0x4e00 && r <= 0x9fff {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// chatgptToolOf is the composer tool model names in chat mode ("research" for Deep Research), "" for a model.
+func chatgptToolOf(work bool, model string) string {
+	if work {
+		return ""
+	}
+	switch n := chatgptModelNorm(model); {
+	case n == "deepresearch", n == "research", n == "深度研究", strings.HasSuffix(n, "deepresearch"):
+		return chatgptToolResearch
+	}
+	return ""
+}
+
+// chatgptResolve is the pick for model in this mode from the entry's last model list (models): its slug and every
+// name it is listed by, or just Model (the page resolves it) when the list does not name it once.
+func chatgptResolve(work bool, model string, models []provider.ModelOption) chatgptPick {
+	model = strings.TrimSpace(model)
+	p := chatgptPick{Model: model}
+	if model == "" {
+		return p
+	}
+	if p.Tool = chatgptToolOf(work, model); p.Tool != "" {
+		return p
+	}
+	w := chatgptModelNorm(model)
+	slugs := map[string]bool{}
+	for _, m := range models {
+		if w != "" && (chatgptModelNorm(m.ID) == w || chatgptModelNorm(m.Name) == w) && m.ID != "" && !m.Disabled {
+			slugs[m.ID] = true
+		}
+	}
+	if len(slugs) != 1 {
+		return p
+	}
+	for id := range slugs {
+		p.Slug = id
+	}
+	if chatgptToolOf(work, p.Slug) != "" {
+		// The list names Deep Research as a model of its own: it is still the composer's tool.
+		return chatgptPick{Model: model, Tool: chatgptToolResearch}
+	}
+	p.Names = []string{model}
+	for _, m := range models {
+		if m.ID == p.Slug && !slices.Contains(p.Names, m.Name) {
+			p.Names = append(p.Names, m.Name)
+		}
+	}
+	return p
+}
+
+// chatgptSendScript is a send (conv set) or a start (conv "") in mode, with the model pick (pick.Model "" for the
+// page's current one): the page is loaded, the mode and model (or tool) checked before anything is typed, the text
+// sent and then read back from the conversation.
+func chatgptSendScript(mode, conv string, pick chatgptPick, text string, at int64) string {
+	args, _ := json.Marshal(map[string]any{"mode": mode, "conv": conv, "model": pick.Model, "slug": pick.Slug, "names": pick.Names,
+		"tool": pick.Tool, "toolRe": chatgptToolPatterns[pick.Tool], "text": text, "at": at})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
 %s
@@ -785,25 +1077,53 @@ if (signedIn === "human check") return { error: "human check" };
 if (!signedIn) return { error: "auth" };
 const work = ARGS0.mode === "work";
 let slug = "";
-if (ARGS0.model) {
-  const m = await __cgptResolve(work, ARGS0.model);
-  if (!m) return { error: "model unavailable", cause: "unknown model" };
-  if (m.error) return { error: m.error === "auth" || m.error === "human check" ? m.error : "not sent", cause: m.error };
-  slug = m.slug;
+let toolModel = "";
+if (ARGS0.tool) {
+  // A composer tool (Deep Research), chat mode's only: the page's own model stays as it is, the tool's pill is checked.
+  if (work) return { error: "model unavailable", cause: "tool in work mode" };
+  if (!ARGS0.conv) {
+    const why = await __cgptSetMode("chat");
+    if (why) return { error: "mode", cause: why };
+  }
+  const why = await __cgptUseTool(ARGS0.toolRe, base + (base.includes("?") ? "&" : "?") + "hints=" + encodeURIComponent(ARGS0.tool));
+  if (why) return { error: "model unavailable", cause: why };
+  toolModel = ARGS0.model;
+} else if (ARGS0.model) {
+  slug = ARGS0.slug || "";
+  let names = ARGS0.names || [];
+  if (!slug) {
+    const m = await __cgptResolve(work, ARGS0.model);
+    if (!m) return { error: "model unavailable", cause: "unknown model" };
+    // A throttled model list is a 429 (it passes, the owner may try again), never "not sent" (an upstream error).
+    if (m.error) return { error: ["auth", "human check", "http 429"].includes(m.error) ? m.error : "not sent", cause: "models: " + m.error };
+    slug = m.slug;
+    names = [m.title, ARGS0.model];
+  }
   if (!work) {
-    // Chat models are chosen by address; the page switches to chat mode for them.
+    // Chat models are chosen by address (the page switches to chat mode for them); a model the address does not
+    // select (Pro, legacy models) is then picked from the picker.
     await __open(base + (base.includes("?") ? "&" : "?") + "model=" + encodeURIComponent(slug));
+    if ((await __cgptPickerLabel()) !== slug) {
+      const picked = await __cgptPick(slug, names);
+      if (picked !== "clicked" && picked !== "missing") return { error: "model unavailable", cause: picked };
+    }
   } else {
-    if (!ARGS0.conv && !(await __cgptSetMode("work"))) return { error: "mode" };
+    if (!ARGS0.conv) {
+      const why = await __cgptSetMode("work");
+      if (why) return { error: "mode", cause: why };
+    }
     // A model the picker already shows is left as it is (the owner's 默认 / Default set stays selected).
     if ((await __cgptState()).label !== slug) {
-      const picked = await __cgptPickWork(m.title);
+      const picked = await __cgptPick(slug, names);
       if (picked !== "clicked") return { error: "model unavailable", cause: picked };
     }
   }
 }
-if (!ARGS0.conv && !(await __cgptSetMode(ARGS0.mode))) return { error: "mode" };
-const label = await __cgptPickerLabel();
+if (!ARGS0.conv) {
+  const why = await __cgptSetMode(ARGS0.mode);
+  if (why) return { error: "mode", cause: why };
+}
+const label = toolModel || await __cgptPickerLabel();
 if (slug && label !== slug) return { error: "model unavailable", cause: "picker shows " + (label || "nothing") };
 // The new conversation's id, wherever the page shows it first: its address (/c/<id>), the conversation_id the send's
 // own answer streams back, or a link to it the sidebar did not have before the send. Work mode may keep its address
@@ -848,17 +1168,42 @@ type chatgptSendAnswer struct {
 	Model        string `json:"model"`
 }
 
-// chatgptError maps a send's or a start's error to the provider's.
-func chatgptError(msg string) error {
+// chatgptError maps a send's or a start's error to the provider's, with the page's cause for the logs. A 429 there is
+// the model list's (or a conversation read's) throttle, met before anything was typed: a read's limit, never the
+// account's quota, and never an upstream error.
+func chatgptError(msg, cause string) error {
+	var pe *provider.Error
 	switch msg {
 	case "model unavailable":
-		return &provider.Error{Code: provider.CodeModelUnavailable}
+		pe = &provider.Error{Code: provider.CodeModelUnavailable}
 	case "mode":
-		return &provider.Error{Code: provider.CodeTaskMode}
+		pe = &provider.Error{Code: provider.CodeTaskMode}
 	case "not sent":
-		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
+		pe = &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
+	case "http 429":
+		pe = &provider.Error{Code: provider.CodeRateLimited, HTTPStatus: 429, Retryable: true, ReadLimit: true}
+	default:
+		if err := dotsError(msg); !errors.As(err, &pe) {
+			return err
+		}
 	}
-	return dotsError(msg)
+	if pe != nil && pe.Cause == "" {
+		pe.Cause = cause
+	}
+	return pe
+}
+
+// pick is the model pick for model in this entry's mode, from the entry's last model list.
+func (c chatgptSite) pick(a *Adapter, credential, model string) chatgptPick {
+	return chatgptResolve(c.work, model, a.lists.modelsOf(chatgptCredKey(credential), c.mode()))
+}
+
+// sendRefused notes what a refused send or start says of the login: a throttled read cools its background reads, so
+// the owner's next try is not met by the same burst.
+func (c chatgptSite) sendRefused(a *Adapter, credential string, r chatgptSendAnswer) {
+	if r.Error == "http 429" {
+		a.lists.throttled(chatgptCredKey(credential), a.clock())
+	}
 }
 
 func (c chatgptSite) send(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, msg provider.Outgoing) (provider.SendResult, error) {
@@ -871,7 +1216,7 @@ func (c chatgptSite) send(ctx context.Context, a *Adapter, credential string, se
 		return provider.SendResult{}, &provider.Error{Code: provider.CodeNotFound}
 	}
 	var r chatgptSendAnswer
-	if err := a.runSend(ctx, credential, chatgptSendScript(c.mode(), conv, strings.TrimSpace(msg.Model), text, time.Now().UnixMilli()), &r); err != nil {
+	if err := a.runSend(ctx, credential, chatgptSendScript(c.mode(), conv, c.pick(a, credential, msg.Model), text, time.Now().UnixMilli()), &r); err != nil {
 		var pe *provider.Error
 		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed || didNotRun(err) {
 			return provider.SendResult{}, err
@@ -882,9 +1227,10 @@ func (c chatgptSite) send(ctx context.Context, a *Adapter, credential string, se
 	case "":
 	case "auth", "human check", "model unavailable", "mode", "http 429", "not sent":
 		// Refused before anything was typed (or nothing was typed): nothing went out.
-		return provider.SendResult{}, chatgptError(r.Error)
+		c.sendRefused(a, credential, r)
+		return provider.SendResult{}, chatgptError(r.Error, r.Cause)
 	default:
-		return provider.SendResult{Status: provider.Unconfirmed, Error: provider.CodeOf(chatgptError(r.Error))}, nil
+		return provider.SendResult{Status: provider.Unconfirmed, Error: provider.CodeOf(chatgptError(r.Error, r.Cause))}, nil
 	}
 	if !r.Sent {
 		return provider.SendResult{Status: provider.Unconfirmed, Error: provider.CodeUpstreamError}, nil
@@ -918,7 +1264,7 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	}
 	started := time.Now().UnixMilli()
 	var r chatgptSendAnswer
-	if err := a.runSend(ctx, credential, chatgptSendScript(c.mode(), "", strings.TrimSpace(opts.Model), text, started), &r); err != nil {
+	if err := a.runSend(ctx, credential, chatgptSendScript(c.mode(), "", c.pick(a, credential, opts.Model), text, started), &r); err != nil {
 		var pe *provider.Error
 		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed || didNotRun(err) {
 			return provider.RemoteSession{}, provider.SendResult{}, err
@@ -928,7 +1274,8 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	switch r.Error {
 	case "":
 	case "auth", "human check", "model unavailable", "mode", "http 429", "not sent":
-		return provider.RemoteSession{}, provider.SendResult{}, chatgptError(r.Error)
+		c.sendRefused(a, credential, r)
+		return provider.RemoteSession{}, provider.SendResult{}, chatgptError(r.Error, r.Cause)
 	default:
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
 	}
@@ -940,7 +1287,7 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	}
 	if r.OriginKnown && !c.belongs(r.Origin) {
 		// Sent, but ChatGPT filed it in the other mode: say so rather than list it under the wrong entry.
-		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeTaskMode}
+		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeTaskMode, Cause: "filed in the other mode"}
 	}
 	origin := strings.TrimSpace(r.Origin)
 	if !r.OriginKnown && c.work {
@@ -1023,6 +1370,8 @@ func (c chatgptSite) listModels(ctx context.Context, a *Adapter, credential stri
 		}
 		cat.Models = append(cat.Models, provider.ModelOption{ID: strings.TrimSpace(m.ID), Name: name})
 	}
+	// Kept for starts and sends: they resolve the model asked for from it, without reading the throttled list again.
+	a.lists.keepModels(chatgptCredKey(credential), c.mode(), cat.Models)
 	return cat, nil
 }
 

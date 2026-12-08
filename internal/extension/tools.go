@@ -92,7 +92,7 @@ var readTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 var writeTools = wire.ConnectorTools{Tools: []wire.ConnectorTool{
 	{Name: toolSend, Description: "以用户的身份给一个个人 Agent 会话发一条消息（追问也用它），排在 Agent 当前这一轮之后。默认每次都要用户在手机上确认；只有账号级别和 Persona Hub 的 connector_auto_confirm 策略都明确允许时才可免卡片。支持模型选择的账号（如 Gemini）可传 model 在发送前切换模型；目标模型不可用时会直接拒绝，不会静默改用别的模型。结果不确定时不要重发，先用 club_agent_read 看是否已送达。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"text":{"type":"string"},"model":{"type":"string","description":"可选：发送前切换到的模型名（如 Carbon、Hydrogen 等；仅支持模型选择的账号生效；留空则沿用账号默认模型或页面当前模型）"},"todo_id":{"type":"string","description":"可选：这次派活属于的 Persona 待办/任务 id。给了就把这次派活的状态（启动中/工作中/等确认/失败/停止/完成）挂到该任务的进行中面板上；不给则为这个会话单独建一个待办来显示"}},"required":["session_key","text"]}`)},
-	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key，之后用 club_agent_send 续聊、club_agent_read 读回复。只有 club_agents_list 里 can_start 为 true 的账号支持。Gemini（gemini_tasks）新开的是任务模式（Task mode）的任务，带远程计算机终端（Debian 12），要它跑命令、写代码就用这个，不要发到它的普通主聊天里；可传 model 指定模型（如 Carbon），留空则用账号默认模型或页面当前模型，模型不可用时会直接拒绝，绝不静默用错模型。ChatGPT 工作（chatgpt_work）在 chatgpt.com 的「工作」模式（ChatGPT Work）里新开会话，model 可传 GPT-6.2 Sol 等工作模式模型；ChatGPT 聊天（chatgpt_chat）在「聊天」模式里新开，model 可传 6 Pro 等聊天模型；两者都不会落到另一种模式或别的模型。默认每次都要用户在手机上确认；账号级别和 Persona Hub 的 connector_auto_confirm 策略均允许时，可以免卡片。",
+	{Name: toolStart, Description: "在一个账号下新开会话并发第一条消息（派活），返回 session_key，之后用 club_agent_send 续聊、club_agent_read 读回复。只有 club_agents_list 里 can_start 为 true 的账号支持。Gemini（gemini_tasks）新开的是任务模式（Task mode）的任务，带远程计算机终端（Debian 12），要它跑命令、写代码就用这个，不要发到它的普通主聊天里；可传 model 指定模型（如 Carbon），留空则用账号默认模型或页面当前模型，模型不可用时会直接拒绝，绝不静默用错模型。ChatGPT 工作（chatgpt_work）在 chatgpt.com 的「工作」模式（ChatGPT Work）里新开会话，model 可传 GPT-6.2 Sol 等工作模式模型；ChatGPT 聊天（chatgpt_chat）在「聊天」模式里新开，model 可传 6 Pro 等聊天模型，也可传 Deep Research（选中输入框的「深度研究」工具，不是模型选择器里的模型）；两者都不会落到另一种模式或别的模型。默认每次都要用户在手机上确认；账号级别和 Persona Hub 的 connector_auto_confirm 策略均允许时，可以免卡片。",
 		InputSchema: schema(`{"type":"object","properties":{"account_id":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"},"model":{"type":"string","description":"可选：这次任务使用的模型名（如 Carbon、Hydrogen 等；留空则沿用账号默认模型或页面当前模型；不可用时会拒绝发送）"},"todo_id":{"type":"string","description":"可选：这次派活属于的 Persona 待办/任务 id。给了就把这次派活的状态（启动中/工作中/等确认/失败/停止/完成）挂到该任务的进行中面板上；不给则为这个会话单独建一个待办来显示"}},"required":["account_id","text"]}`)},
 	{Name: toolInterrupt, Description: "停掉 Agent 当前这一轮，会话保留；带 then 时紧接着发新指令。不支持打断的 Agent 会如实说明。默认每次都要用户在手机上确认；只有直接放行或该会话有效跟进租约与 Persona Hub 的 connector_auto_confirm 策略都明确允许时才可免卡片。",
 		InputSchema: schema(`{"type":"object","properties":{"session_key":{"type":"string"},"then":{"type":"string"}},"required":["session_key"]}`)},
@@ -912,16 +912,37 @@ func cannotStart(providerID string) error {
 		Because(protocol.ReasonProviderUnavailable)
 }
 
-// startWords is a failed start's reason in words for the assistant, for the reasons only a start has.
-func startWords(code string) (string, bool) {
+// startWords is a failed start's reason in words for the assistant, for the reasons only a start has, worded for the
+// account's provider: TASK_MODE_UNAVAILABLE is Gemini's 任务 mode for gemini_tasks but ChatGPT's 工作 (Work) mode for
+// chatgpt_work (and, for chatgpt_chat, its 聊天 mode), and each names the right account and site.
+func startWords(code, providerID string) (string, bool) {
 	switch code {
 	case provider.CodeTaskMode:
-		return "Gemini 没能切换到「任务」模式，所以这次没有新开任务，也没有改用普通聊天代替（普通聊天里 Gemini 没有远程计算机终端）。" +
-			"请用户确认这个 Google 账号能用 Gemini 的任务模式：在 gemini.google.com 输入框下方能看到并选中「任务」，" +
-			"或者在 gemini.google.com/gemini-spark 里打开「使用任务模式委托工作」，然后再试一次。（请把这段话转告用户。）", true
+		switch providerID {
+		case "chatgpt_work":
+			return "ChatGPT 没能切换到「工作」模式（ChatGPT Work），所以这次没有新开会话，也没有改用普通聊天代替。" +
+				"请用户确认这个 ChatGPT 账号能用工作模式：在 chatgpt.com 首页顶部的「聊天 / 工作」开关里能选中「工作」，" +
+				"并且登录的是有工作模式权限的工作区；确认后再试一次。（请把这段话转告用户。）", true
+		case "chatgpt_chat":
+			return "ChatGPT 没能切换到「聊天」模式，所以这次没有新开会话，也没有改用工作模式代替。" +
+				"请用户在 chatgpt.com 首页顶部的「聊天 / 工作」开关里确认能选中「聊天」，然后再试一次。（请把这段话转告用户。）", true
+		case "gemini_tasks":
+			return "Gemini 没能切换到「任务」模式，所以这次没有新开任务，也没有改用普通聊天代替（普通聊天里 Gemini 没有远程计算机终端）。" +
+				"请用户确认这个 Google 账号能用 Gemini 的任务模式：在 gemini.google.com 输入框下方能看到并选中「任务」，" +
+				"或者在 gemini.google.com/gemini-spark 里打开「使用任务模式委托工作」，然后再试一次。（请把这段话转告用户。）", true
+		}
+		return providerName("zh", providerID) + " 没能切换到新开会话所需的模式，所以这次没有新开会话，也没有改用别的模式代替。" +
+			"请用户在该服务的网页上确认这个账号能用这个模式，然后再试一次。（请把这段话转告用户。）", true
 	case provider.CodeModelUnavailable:
-		return "没能切换到指定的模型（这个账号可能没有该模型，或页面未能选中），所以这次没有新开任务，也没有静默改用别的模型。" +
-			"请先用 club_agents_list 或在账号页点「刷新可用模型」确认这个 Google 账号实际可用的模型名称，然后再试。（请把这段话转告用户。）", true
+		account := "这个账号"
+		switch {
+		case providerID == "gemini_tasks":
+			account = "这个 Google 账号"
+		case strings.HasPrefix(providerID, "chatgpt_"):
+			account = "这个 ChatGPT 账号"
+		}
+		return providerName("zh", providerID) + " 没能切换到指定的模型（这个账号可能没有该模型，或页面未能选中），所以这次没有新开会话，也没有静默改用别的模型。" +
+			"请先用 club_agents_list 或在账号页点「刷新可用模型」确认" + account + "实际可用的模型名称，然后再试。（请把这段话转告用户。）", true
 	case provider.CodeStartUnconfirmed:
 		return "第一条消息可能已经发出去了，但没能确认新开的会话是哪一个。不要重新派活（会派两次）：" +
 			"稍等一会儿用 club_agent_list 看看有没有多出一个新任务，再用 club_agent_read 读它。", true
@@ -1449,7 +1470,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			startPayload["model"] = explicitModel
 		}
 		if err := call(ctx, t.club, protocol.MethodClubSessionsStart, startPayload, &res); err != nil {
-			if words, ok := startWords(protocol.ReasonOf(err)); ok {
+			if words, ok := startWords(protocol.ReasonOf(err), acct.Provider); ok {
 				return wire.ConnectorCallResult{}, protocol.Failure(protocol.ReasonOf(err), words)
 			}
 			return wire.ConnectorCallResult{}, t.explained(ctx, a.AccountID, err)

@@ -609,6 +609,8 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 	})
 	if err != nil {
 		code := provider.CodeOf(err)
+		s.log().Warn("start session failed", "space", s.name, "account", acct.AccountID, "provider", acct.Provider,
+			"code", code, "cause", provider.CauseOf(err), "http_status", providerHTTPStatus(err))
 		return protocol.Session{}, protocol.Failure(code, "start session failed: "+code).Because(code)
 	}
 	s.noteQuota(acct.AccountID, out.res.Quota)

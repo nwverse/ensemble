@@ -425,6 +425,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		}
 		succeeded := 0
 		var firstSessionErr error
+		deferred := 0
 		for _, x := range due {
 			known, partial := s.storedHints(ctx, adapter, x.SessionKey)
 			opts := provider.ListOptions{Limit: messagePage, Known: known, Partial: partial}
@@ -441,11 +442,17 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 				s.mu.Lock()
 				s.fetchedAt[x.SessionKey] = s.now()
 				s.mu.Unlock()
-				s.log().Warn("session sync skipped", "space", s.name, "account", id, "provider", acct.Provider,
-					"session", x.SessionKey, "code", provider.CodeOf(err), "http_status", providerHTTPStatus(err))
 				if firstSessionErr == nil {
 					firstSessionErr = err
 				}
+				if isReadLimit(err) {
+					// A read the site throttles (or the adapter paces) for the whole login: counted, and said once
+					// for the round below rather than once per session.
+					deferred++
+					continue
+				}
+				s.log().Warn("session sync skipped", "space", s.name, "account", id, "provider", acct.Provider,
+					"session", x.SessionKey, "code", provider.CodeOf(err), "http_status", providerHTTPStatus(err))
 				continue
 			}
 			succeeded++
@@ -468,6 +475,10 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if n > 0 {
 				touched = append(touched, x.SessionKey)
 			}
+		}
+		if deferred > 0 {
+			s.log().Warn("session sync deferred", "space", s.name, "account", id, "provider", acct.Provider,
+				"deferred", deferred, "read", succeeded, "code", provider.CodeRateLimited)
 		}
 		if firstSessionErr != nil && succeeded == 0 && len(due) > 0 && !isReadLimit(firstSessionErr) {
 			// Only reads the site throttled: not the account's error, the sessions are read at their next turn.

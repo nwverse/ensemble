@@ -660,6 +660,18 @@ type Error struct {
 	// ReadLimit says a rate limit only throttled a read (a list of conversations, a page), not the account: it says
 	// nothing of the account's quota, so the club neither shows the account as exhausted nor holds its sends back.
 	ReadLimit bool
+	// Cause is a short, credential-free reason the adapter saw (a page's own words such as "no switch" or "picker
+	// shows gpt-6"), for logs only: it never reaches an end user's copy and is never needed to act on Code.
+	Cause string
+}
+
+// CauseOf is err's provider cause ("" when it has none).
+func CauseOf(err error) string {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Cause
+	}
+	return ""
 }
 
 func (e *Error) Error() string {

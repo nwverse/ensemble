@@ -336,8 +336,10 @@ func TestChatGPTThreadKeepsWhatAPersonReads(t *testing.T) {
 
 func TestChatGPTScriptsPassNodeCheck(t *testing.T) {
 	for _, mode := range []string{"work", "chat"} {
-		checkNodeSyntax(t, "chatgpt start "+mode, "pac-dots", chatgptSendScript(mode, "", "GPT-6.2 Sol", "回复 OK", 1))
-		checkNodeSyntax(t, "chatgpt send "+mode, "pac-dots", chatgptSendScript(mode, "c-1", "", "回复 OK", 1))
+		checkNodeSyntax(t, "chatgpt start "+mode, "pac-dots", chatgptSendScript(mode, "", chatgptPick{Model: "GPT-6.2 Sol"}, "回复 OK", 1))
+		checkNodeSyntax(t, "chatgpt start resolved "+mode, "pac-dots", chatgptSendScript(mode, "", chatgptPick{Model: "6 Pro", Slug: "gpt-6-pro", Names: []string{"6 Pro", "GPT-6 Pro"}}, "回复 OK", 1))
+		checkNodeSyntax(t, "chatgpt start tool "+mode, "pac-dots", chatgptSendScript(mode, "", chatgptPick{Model: "Deep Research", Tool: chatgptToolResearch}, "回复 OK", 1))
+		checkNodeSyntax(t, "chatgpt send "+mode, "pac-dots", chatgptSendScript(mode, "c-1", chatgptPick{}, "回复 OK", 1))
 	}
 	ctx := context.Background()
 	cred := EncodeCredential(Credential{MachineID: "mac-1"})
