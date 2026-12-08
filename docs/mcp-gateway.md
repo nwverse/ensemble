@@ -360,7 +360,7 @@ The gateway and Persona's extension share `<extension data>/mcp-gateway.db` (wit
 use them:
 
 - **Run the gateway as the same user as `personad`.** On Linux and macOS `mcp-gateway` and `mcp-pair` refuse a data
-  directory owned by another user.
+  directory owned by another user. `personal-agent-club doctor` reports every file with the wrong owner or mode.
 - **Never use `sudo`.** As root they refuse a data directory that root does not own: a root-owned `-wal` or `-shm`
   file would leave the extension with `SQLITE_READONLY` or `EACCES`.
 - **Local POSIX file systems only.** SQLite WAL needs working byte-range locks and a shared-memory index on the
@@ -369,6 +369,32 @@ use them:
   gateway's database and staging area, and so can the extension inside its sandbox (bubblewrap binds the folder
   read-write at the same path). Do not put the data directory where other users or services can write. The WAL is
   checkpointed every 256 pages, so it stays small even while the other side holds a read transaction.
+
+## Self-check (`doctor`)
+
+`personal-agent-club doctor` is a read-only check of everything above, for the gateway's machine:
+
+```sh
+personal-agent-club doctor -data <extension data folder> [-space default] [-issuer https://mcp.example.com] \
+  [-listen 127.0.0.1:8790] [-github-ro-token-file <file>] [-probe] [-json]
+```
+
+| Check | What it looks at |
+| --- | --- |
+| `run-as` | the effective user; root fails (and the database is then not opened at all) |
+| `data-dir`, `staging-dir`, `db-file`, `db-wal`, `db-shm` | each exists, is not a link, is owned by the current user (a root-owned file left by `sudo` fails, with the `chown` to fix it), and has no group/other bits: write fails, read warns |
+| `filesystem` | `statfs` of the data directory (Linux `f_type`, macOS `f_fstypename`): NFS, SMB/CIFS, AFP, WebDAV and other network file systems fail; FUSE, VM shared folders (9p, virtiofs) and known sync-client folders (Dropbox, OneDrive, iCloud Drive, Google Drive, ...) warn |
+| `sqlite`, `schema-version` | `PRAGMA quick_check` and `PRAGMA user_version` against this program's schema, on a strictly read-only connection (`mode=ro`, `query_only`, and `immutable=1` when the `-wal` or `-shm` file is missing so none is created); never migrated |
+| `heartbeat` | `mcp_gateway_meta`: running (heartbeat newer than 3 minutes), stopped cleanly, stale, or never started |
+| `space` | the `-space` exists in the data directory |
+| `issuer` | `-issuer` (else the heartbeat's) through the same `CheckIssuer` as `mcp-gateway`: https, no path, query or user info; loopback `http` warns; a different issuer than the running gateway's warns |
+| `issuer-probe` | only with `-probe`: one credential-less `GET <issuer>/.well-known/oauth-protected-resource`, no redirect followed. `404` is the **expected, safe** answer while the pairing window is closed (the gateway hides from new clients); `200` must name `<issuer>/mcp`; unreachable or `5xx` fails |
+| `tailscale-funnel` | `tailscale status --json` / `tailscale serve status --json` only (never `funnel`), with `mcp_funnel`: a missing or signed-out Tailscale is fine unless the owner switched the Funnel on |
+| `github-token` | `-github-ro-token-file` through the gateway's own `LoadGitHubTokenFile`: a regular file (not a link), mode `0600` or stricter, the data directory owner's, one `github_pat_` token. The token is read only to check it and is never printed, hashed or logged |
+
+Every line says `ok`, `warn` or `fail`, with a fix. The exit code is `0` when all are ok, `1` with warnings only and
+`2` with any failure; `-json` prints `{version, data, space, status, exit_code, counts, checks: [{id, status,
+summary, fix}]}`.
 
 ## What is not covered
 

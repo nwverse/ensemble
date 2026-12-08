@@ -195,6 +195,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 - **`import`**: Imports an exported Lark gateway agent-bridge bundle ([docs/import-bundle.md](docs/import-bundle.md)) preserving all IDs and verifying accounts read-only (`personal-agent-club import [-dry-run] BUNDLE.json`).
 - **`accounts`**: Reads account metadata, counts, control levels, and quota settings straight from SQLite read-only without locking the directory or opening the credential vault (`personal-agent-club accounts [-json]`).
 - **`mcp-gateway`** / **`mcp-pair`**: The reverse MCP gateway, a separate sidecar process that lets cloud agents call back into Ensemble (pull work, report status, upload artifacts, request hand-offs) over OAuth 2.1 with one-time pairing codes, and the command that makes a pairing code ([docs/mcp-gateway.md](docs/mcp-gateway.md)).
+- **`doctor`**: A read-only self-check of the gateway's deployment: owners and modes of the data directory and `mcp-gateway.db` (+ `-wal`/`-shm`), `PRAGMA quick_check` and schema version, NFS/SMB/synced-folder file systems, the heartbeat, `-issuer` (and a live probe with `-probe`), Tailscale Funnel and the read-only GitHub token file; exit code 0/1/2, `-json` ([docs/mcp-gateway.md](docs/mcp-gateway.md#self-check-doctor)).
 - **`version`** / **`manifest`**: Prints the binary & protocol version (`personal-agent-club version`) or the embedded `persona-extension.json` manifest (`personal-agent-club manifest`).
 
 ### Data Directory Layout
