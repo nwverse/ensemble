@@ -641,7 +641,7 @@ func TestMCPGatewayStatusTool(t *testing.T) {
 
 // gwWriteActions are the gateway's actions that change something: each asks first.
 var gwWriteActions = []string{actGWAutoPair, actGWAutoPairAll, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke,
-	actGWWindowOpen, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault}
+	actGWWindowOpen, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault, actGWFreeze, actGWUnfreeze}
 
 // gwSection is the first section of v whose title starts with title, or nil.
 func gwSection(v *wire.View, title string) *wire.Section {
@@ -888,16 +888,17 @@ func TestMCPGatewayOneClickPlacement(t *testing.T) {
 		allConfirm(t, "subpage "+string(l), v)
 	}
 
-	// The gateway page: 网关状态 < 配对窗口 < 一键自动配对 < 账号 < 对外地址 < 全局放行.
+	// The gateway page: 网关状态 < 紧急冻结写入 < 配对窗口 < 一键自动配对 < 账号 < 对外地址 < 全局放行.
 	for _, l := range bothLocales {
 		top := fx.render(t, l, HomeUI, pageState{Page: pageMCPGateway})
 		decodeChecked(t, "top "+string(l), top)
 		allConfirm(t, "top "+string(l), top)
-		s, w, a, acc, f, g := sectionIndex(top, l.t("网关状态", "Gateway")), sectionIndex(top, l.t("配对窗口", "Pairing window")),
+		s, z, w, a, acc, f, g := sectionIndex(top, l.t("网关状态", "Gateway")), sectionIndex(top, l.t("紧急冻结写入", "Emergency write freeze")),
+			sectionIndex(top, l.t("配对窗口", "Pairing window")),
 			sectionIndex(top, l.t("一键自动配对", "Pair all automatically")), sectionIndex(top, l.t("账号", "Accounts")),
 			sectionIndex(top, l.t("对外地址", "Public address")), sectionIndex(top, l.t("全局放行 GitHub 仓库", "Grant GitHub repositories to all"))
-		if s != 0 || w != 1 || a != 2 || acc != 3 || f != 4 || g != 5 {
-			t.Fatalf("%s: status %d window %d auto %d accounts %d funnel %d grant %d", l, s, w, a, acc, f, g)
+		if s != 0 || z != 1 || w != 2 || a != 3 || acc != 4 || f != 5 || g != 6 {
+			t.Fatalf("%s: status %d freeze %d window %d auto %d accounts %d funnel %d grant %d", l, s, z, w, a, acc, f, g)
 		}
 	}
 
@@ -913,8 +914,8 @@ func TestMCPGatewayOneClickPlacement(t *testing.T) {
 		t.Fatalf("running subpage: why %d issue %d: %s", why, issue, text(v))
 	}
 	top := fx.render(t, "zh-Hans", HomeUI, pageState{Page: pageMCPGateway})
-	if s, j, w, a, acc := sectionIndex(top, "网关状态"), sectionIndex(top, "自动配对进度"), sectionIndex(top, "配对窗口"), sectionIndex(top, "一键自动配对"), sectionIndex(top, "账号"); s != 0 || j != 1 || w != 2 || a != 3 || acc != 4 {
-		t.Fatalf("running top: status %d job %d window %d auto %d accounts %d", s, j, w, a, acc)
+	if s, j, z, w, a, acc := sectionIndex(top, "网关状态"), sectionIndex(top, "自动配对进度"), sectionIndex(top, "紧急冻结写入"), sectionIndex(top, "配对窗口"), sectionIndex(top, "一键自动配对"), sectionIndex(top, "账号"); s != 0 || j != 1 || z != 2 || w != 3 || a != 4 || acc != 5 {
+		t.Fatalf("running top: status %d job %d freeze %d window %d auto %d accounts %d", s, j, z, w, a, acc)
 	}
 	// The job opened the pairing window for itself, and closes it when it ends.
 	if w, _ := fx.st.PairingWindow(context.Background(), time.Now()); !w.Open || w.OpenedBy != mcpgw.WindowByAutoPair {

@@ -439,6 +439,9 @@ func (g *Gateway) AuditTick(ctx context.Context) {
 			"addresses", len(m), "sample", strings.Join(ips, ","))
 	}
 	_ = g.cfg.Store.pruneAudit(ctx, now)
+	if err := g.cfg.Store.pruneCallAudit(ctx, now); err != nil {
+		g.log.Warn("mcp gateway: call audit not pruned", "err", err)
+	}
 }
 
 // RunAudit runs AuditTick every `every` (a minute when <= 0) until ctx ends, and once more then.
