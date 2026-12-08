@@ -656,33 +656,49 @@ func keptAvatars(rows []store.Session, remote []provider.RemoteSession, before [
 	return rows
 }
 
-// keptModels preserves a session's recorded Ref["model"] (e.g. from StartSession) when a subsequent sidebar sync
-// does not report a model per session.
+// keptModels preserves what a start recorded in a session's Ref (keptStartRefKeys: its model, and the composer tool it
+// was started with) when a later sidebar sync does not report them per session.
 func keptModels(rows []store.Session, before []store.Session) []store.Session {
-	had := make(map[string]string, len(before))
+	had := make(map[string]map[string]string, len(before))
 	for _, x := range before {
-		if m := strings.TrimSpace(x.Ref["model"]); m != "" {
-			had[x.SessionKey] = m
+		for _, k := range keptStartRefKeys {
+			if v := strings.TrimSpace(x.Ref[k]); v != "" {
+				if had[x.SessionKey] == nil {
+					had[x.SessionKey] = map[string]string{}
+				}
+				had[x.SessionKey][k] = v
+			}
 		}
 	}
 	if len(had) == 0 {
 		return rows
 	}
 	for i := range rows {
-		if strings.TrimSpace(rows[i].Ref["model"]) != "" {
-			continue
-		}
-		if m := had[rows[i].SessionKey]; m != "" {
-			ref := make(map[string]string, len(rows[i].Ref)+1)
-			for k, v := range rows[i].Ref {
-				ref[k] = v
+		kept := had[rows[i].SessionKey]
+		var ref map[string]string
+		for _, k := range keptStartRefKeys {
+			if kept[k] == "" || strings.TrimSpace(rows[i].Ref[k]) != "" {
+				continue // nothing kept, or the listing says it afresh
 			}
-			ref["model"] = m
+			if ref == nil {
+				ref = make(map[string]string, len(rows[i].Ref)+len(kept))
+				for k2, v := range rows[i].Ref {
+					ref[k2] = v
+				}
+			}
+			ref[k] = kept[k]
+		}
+		if ref != nil {
 			rows[i].Ref = ref
 		}
 	}
 	return rows
 }
+
+// keptStartRefKeys are what a start (or a send) learned of a session that its listing does not say again: the model it
+// runs on, and the composer tool it was started with (ChatGPT's Deep Research) and whether the page showed it
+// selected. A sync keeps them rather than clear them with the listing's ref.
+var keptStartRefKeys = []string{"model", "tool", "tool_verified"}
 
 // keptPendingActions preserves cached pending confirmation card summary/fingerprint across sidebar syncs ONLY while
 // the session remains in the waiting state; once the session transitions to running or idle, stale card metadata is
