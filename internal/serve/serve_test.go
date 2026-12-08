@@ -307,3 +307,211 @@ func TestRPCShapes(t *testing.T) {
 		t.Fatalf("second space: %d %s", status, body)
 	}
 }
+
+// webRequest is a tokenless Web Hub request as a local browser sends it, from remoteAddr.
+func webRequest(method, path, body, remoteAddr string) *http.Request {
+	var r *http.Request
+	if body != "" {
+		r = httptest.NewRequest(method, "http://127.0.0.1:7655"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+	} else {
+		r = httptest.NewRequest(method, "http://127.0.0.1:7655"+path, nil)
+	}
+	r.Host = "127.0.0.1:7655"
+	r.RemoteAddr = remoteAddr
+	r.Header.Set(webCSRFHeader, "1")
+	return r
+}
+
+// proxyHeaderCases are headers reverse proxies and tunnels add, each enough to refuse a tokenless Web Hub request.
+var proxyHeaderCases = []struct{ name, value string }{
+	{"X-Forwarded-For", "203.0.113.7"},
+	{"X-Forwarded-Host", "hub.example.ts.net"},
+	{"X-Forwarded-Proto", "https"},
+	{"x-forwarded-port", "443"},
+	{"Forwarded", "for=203.0.113.7;proto=https"},
+	{"X-Real-IP", "203.0.113.7"},
+	{"Via", "1.1 nginx"},
+	{"CF-Connecting-IP", "203.0.113.7"},
+	{"CF-Ray", "8a1b2c3d4e5f6789-SJC"},
+	{"Tailscale-User-Login", "someone@example.com"},
+	{"True-Client-IP", "203.0.113.7"},
+	{"X-Forwarded-For", ""},
+}
+
+func TestWebLoopbackTrustLevel(t *testing.T) {
+	club, _ := conformance.NewClub(t)
+	s := NewWithOptions(club, Options{Web: true})
+
+	for _, addr := range []string{"127.0.0.1:52000", "[::1]:52000", "127.0.0.9:1", "[::ffff:127.0.0.1]:52000"} {
+		if got := s.level(webRequest(http.MethodPost, "/v1/spaces/default/rpc", "{}", addr)); got != LevelAdmin {
+			t.Errorf("direct loopback peer %s: level %s, want admin", addr, got)
+		}
+	}
+	for _, addr := range []string{"10.0.0.2:1234", "192.168.1.10:7655", "[2001:db8::1]:443", "100.64.0.5:41641", "", "garbage"} {
+		if got := s.level(webRequest(http.MethodPost, "/v1/spaces/default/rpc", "{}", addr)); got != LevelNone {
+			t.Errorf("non-loopback peer %q with loopback Host and X-Ensemble-Web: level %s, want none", addr, got)
+		}
+	}
+	for _, h := range proxyHeaderCases {
+		r := webRequest(http.MethodPost, "/v1/spaces/default/rpc", "{}", "127.0.0.1:52000")
+		r.Header[h.name] = []string{h.value} // as sent, without canonicalizing the name
+		if got := s.level(r); got != LevelNone {
+			t.Errorf("loopback peer with %s: level %s, want none", h.name, got)
+		}
+	}
+}
+
+func TestWebProxiedOrRemoteIsHidden(t *testing.T) {
+	club, _ := conformance.NewClub(t)
+	_, _ = club.Space(context.Background(), core.DefaultSpace)
+	h := NewWithOptions(club, Options{Web: true, Space: core.DefaultSpace}).Handler()
+	do := func(r *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	webPaths := []string{"/", "/assets/app.js", "/assets/styles.css", "/v1/web/meta", "/v1/tiles/echo.png"}
+
+	// A local browser sees the hub and may call it.
+	for _, p := range webPaths {
+		if w := do(webRequest(http.MethodGet, p, "", "127.0.0.1:52000")); w.Code != http.StatusOK {
+			t.Errorf("GET %s from loopback: HTTP %d", p, w.Code)
+		}
+	}
+	if w := do(webRequest(http.MethodPost, "/v1/spaces/default/rpc", `{"method":"club.info"}`, "127.0.0.1:52000")); w.Code != http.StatusOK {
+		t.Errorf("admin RPC from loopback: HTTP %d %s", w.Code, w.Body)
+	}
+
+	// A remote peer (case -1) or a loopback one with any proxy header (case i) is refused.
+	build := func(i int, method, path, body string) *http.Request {
+		if i < 0 {
+			return webRequest(method, path, body, "10.0.0.2:1234")
+		}
+		r := webRequest(method, path, body, "127.0.0.1:52000")
+		r.Header[proxyHeaderCases[i].name] = []string{proxyHeaderCases[i].value}
+		return r
+	}
+	for i := -1; i < len(proxyHeaderCases); i++ {
+		label := "remote 10.0.0.2"
+		if i >= 0 {
+			label = "loopback + " + proxyHeaderCases[i].name
+		}
+		for _, p := range webPaths {
+			if w := do(build(i, http.MethodGet, p, "")); w.Code != http.StatusNotFound {
+				t.Errorf("GET %s (%s): HTTP %d, want 404", p, label, w.Code)
+			}
+		}
+		for _, m := range []string{"club.info", "agentsrc.status"} {
+			w := do(build(i, http.MethodPost, "/v1/spaces/default/rpc", `{"method":"`+m+`"}`))
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "direct loopback") {
+				t.Errorf("RPC %s (%s): HTTP %d %s, want 403 direct loopback", m, label, w.Code, w.Body)
+			}
+		}
+		if w := do(build(i, http.MethodGet, "/v1/spaces/default/events", "")); w.Code != http.StatusForbidden {
+			t.Errorf("events (%s): HTTP %d, want 403", label, w.Code)
+		}
+		if w := do(build(i, http.MethodGet, "/health", "")); w.Code != http.StatusOK {
+			t.Errorf("health (%s): HTTP %d, want 200", label, w.Code)
+		}
+	}
+}
+
+func TestWebTrustUnchangedOnSocketAndWithTokens(t *testing.T) {
+	// The unix socket trusts its owner as before, Web or not, proxy headers or not.
+	club, _ := conformance.NewClub(t)
+	sock := shortSocket(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	_, done, err := Run(ctx, club, Config{Socket: sock, Web: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); <-done })
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}
+	for _, hdr := range []string{"", "X-Forwarded-For"} {
+		req, _ := http.NewRequest(http.MethodPost, "http://club/v1/spaces/default/rpc", strings.NewReader(`{"method":"club.info"}`))
+		if hdr != "" {
+			req.Header.Set(hdr, "203.0.113.7")
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("unix socket admin RPC (%q): HTTP %d", hdr, resp.StatusCode)
+		}
+		req, _ = http.NewRequest(http.MethodGet, "http://club/v1/web/meta", nil)
+		if hdr != "" {
+			req.Header.Set(hdr, "203.0.113.7")
+		}
+		if resp, err = hc.Do(req); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("unix socket web meta (%q): HTTP %d", hdr, resp.StatusCode)
+		}
+	}
+	plain := New(club, nil)
+	r := httptest.NewRequest(http.MethodPost, "/v1/spaces/default/rpc", nil)
+	r.RemoteAddr = "10.0.0.2:1234"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := plain.level(r); got != LevelAdmin {
+		t.Errorf("socket-only server (no Web): level %s, want admin", got)
+	}
+
+	// With -tokens, a proxied or remote caller is judged by its token alone, and the Web Hub stays visible.
+	admin, read := strings.Repeat("a", 40), strings.Repeat("r", 40)
+	tokens, err := NewTokens(TokensFile{Admin: []string{admin}, Read: []string{read}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithOptions(club, Options{Tokens: tokens, Web: true})
+	h := s.Handler()
+	for _, c := range []struct {
+		token string
+		want  Level
+	}{{"", LevelNone}, {read, LevelRead}, {admin, LevelAdmin}} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/spaces/default/rpc", nil)
+		r.RemoteAddr = "10.0.0.2:1234"
+		r.Host = "hub.example.ts.net"
+		r.Header.Set("X-Forwarded-For", "203.0.113.7")
+		r.Header.Set("Tailscale-User-Login", "someone@example.com")
+		if c.token != "" {
+			r.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		if got := s.level(r); got != c.want {
+			t.Errorf("tokens mode via proxy, token %v: level %s, want %s", c.token != "", got, c.want)
+		}
+	}
+	r = httptest.NewRequest(http.MethodPost, "/v1/spaces/default/rpc", strings.NewReader(`{"method":"club.info"}`))
+	r.RemoteAddr = "127.0.0.1:52000"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("tokens mode without a token: HTTP %d, want 401", w.Code)
+	}
+	r = httptest.NewRequest(http.MethodPost, "/v1/spaces/default/rpc", strings.NewReader(`{"method":"club.info"}`))
+	r.RemoteAddr = "10.0.0.2:1234"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	r.Header.Set("Authorization", "Bearer "+admin)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Errorf("tokens mode admin RPC via proxy: HTTP %d %s", w.Code, w.Body)
+	}
+	for _, p := range []string{"/", "/v1/web/meta", "/assets/app.js"} {
+		r := httptest.NewRequest(http.MethodGet, p, nil)
+		r.RemoteAddr = "10.0.0.2:1234"
+		r.Header.Set("X-Forwarded-For", "203.0.113.7")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("tokens mode GET %s via proxy: HTTP %d, want 200", p, w.Code)
+		}
+	}
+}

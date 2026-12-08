@@ -7,7 +7,10 @@
 // By default it listens on a unix socket only (mode 0600), where every caller is trusted as the socket's owner. A TCP
 // listener needs tokens, at three levels: read, write and admin — except when Web is explicitly enabled on a strict
 // loopback address (`127.0.0.1`, `::1`, `localhost`), where same-origin requests carrying `X-Ensemble-Web: 1` and a
-// loopback Host header are permitted without a tokens file.
+// loopback Host header are permitted without a tokens file — but only on a direct loopback connection: the peer
+// (RemoteAddr) must be a loopback IP and the request must carry no reverse-proxy header (X-Forwarded-*, Forwarded,
+// X-Real-IP, Via, CF-*, Tailscale-*, ...). Otherwise the tokenless Web Hub answers 404 and its RPC/SSE 403; reaching it
+// through Tailscale Serve, cloudflared, nginx or any other proxy needs -tokens.
 package serve
 
 import (
@@ -19,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,7 +84,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/spaces/{space}/events", s.events)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	if s.web {
-		web.Register(mux, func() web.Meta {
+		var routes web.Router = mux
+		if s.tokens == nil {
+			// Without tokens the Web Hub exists only for direct loopback callers: a proxied or remote one gets 404.
+			routes = localOnly{mux}
+		}
+		web.Register(routes, func() web.Meta {
 			return web.Meta{
 				Version:      s.club.Info().Version,
 				Space:        s.space,
@@ -110,6 +119,9 @@ func (s *Server) level(r *http.Request) Level {
 		if r.Context().Value(unixConnKey{}) != nil {
 			return LevelAdmin
 		}
+		if !isDirectLoopback(r) {
+			return LevelNone
+		}
 		if !isLoopbackHost(r.Host) || r.Header.Get(webCSRFHeader) != "1" {
 			return LevelNone
 		}
@@ -133,6 +145,9 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need Level) b
 		if s.tokens != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="personal-agent-club"`)
 			writeJSON(w, http.StatusUnauthorized, rpcResponse{Error: &protocol.Error{Code: "unauthorized", Message: "a valid token is required"}})
+		} else if !isDirectLoopback(r) {
+			writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden",
+				Message: "the tokenless Web Hub only trusts direct loopback connections; serve with -tokens to reach it through a proxy"}})
 		} else {
 			writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden",
 				Message: "loopback Host and X-Ensemble-Web: 1 header are required"}})
@@ -273,6 +288,80 @@ func (c Config) Check() error {
 		}
 	}
 	return nil
+}
+
+// localOnly registers handlers that answer 404 unless the request is local (see isLocal), so the tokenless Web Hub's
+// pages, assets, meta and tiles do not even show they exist to a proxied or remote caller.
+type localOnly struct{ mux *http.ServeMux }
+
+func (l localOnly) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	l.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if !isLocal(r) {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
+	})
+}
+
+// isLocal reports whether r came over the unix socket or straight from a loopback peer with no proxy in between.
+func isLocal(r *http.Request) bool {
+	return r.Context().Value(unixConnKey{}) != nil || isDirectLoopback(r)
+}
+
+// isDirectLoopback reports whether r's TCP peer is a loopback IP and r carries no header a reverse proxy adds. A proxy
+// on this host (tailscale serve, cloudflared, nginx) connects from loopback and may rewrite Host, so the peer address
+// alone cannot tell a local browser from a forwarded remote caller.
+func isDirectLoopback(r *http.Request) bool {
+	return isLoopbackPeer(r.RemoteAddr) && !hasProxyHeader(r.Header)
+}
+
+// isLoopbackPeer reports whether remoteAddr (host:port, as net/http sets it) is a loopback IP, IPv4-mapped included.
+func isLoopbackPeer(remoteAddr string) bool {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return ap.Addr().Unmap().IsLoopback()
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
+// proxyHeaders are headers (lower case) reverse proxies and tunnels add; proxyHeaderPrefixes are families of them.
+var (
+	proxyHeaders = map[string]bool{
+		"forwarded":           true,
+		"via":                 true,
+		"x-real-ip":           true,
+		"x-client-ip":         true,
+		"x-cluster-client-ip": true,
+		"true-client-ip":      true,
+		"fastly-client-ip":    true,
+		"cdn-loop":            true,
+	}
+	proxyHeaderPrefixes = []string{"x-forwarded-", "cf-", "tailscale-"}
+)
+
+// hasProxyHeader reports whether h carries any header a reverse proxy or tunnel adds (case-insensitively).
+func hasProxyHeader(h http.Header) bool {
+	for k := range h {
+		k = strings.ToLower(k)
+		if proxyHeaders[k] {
+			return true
+		}
+		for _, p := range proxyHeaderPrefixes {
+			if strings.HasPrefix(k, p) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isLoopbackAddr(addr string) bool {
