@@ -41,7 +41,7 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 
 | Tool | Tier | readOnlyHint | What it does |
 | --- | --- | --- | --- |
-| `ensemble_inbox_pull` | L0 | true | The account's inbox (work and decisions from the owner's side) after a cursor. `ack_cursor` is the client's own cursor; nothing is changed. |
+| `ensemble_inbox_pull` | L0 | true | The account's inbox (work and decisions from the owner's side) after a cursor. `ack_cursor` is the client's own cursor; nothing is changed. Optional `wait_sec` (0–25, default 0) long-polls; see below. |
 | `ensemble_context_get` | L0 | true | A context item or text artifact by `ref_id`, paged (`offset`, `max_bytes` ≤ 65536), strictly the caller's account. |
 | `ensemble_report_status` | L0 | false | `running` / `waiting_input` / `done` / `failed` with a summary ≤ 500 characters. Idempotent, at most 6 per minute. |
 | `ensemble_artifact_put_text` | L1 | false | A text artifact (≤ 65536 bytes) at a relative path. Traversal, toolchain configuration and credentials are refused. |
@@ -51,6 +51,28 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. |
 | `ensemble_gh_issue_pr_read` | L0 | true | Lists issues or pull requests (30 a page, 10 pages), or inspects one: `summary`, `comments`, `files` (clipped patches) or `checks` (commit status and check runs). |
 | `ensemble_gh_propose` | L2 | false | Proposes `create_issue`, `comment` or `create_pr` on an allowlisted repository, optionally with an uploaded `.patch`/`.diff` artifact. It answers `pending_approval` at once (202 semantics); the gateway never writes to GitHub. |
+
+### Long polling the inbox (`wait_sec`)
+
+An agent waiting for the owner (an approved or declined hand-off, a GitHub proposal's decision) should not call
+`ensemble_inbox_pull` again and again with nothing new: each empty call costs a tool call and context. With
+`wait_sec` it waits on the gateway instead:
+
+- `wait_sec` is an integer 0–25 (default 0: answer at once, exactly as before). Anything else (negative, over 25, not
+  an integer) is refused with `invalid_argument`.
+- If items after `ack_cursor` (and for `task_id`, when given) are already there, they are answered at once. Otherwise
+  the gateway looks again about every second and answers as soon as one arrives, with the same paging (`items`,
+  `next_cursor`, `more`) as an immediate pull.
+- When `wait_sec` runs out, or the request ends first (the client disconnects, the gateway shuts down), the answer is
+  no items and `next_cursor` = the `ack_cursor` sent. Pull again with the same cursor.
+- At most **2 waiting calls per account** at once (calls that wait; an immediate answer needs no slot). A third is
+  refused at once with `rate_limited` (`retry_after_seconds` 5): let one of the others return, or pull with
+  `wait_sec=0`. The slot is given back however the call ends.
+- The gateway's own HTTP server has no `WriteTimeout` (only `ReadHeaderTimeout` 15 s, a 60 s body read deadline set
+  when the request starts, and `IdleTimeout` 2 min), so it never cuts a 25 s wait short. **A reverse proxy in front
+  must allow at least 30 seconds** without response bytes (nginx `proxy_read_timeout`, Caddy/Traefik response or
+  idle timeouts, a load balancer's idle timeout), or a waiting call is cut off before the gateway answers. Most
+  defaults (nginx 60 s, Caddy none) already do.
 
 All tool names are under 32 characters. No tool takes a URL, and the gateway never fetches one an agent names (no SSRF
 surface): agents push bytes in, and the only outbound requests are the GitHub tools' GETs to the fixed origin
@@ -281,7 +303,8 @@ personal-agent-club mcp-gateway \
 ```
 
 Put a TLS reverse proxy in front that forwards `https://mcp.example.com` to the listen address and passes request
-bodies through unbuffered. Behind such a proxy every request comes from the proxy's address. Add
+bodies through unbuffered, with a response/idle timeout of at least 30 seconds (`ensemble_inbox_pull` may wait up
+to 25 s before answering, see "Long polling the inbox"). Behind such a proxy every request comes from the proxy's address. Add
 `-trusted-proxy 127.0.0.1` (an IP address or CIDR, repeatable) so the per-client rate limits key on the right-most
 `X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
 loopback testing. In the agent's connector settings, add `https://mcp.example.com/mcp` as a custom MCP server. When
