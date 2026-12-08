@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -180,7 +181,8 @@ func TestChatGPTStartUsesTheModelListAndDeepResearchTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	args = startArgs(t, fd.gotReqs[len(fd.gotReqs)-1].Script)
-	if args["tool"] != chatgptToolResearch || args["slug"] != "" || !strings.Contains(args["toolRe"].(string), "深度研究") {
+	spec, _ := args["toolSpec"].(map[string]any)
+	if args["tool"] != chatgptToolResearch || args["slug"] != "" || !strings.Contains(fmt.Sprint(spec["re"]), "深度研究") || spec["id"] != "deep_research" {
 		t.Fatalf("Deep Research args %v", args)
 	}
 }

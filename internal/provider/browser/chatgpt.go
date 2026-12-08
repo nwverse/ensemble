@@ -652,6 +652,24 @@ func chatgptMessages(in []chatgptMessage) []provider.RemoteMessage {
 	return out
 }
 
+// chatgptVisJS defines, inside the page, __vis(e) (e is shown: laid out, not display:none, visibility:hidden or
+// opacity 0, nor inside such) and __shownMenuRows(sel) (the rows sel of the menus shown, never the sidebar's hidden
+// menus the page keeps mounted).
+const chatgptVisJS = `
+    const __vis = (e) => {
+      if (!e || !(e.offsetWidth || e.offsetHeight || (e.getClientRects && e.getClientRects().length))) return false;
+      if (typeof getComputedStyle === "function") {
+        for (let p = e; p && p.nodeType === 1; p = p.parentElement) {
+          const cs = getComputedStyle(p);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) return false;
+        }
+      }
+      return true;
+    };
+    const __shownMenuRows = (sel) => Array.from(document.querySelectorAll('[role="menu"]')).filter(__vis)
+      .flatMap(m => Array.from(m.querySelectorAll(sel))).filter(__vis);
+`
+
 // chatgptPageJS defines, in the script (not the page), what a send and a start do on chatgpt.com:
 //   - __cgptState(): the composer's mode ("work", "chat", or "" where the page shows no switch, as in a
 //     conversation), and the slug the model picker names (data-model-selection-label), "" when it names none.
@@ -690,14 +708,26 @@ const __cgptState = () => page.evaluate(() => {
   const lab = picker && picker.querySelector("[data-model-selection-label]");
   return { mode, hasSwitch: !!(chatB && workB), label: lab ? String(lab.getAttribute("data-model-selection-label") || "") : "", picker: !!picker, href: String(location.href) };
 }).catch(() => ({ mode: "", hasSwitch: false, label: "", picker: false, href: "" }));
-// __cgptSetMode(want) switches the header's switch to want: "" when it is (or now is) want, else why not ("no switch",
-// "did not take"). The switch is waited for (a fresh page draws it late), clicked with a real pointer (the page's
-// toggle reacts to pointer events, not to a script's click()), then, failing that, with the events dispatched.
-const __cgptSetMode = async (want) => {
+// __cgptWaitSwitch(n) waits at most n half-seconds for the header's switch (or for the page to say a mode).
+const __cgptWaitSwitch = async (n) => {
   let st = await __cgptState();
-  for (let i = 0; i < 16 && !st.hasSwitch && st.mode !== want; i++) {
+  for (let i = 0; i < n && !st.hasSwitch && !st.mode; i++) {
     await new Promise(r => setTimeout(r, 500));
     st = await __cgptState();
+  }
+  return st;
+};
+// __cgptSetMode(want, reopen) switches the header's switch (div[role=group][aria-label=撰写器模式], 聊天 / 工作) to want:
+// "" when it is (or now is) want, else why not ("no switch", "did not take"). The bare home page
+// (https://chatgpt.com/) draws no switch at all (2026-12, its default -wm view), while the same page opened with a query
+// (?model=auto, ?hints=research) draws it at once: so when reopen is given (a new conversation) and no switch shows
+// within 3 s, reopen is opened and the switch waited for again. It is clicked with a real pointer (the page's toggle
+// reacts to pointer events, not to a script's click()), then, failing that, with the events dispatched.
+const __cgptSetMode = async (want, reopen) => {
+  let st = await __cgptWaitSwitch(6);
+  if (!st.hasSwitch && reopen) {
+    await __open(reopen);
+    st = await __cgptWaitSwitch(12);
   }
   if (st.mode === want) return "";
   if (!st.hasSwitch) return "no switch";
@@ -785,7 +815,8 @@ const __cgptPickerLabel = async () => {
   if (st.label) return st.label;
   if (!(await __cgptOpenPicker())) return "";
   const label = await page.evaluate(() => {
-    const m = Array.from(document.querySelectorAll('[role="menu"]')).find(m => m.querySelector("[data-model-selection-label]"));
+` + chatgptVisJS + `
+    const m = Array.from(document.querySelectorAll('[role="menu"]')).filter(__vis).find(m => m.querySelector("[data-model-selection-label]"));
     const l = m && m.querySelector("[data-model-selection-label]");
     return l ? String(l.getAttribute("data-model-selection-label") || "") : "";
   }).catch(() => "");
@@ -794,14 +825,16 @@ const __cgptPickerLabel = async () => {
 };
 // __cgptPick(slug, names) opens the model picker and clicks the row of slug (its data-testid) or named one of names,
 // opening the picker's submenus (more / legacy models) when the first level has none: "clicked", "missing",
-// "disabled" or "no picker". What the picker then shows is checked by the caller.
+// "disabled" or "no picker". Only menus shown count: the page keeps the sidebar's own hidden menus (整理侧边栏, 排序方式 …)
+// mounted. What the picker then shows is checked by the caller.
 const __cgptPick = async (slug, names) => {
   if (!(await __cgptOpenPicker())) return "no picker";
   const find = () => page.evaluate((a) => {
+` + chatgptVisJS + `
     const norm = x => String(x || "").toLowerCase().replace(/[^a-z0-9一-鿿]+/g, "");
     const clean = t => String(t || "").replace(/\s*(将于|Retir|Deprecat|Sunset).*$/is, "").trim();
     const want = new Set((a.names || []).map(norm).filter(Boolean));
-    const rows = Array.from(document.querySelectorAll('[role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitem"]'));
+    const rows = __shownMenuRows('[role="menuitemradio"], [role="menuitem"]');
     const row = rows.find(r => a.slug && (r.getAttribute("data-testid") || "") === "model-switcher-" + a.slug) ||
       rows.find(r => { const t = clean(r.innerText); return want.has(norm(t)) || want.has(norm(t.split("\n")[0])); });
     if (!row) {
@@ -825,55 +858,87 @@ const __cgptPick = async (slug, names) => {
   await __cgptClosePicker();
   return res;
 };
-// __cgptToolOn(src) says the composer shows the tool named by the pattern src as selected (its pill).
-const __cgptToolOn = (src) => page.evaluate((src) => {
-  const re = new RegExp(src, "i");
+// __cgptToolOn(tool) says the composer shows the tool ({re, id}) selected: anything in the composer (a pill, a chip,
+// its close button's label, a placeholder), not only a button, naming it (re, from the start of its text) or carrying
+// its plugin id.
+const __cgptToolOn = (tool) => page.evaluate((tool) => {
+  if (!tool || !tool.re) return false;
+` + chatgptVisJS + `
+  const re = new RegExp(tool.re, "i");
   const c = document.querySelector('#prompt-textarea, div.ProseMirror[contenteditable="true"]');
   const form = c && (c.closest("form") || c.closest('[data-type="unified-composer"]'));
   if (!form) return false;
-  return Array.from(form.querySelectorAll('button, [role="button"]')).some(e => {
-    const t = String(e.innerText || e.getAttribute("aria-label") || "").trim();
-    return t.length < 40 && re.test(t);
-  });
-}).catch(() => false);
-// __cgptUseTool(src) selects the composer tool named by src (Deep research / 深度研究): from the composer's "+"
-// menu (and its "more" submenu), else by the address's hint; "" when its pill then shows, else why not.
-const __cgptUseTool = async (src, hintURL) => {
-  if (await __cgptToolOn(src)) return "";
+  const said = e => [String(e.innerText || "").trim().split("\n")[0], e.getAttribute("aria-label"), e.getAttribute("title"),
+    e.getAttribute("placeholder"), e.getAttribute("data-placeholder"), e.getAttribute("aria-placeholder")].map(x => String(x || "").trim());
+  return Array.from(form.querySelectorAll("*")).filter(e => e !== c && __vis(e)).some(e =>
+    (tool.id && Array.from(e.attributes || []).some(at => /^data-/.test(at.name) && String(at.value).includes(tool.id))) ||
+    said(e).some(t => t && t.length < 60 && re.test(t)));
+}, tool).catch(() => false);
+// __cgptUseTool(tool, hintURL) selects the composer tool ({re, id}: Deep research / 深度研究) from the composer's "+"
+// menu: a role=menu on older pages, since 2026-12 a floating overlay of plain buttons ([data-composer-overlay-floating-ui]
+// … [data-mention-section-items] > button, data-plugin-impression-id connector_openai_deep_research) reading the
+// tool's name then a subtitle. Its row is clicked with a real pointer (else by script). "" when the composer then
+// shows it; when the row was clicked and the overlay closed but the page shows no mark of it, "" too, with
+// __cgptToolUnverified set (the page's selected look changes; the start says so rather than fail). Else why not.
+let __cgptToolUnverified = false;
+const __cgptUseTool = async (tool, hintURL) => {
+  if (await __cgptToolOn(tool)) return "";
   const plus = await page.evaluate(() => {
+` + chatgptVisJS + `
     const c = document.querySelector('#prompt-textarea, div.ProseMirror[contenteditable="true"]');
     const form = c && (c.closest("form") || c.closest('[data-type="unified-composer"]'));
-    const scope = form || document;
-    const b = scope.querySelector('[data-testid="composer-plus-btn"]') ||
-      Array.from(scope.querySelectorAll('button[aria-haspopup="menu"], button')).find(b => /添加|更多|工具|Add|More|Tools|Attach/i.test(b.getAttribute("aria-label") || ""));
+    const find = scope => Array.from(scope.querySelectorAll('[data-testid="composer-plus-btn"]')).find(__vis) ||
+      Array.from(scope.querySelectorAll("button")).filter(__vis).find(b => /添加文件|添加|更多|工具|Add files|Add|More|Tools|Attach/i.test(b.getAttribute("aria-label") || ""));
+    const b = (form && find(form)) || find(document);
     if (!b) return "";
     b.setAttribute("data-ensemble-plus", "1");
     return '[data-ensemble-plus="1"]';
   }).catch(() => "");
   if (plus && await page.click("loc=css:" + plus, { timeout: 4000 }).then(() => true).catch(() => false)) {
     await new Promise(r => setTimeout(r, 800));
+    let res = "missing";
     for (let i = 0; i < 3; i++) {
-      const res = await page.evaluate((src) => {
-        const re = new RegExp(src, "i");
-        const rows = Array.from(document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitemcheckbox"]'));
-        const row = rows.find(r => re.test(String(r.innerText || "").trim().split("\n")[0]));
-        if (row) { row.click(); return "clicked"; }
+      res = await page.evaluate((tool) => {
+` + chatgptVisJS + `
+        const re = new RegExp(tool.re, "i");
+        const rows = [...__shownMenuRows('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]'),
+          ...Array.from(document.querySelectorAll('[data-composer-overlay-floating-ui] button, .composer-home-top-menu button, [data-mention-section-items] button, [data-mention-section-items] [role="option"]')).filter(__vis)];
+        const names = r => { const t = String(r.innerText || "").trim(); return [t.split("\n")[0].trim(), String(r.getAttribute("aria-label") || "").trim(), t.replace(/\s+/g, " ")]; };
+        const row = rows.find(r => tool.id && String(r.getAttribute("data-plugin-impression-id") || "").includes(tool.id)) ||
+          rows.find(r => names(r).some(n => n && re.test(n)));
+        if (row) {
+          document.querySelectorAll('[data-ensemble-tool]').forEach(e => e.removeAttribute("data-ensemble-tool"));
+          row.setAttribute("data-ensemble-tool", "1");
+          return "found";
+        }
         const more = rows.find(r => r.getAttribute("aria-haspopup") === "menu" && r.getAttribute("data-ensemble-opened") !== "1");
         if (!more) return "missing";
         more.setAttribute("data-ensemble-opened", "1");
         more.click();
         return "submenu";
-      }, src).catch(() => "missing");
+      }, tool).catch(() => "missing");
       if (res !== "submenu") break;
       await new Promise(r => setTimeout(r, 700));
     }
-    await new Promise(r => setTimeout(r, 900));
-    if (await __cgptToolOn(src)) return "";
+    if (res === "found") {
+      const clicked = await page.click('loc=css:[data-ensemble-tool="1"]', { timeout: 4000 }).then(() => true).catch(() => false) ||
+        await page.evaluate(() => { const e = document.querySelector('[data-ensemble-tool="1"]'); if (!e) return false; e.click(); return true; }).catch(() => false);
+      for (let i = 0; i < 6; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        if (await __cgptToolOn(tool)) return "";
+      }
+      const gone = await page.evaluate(() => {
+` + chatgptVisJS + `
+        const e = document.querySelector('[data-ensemble-tool="1"]');
+        return !e || !__vis(e);
+      }).catch(() => false);
+      if (clicked && gone) { __cgptToolUnverified = true; return ""; }
+    }
     await __cgptClosePicker();
   }
   if (hintURL) {
     await __open(hintURL);
-    if (await __cgptToolOn(src)) return "";
+    if (await __cgptToolOn(tool)) return "";
   }
   return plus ? "tool not offered" : "no tool menu";
 };
@@ -988,7 +1053,13 @@ type chatgptPick struct {
 const chatgptToolResearch = "research"
 
 // chatgptToolPatterns are the composer tools' names as the page shows them (its row in the "+" menu, its pill).
-var chatgptToolPatterns = map[string]string{chatgptToolResearch: `^(deep ?research|深度研究)$`}
+// Each starts the control's text: the "+" menu's button reads the tool's name and then a subtitle, its pill may add
+// a "remove" word to its label.
+var chatgptToolPatterns = map[string]string{chatgptToolResearch: `^(deep ?research|深度研究)(?![a-z])`}
+
+// chatgptToolIDs are the tools' plugin ids as the "+" overlay's buttons carry them (data-plugin-impression-id
+// connector_openai_deep_research), matched as a part.
+var chatgptToolIDs = map[string]string{chatgptToolResearch: "deep_research"}
 
 // chatgptModelNorm is a model's name or slug as matched: lower case, letters, digits and CJK only.
 func chatgptModelNorm(s string) string {
@@ -1055,7 +1126,7 @@ func chatgptResolve(work bool, model string, models []provider.ModelOption) chat
 // sent and then read back from the conversation.
 func chatgptSendScript(mode, conv string, pick chatgptPick, text string, at int64) string {
 	args, _ := json.Marshal(map[string]any{"mode": mode, "conv": conv, "model": pick.Model, "slug": pick.Slug, "names": pick.Names,
-		"tool": pick.Tool, "toolRe": chatgptToolPatterns[pick.Tool], "text": text, "at": at})
+		"tool": pick.Tool, "toolSpec": map[string]string{"re": chatgptToolPatterns[pick.Tool], "id": chatgptToolIDs[pick.Tool]}, "text": text, "at": at})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
 %s
@@ -1076,16 +1147,21 @@ const signedIn = await page.evaluate(async () => {
 if (signedIn === "human check") return { error: "human check" };
 if (!signedIn) return { error: "auth" };
 const work = ARGS0.mode === "work";
+// A new conversation's page reopened with a query when the bare home page draws no 聊天 / 工作 switch (__cgptSetMode).
+const reopen = ARGS0.conv ? "" : %q + "/?model=auto";
 let slug = "";
 let toolModel = "";
 if (ARGS0.tool) {
   // A composer tool (Deep Research), chat mode's only: the page's own model stays as it is, the tool's pill is checked.
   if (work) return { error: "model unavailable", cause: "tool in work mode" };
+  const hint = base + (base.includes("?") ? "&" : "?") + "hints=" + encodeURIComponent(ARGS0.tool);
   if (!ARGS0.conv) {
-    const why = await __cgptSetMode("chat");
+    // The address's hint draws the mode switch (the bare home page does not) and may select the tool already.
+    await __open(hint);
+    const why = await __cgptSetMode("chat", reopen);
     if (why) return { error: "mode", cause: why };
   }
-  const why = await __cgptUseTool(ARGS0.toolRe, base + (base.includes("?") ? "&" : "?") + "hints=" + encodeURIComponent(ARGS0.tool));
+  const why = await __cgptUseTool(ARGS0.toolSpec, hint);
   if (why) return { error: "model unavailable", cause: why };
   toolModel = ARGS0.model;
 } else if (ARGS0.model) {
@@ -1109,7 +1185,7 @@ if (ARGS0.tool) {
     }
   } else {
     if (!ARGS0.conv) {
-      const why = await __cgptSetMode("work");
+      const why = await __cgptSetMode("work", reopen);
       if (why) return { error: "mode", cause: why };
     }
     // A model the picker already shows is left as it is (the owner's 默认 / Default set stays selected).
@@ -1120,7 +1196,7 @@ if (ARGS0.tool) {
   }
 }
 if (!ARGS0.conv) {
-  const why = await __cgptSetMode(ARGS0.mode);
+  const why = await __cgptSetMode(ARGS0.mode, reopen);
   if (why) return { error: "mode", cause: why };
 }
 const label = toolModel || await __cgptPickerLabel();
@@ -1149,11 +1225,11 @@ for (let i = 0; i < (ARGS0.conv ? 20 : 10) && !found; i++) {
 }
 if (!found) {
   // A new conversation the page made for this send: sent, even before the message reads back.
-  if (!ARGS0.conv) return { sent: true, clicked: typed.clicked, conversation: conv, via, model: label };
+  if (!ARGS0.conv) return { sent: true, clicked: typed.clicked, conversation: conv, via, model: label, toolUnverified: __cgptToolUnverified };
   return { sent: false, clicked: typed.clicked, conversation: conv, model: label };
 }
-return { sent: true, clicked: typed.clicked, conversation: conv, via, id: found.id, origin: found.origin, originKnown: true, model: found.model || label };
-`, args, chatgptPageJS, dotsOrigin, challengeJS)
+return { sent: true, clicked: typed.clicked, conversation: conv, via, id: found.id, origin: found.origin, originKnown: true, model: (toolModel || found.model || label), toolUnverified: __cgptToolUnverified };
+`, args, chatgptPageJS, dotsOrigin, challengeJS, dotsOrigin)
 }
 
 type chatgptSendAnswer struct {
@@ -1166,6 +1242,9 @@ type chatgptSendAnswer struct {
 	Conversation string `json:"conversation"`
 	Origin       string `json:"origin"`
 	Model        string `json:"model"`
+	// ToolUnverified says the composer tool's row was clicked (and its menu closed) but the page showed no mark of
+	// it being selected.
+	ToolUnverified bool `json:"toolUnverified"`
 }
 
 // chatgptError maps a send's or a start's error to the provider's, with the page's cause for the logs. A 429 there is
@@ -1264,7 +1343,8 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	}
 	started := time.Now().UnixMilli()
 	var r chatgptSendAnswer
-	if err := a.runSend(ctx, credential, chatgptSendScript(c.mode(), "", c.pick(a, credential, opts.Model), text, started), &r); err != nil {
+	pick := c.pick(a, credential, opts.Model)
+	if err := a.runSend(ctx, credential, chatgptSendScript(c.mode(), "", pick, text, started), &r); err != nil {
 		var pe *provider.Error
 		if errors.As(err, &pe) && pe.Code == provider.CodeAuthFailed || didNotRun(err) {
 			return provider.RemoteSession{}, provider.SendResult{}, err
@@ -1300,6 +1380,12 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	ref := map[string]string{"url": chatgptConvURL(conv), "mode": c.mode()}
 	if model != "" {
 		ref["model"] = model
+	}
+	if pick.Tool != "" {
+		ref["tool"] = pick.Tool
+		if r.ToolUnverified {
+			ref["tool_verified"] = "false"
+		}
 	}
 	kind := protocol.KindTask
 	if !c.work {
