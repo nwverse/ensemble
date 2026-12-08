@@ -183,8 +183,40 @@ func (g *Gateway) callTool(ctx context.Context, c caller, name string, args json
 			"structuredContent": map[string]any{"error": te}, "isError": true}, nil
 	}
 	b, _ := json.Marshal(out)
+	if len(b) > maxToolOutputBytes {
+		g.log.Warn("mcp gateway: tool output over the budget", "tool", name, "bytes", len(b), "max", maxToolOutputBytes)
+		b = oversizeOutput(name, len(b), maxToolOutputBytes)
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}},
+			"structuredContent": json.RawMessage(b), "isError": true}, nil
+	}
 	return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}},
 		"structuredContent": json.RawMessage(b), "isError": false}, nil
+}
+
+// maxToolOutputBytes bounds one tool result's serialized JSON, whatever the tool. It sits above every tool's own
+// limits (a 64 KiB file read or a 128 KiB batch stays well under it even after JSON escaping and base64), so it only
+// catches what slipped past them; it never cuts JSON, it replaces the whole result.
+const maxToolOutputBytes = 1 << 20
+
+// oversizeOutput is the valid, structured result that stands in for an output over max bytes: what happened and how
+// to ask for less.
+func oversizeOutput(tool string, actual, max int) []byte {
+	hint := "ask for less: a narrower range, a smaller page or limit, or the next page"
+	switch tool {
+	case ToolGHFileRead:
+		hint = "ask for less: a smaller max_bytes or max_total_bytes, fewer paths per batch, or continue from next_offset"
+	case ToolGHRepoTree:
+		hint = "ask for less: a smaller max_entries, a narrower path, or recursive=false"
+	case ToolGHIssuePRRead:
+		hint = "ask for less: one number and one section at a time, or another page"
+	case ToolContextGet:
+		hint = "ask for less: a smaller max_bytes, continuing from offset"
+	case ToolInboxPull:
+		hint = "ask for less: one task_id at a time, continuing from ack_cursor"
+	}
+	b, _ := json.Marshal(map[string]any{"truncated": true, "max_bytes": max, "actual_bytes": actual, "tool": tool,
+		"hint": hint, "error": &toolError{Code: toolErrQuota, Message: fmt.Sprintf("the result (%d bytes) is over the %d-byte limit for one tool result; %s", actual, max, hint)}})
+	return b
 }
 
 // --- L0 ---

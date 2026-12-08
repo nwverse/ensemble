@@ -48,9 +48,32 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | `ensemble_artifact_upload_ticket` | L1 | false | A one-time, 5-minute `PUT /upload/{ticket}` for one file ≤ 200 MiB with its SHA-256. |
 | `ensemble_request_handoff` | L2 | false | Asks for the work to go to another agent. It answers `pending_approval` at once (202 semantics, a single row write). |
 | `ensemble_gh_repo_tree` | L0 | true | Lists a directory (or, with `recursive`, the tree under it) of an allowlisted repository at an optional ref; at most `max_entries` ≤ 1000 entries. |
-| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. |
+| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. With `paths` (1–8, instead of `path`) it reads several files of the same repository and ref at once, sharing `max_total_bytes` (default 65536, ≤ 131072); see below. |
 | `ensemble_gh_issue_pr_read` | L0 | true | Lists issues or pull requests (30 a page, 10 pages), or inspects one: `summary`, `comments`, `files` (clipped patches) or `checks` (commit status and check runs). |
 | `ensemble_gh_propose` | L2 | false | Proposes `create_issue`, `comment` or `create_pr` on an allowlisted repository, optionally with an uploaded `.patch`/`.diff` artifact. It answers `pending_approval` at once (202 semantics); the gateway never writes to GitHub. |
+
+**Batch file reads.** `ensemble_gh_file_read` takes exactly one of `path` (one file, as before) or `paths` (up to 8
+files of one repository at one ref). In a batch:
+
+- Every path is checked on its own (relative, no `.`/`..`/empty segments, no `\ % ? #`, no control characters, no
+  duplicates). A bad path fails alone with its own `error`, sends nothing and costs nothing; the others are read.
+- Every GET is counted against the account's 60 reads a minute *before* it is sent: a batch of 8 files costs 8 reads,
+  never 1. When the limit is reached mid-batch the remaining files come back `rate_limited` and are not sent.
+- Each file comes back in its own envelope (`untrusted_agent_output: true`, `source` with its path) with credentials
+  redacted (a binary chunk carrying credentials is refused for that file only).
+- Each file is read from its start, at most `max_bytes` of it, and all files share `max_total_bytes` of content, in
+  order. A file the budget cuts short is `truncated: true` with its `next_offset` and a `hint` (continue with `path`
+  and `offset`); a file the budget never reaches is `truncated: true, skipped: true` and is not fetched. `offset` is
+  for a single `path` only.
+- The answer carries `files`, `count`, `errors`, `github_reads` (the GETs actually sent), `returned_bytes` and
+  `truncated`. There is no cross-repository or code search: only named paths of an allowlisted repository are read.
+
+**One result's size.** Whatever the tool, a result whose JSON is over 1 MiB (`maxToolOutputBytes`) is not returned:
+it is replaced, whole, by a valid JSON result with `isError: true`, `truncated: true`, `max_bytes`, `actual_bytes`,
+`tool`, a `hint` on how to ask for less (smaller `max_bytes`/`max_entries`/`max_total_bytes`, fewer paths, a narrower
+path, the next page) and an `error` of code `quota_exceeded`. JSON is never cut. The bound sits above every tool's own
+limits, so a legitimate maximal answer (a 64 KiB read, a 128 KiB batch, even with worst-case JSON escaping or base64)
+is never caught by it.
 
 All tool names are under 32 characters. No tool takes a URL, and the gateway never fetches one an agent names (no SSRF
 surface): agents push bytes in, and the only outbound requests are the GitHub tools' GETs to the fixed origin
@@ -120,7 +143,8 @@ personal-agent-club mcp-pair -data <extension data> -account <account id> -tier 
 Entries are exact `owner/name` pairs matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` (compared case-insensitively, as
 GitHub does). Wildcards, URLs, `.`/`..` names, extra path parts and anything carrying a credential are refused. Every
 GitHub tool call checks the account (it must exist, not be paused and not be `off`; proposing also needs more than
-`read`) and then the allowlist, before anything is sent. Reads are limited to 60 a minute per account.
+`read`) and then the allowlist, before anything is sent. Reads are limited to 60 GitHub GETs a minute per account (a batch read counts each file it
+fetches).
 
 **Read-only by construction.**
 
