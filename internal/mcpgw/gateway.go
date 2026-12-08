@@ -79,6 +79,10 @@ type Gateway struct {
 	funnelIssuer  atomic.Value
 	funnelSeen    int64     // the owner's last Funnel request FunnelTick acted on (desired_at)
 	funnelChecked time.Time // when FunnelTick last looked at Tailscale
+	// funnelLoopbackTrust is true while the gateway's own Tailscale Funnel is live: tailscaled forwards the public
+	// Funnel traffic from a loopback peer and overwrites X-Forwarded-For with the real source, so that loopback
+	// peer is trusted for clientIP keys without an explicit -trusted-proxy (#115).
+	funnelLoopbackTrust atomic.Bool
 }
 
 // CheckIssuer validates an issuer URL and returns it canonical (no trailing slash).
@@ -258,6 +262,11 @@ func ParseTrustedProxy(s string) (netip.Prefix, error) {
 
 func (g *Gateway) trusted(a netip.Addr) bool {
 	a = a.Unmap()
+	// A live Funnel is published by this gateway itself: tailscaled connects from loopback and sets
+	// X-Forwarded-For to the real public client (Header.Set, so a client cannot forge it).
+	if g.funnelLoopbackTrust.Load() && a.IsLoopback() {
+		return true
+	}
 	for _, p := range g.cfg.TrustedProxies {
 		if p.Contains(a) {
 			return true
@@ -266,16 +275,22 @@ func (g *Gateway) trusted(a netip.Addr) bool {
 	return false
 }
 
+// proxyXFFTrusted says whether clientIP may read X-Forwarded-For at all: an explicit trusted-proxy list, or the
+// loopback peer of the gateway's own live Funnel.
+func (g *Gateway) proxyXFFTrusted() bool {
+	return len(g.cfg.TrustedProxies) > 0 || g.funnelLoopbackTrust.Load()
+}
+
 // clientIP is the rate-limit key for a request: the peer address, unless the peer is a trusted proxy, in which case
 // it is the right-most X-Forwarded-For address that is not itself a trusted proxy (entries further left are the
-// client's own say and are not believed). Without trusted proxies the header is never read.
+// client's own say and are not believed). Without a trusted proxy (and no live Funnel) the header is never read.
 func (g *Gateway) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	peer, err := netip.ParseAddr(host)
-	if err != nil || len(g.cfg.TrustedProxies) == 0 || !g.trusted(peer) {
+	if err != nil || !g.proxyXFFTrusted() || !g.trusted(peer) {
 		return host
 	}
 	var hops []string

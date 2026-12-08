@@ -153,8 +153,9 @@ func (g *Gateway) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !g.limits.allow("register:"+g.clientIP(r), registerPerHour, time.Hour, g.now()) {
-		g.log.Warn("mcp gateway: client registration rejected", "reason", "rate_limited")
-		g.pairFail(r, "register_rejected")
+		g.log.Warn("mcp gateway: client registration rate limited", "reason", "rate_limited")
+		// The per-peer hourly bucket already answers the overflow with 429; a rate overflow is not a rejected
+		// registration attempt and must not feed the global MaxWindowFailures guard (#115).
 		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many registrations; try again later")
 		return
 	}
@@ -397,7 +398,7 @@ func (g *Gateway) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		now := g.now()
 		if !g.limits.allow("authorize:"+g.clientIP(r), authorizePer10m, 10*time.Minute, now) {
-			g.pairFail(r, "authorize_rate_limited")
+			// Per-peer authorize budget overflow: 429 only, no global window-failure count (#115).
 			g.renderAuthorize(w, r, p, http.StatusTooManyRequests, "尝试太多次了，请过几分钟再试。")
 			return
 		}
@@ -498,7 +499,13 @@ func (g *Gateway) token(w http.ResponseWriter, r *http.Request) {
 	}
 	now := g.now()
 	if !g.limits.allow("token:"+g.clientIP(r), tokenPerMinute, time.Minute, now) {
-		fail(http.StatusTooManyRequests, "invalid_request", "too many requests", false)
+		// The per-peer token bucket's own 429 is rate limiting, not a failed code exchange: do not count it against
+		// the window's MaxWindowFailures guard (#115). A closed window still hides the endpoint.
+		if !win.Open {
+			g.hide(w, r)
+			return
+		}
+		oauthError(w, http.StatusTooManyRequests, "invalid_request", "too many requests")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)

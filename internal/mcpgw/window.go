@@ -23,7 +23,10 @@ import (
 //
 // The window lives in mcp-gateway.db (one row, mcp_pairing_window), so Persona's sandboxed extension opens and closes
 // it (the 反向 MCP 网关 page, the automated pairing) and the gateway reads it on every request. While open, the pairing
-// endpoints have a strict per-address budget and every failed pairing attempt counts: MaxWindowFailures close it early.
+// endpoints have a strict per-address budget and every genuine failed pairing attempt counts: MaxWindowFailures close
+// it early. A per-address budget overflow is that address's own 429 and does not count toward the global guard, so one
+// noisy source cannot close the window for everyone (#115). When the gateway's own Tailscale Funnel is live, the
+// loopback peer tailscaled forwards from is trusted for X-Forwarded-For automatically.
 // Opening, closing and the requests turned away while closed go to mcp_pairing_audit (refusals aggregated per address,
 // written at most once a minute) and the gateway's log.
 const (
@@ -33,8 +36,8 @@ const (
 	MaxPairingWindow = 30 * time.Minute
 	// MinPairingWindow is the shortest.
 	MinPairingWindow = time.Minute
-	// MaxWindowFailures failed pairing attempts (wrong codes, refused registrations, failed code exchanges, over the
-	// per-address budget) close the window early.
+	// MaxWindowFailures failed pairing attempts (wrong codes, refused registrations, failed code exchanges) close the
+	// window early. Per-address budget overflows are handled by that address's own 429 and do not count here (#115).
 	MaxWindowFailures = 10
 	// windowPerAddress is how many requests one address may send the pairing endpoints during one window.
 	windowPerAddress = 40
@@ -376,7 +379,8 @@ func (g *Gateway) windowFail(ctx context.Context, win PairingWindow, why string)
 }
 
 // pairingOnly guards an endpoint only a new pairing needs: closed, it does not exist; open, each address has a
-// budget of windowPerAddress requests for the window, and going over it counts as a failure.
+// budget of windowPerAddress requests for the window. Going over it answers 429 against that address's own bucket
+// only; it never adds a global failed-pairing count (#115).
 func (g *Gateway) pairingOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		win := g.window(r)
@@ -385,7 +389,10 @@ func (g *Gateway) pairingOnly(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !g.limits.allow(fmt.Sprintf("window:%d:%s", win.Gen, g.clientIP(r)), g.windowBudget, MaxPairingWindow, g.now()) {
-			g.windowFail(r.Context(), win, "rate_limited")
+			// The address's own fixed budget already answers the overflow with 429. Counting it against the global
+			// MaxWindowFailures guard would let one noisy address (or one shared proxy bucket) close the whole window
+			// for every other client; that guard is for wrong pairing codes, refused registrations and failed code
+			// exchanges only (#115).
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}

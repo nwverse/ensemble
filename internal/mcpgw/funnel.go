@@ -402,6 +402,9 @@ func (g *Gateway) setFunnelIssuer(u string) {
 		}
 	}
 	g.funnelIssuer.Store(u)
+	// A live Funnel is published by this gateway itself through tailscaled on loopback, so the loopback peer's
+	// X-Forwarded-For is the real client and is trusted for per-address limits (#115).
+	g.funnelLoopbackTrust.Store(u != "")
 }
 
 // issuerFor is the issuer a request came in on: the Funnel's when its Host is the Funnel's, else the -issuer.

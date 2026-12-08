@@ -283,7 +283,13 @@ personal-agent-club mcp-gateway \
 Put a TLS reverse proxy in front that forwards `https://mcp.example.com` to the listen address and passes request
 bodies through unbuffered. Behind such a proxy every request comes from the proxy's address. Add
 `-trusted-proxy 127.0.0.1` (an IP address or CIDR, repeatable) so the per-client rate limits key on the right-most
-`X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
+`X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. When the
+one-click Tailscale Funnel is live (the `-tailscale-funnel` default), the gateway trusts the loopback peer that
+`tailscaled` forwards Funnel traffic from automatically: tailscaled overwrites `X-Forwarded-For` with the real
+public source, so Funnel clients get separate per-address budgets without a manual `-trusted-proxy`; switching the
+Funnel off withdraws that trust. Per-address budget overflows answer `429` against that address's own bucket and
+never count toward the window's `MaxWindowFailures` guard, so one noisy source cannot close the pairing window for
+everyone; only wrong pairing codes, refused registrations and failed code exchanges do. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
 loopback testing. In the agent's connector settings, add `https://mcp.example.com/mcp` as a custom MCP server. When
 the authorize page asks, enter a code from Ensemble's 反向 MCP 网关 page (or from `mcp-pair` on the gateway's
 machine), or let the page pair the account automatically (see below).
