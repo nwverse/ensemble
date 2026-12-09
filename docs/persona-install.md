@@ -25,6 +25,21 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.53 adds
+
+- **Google AI Studio (`aistudio`) (#129).** A new browser account: each Google account signed in to the paired
+  computer's browser (`/u/<n>`) is added on its own from the Google accounts found there, like Gemini's, and its chat
+  prompts on aistudio.google.com (kept in that account's Google Drive) become its conversations. They are read through
+  the signed-in page's own requests; a send types into the prompt's composer, checks the model asked for on the page's
+  model picker first, waits for the answer and reads the message back from the saved prompt (saving it through the
+  page's own menu when the page does not save it by itself). `club_agent_start` opens a new chat on the model asked for
+  (`gemini-4-neon` or `Gemini 4 Neon`), never another one. Each Google account has a tab of its own, apart from Gemini's.
+  Nothing is typed over a draft of the owner's, and nothing a send typed is left behind as one.
+- **New error `DRIVE_ACCESS_REQUIRED`.** AI Studio keeps its chats in Google Drive: an account that has not allowed AI
+  Studio its Drive is refused at add and put in error (synced every 15 minutes) until the owner opens
+  aistudio.google.com's History page in that browser and taps Allow access; the pages and the assistant's start words
+  say so.
+
 ## What 0.7.52 adds
 
 - **ChatGPT reads no longer lock up after a 429 (#127).** The conversation list's 429 keeps its own backoff and no
