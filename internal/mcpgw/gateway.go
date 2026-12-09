@@ -79,6 +79,10 @@ type Gateway struct {
 	funnelIssuer  atomic.Value
 	funnelSeen    int64     // the owner's last Funnel request FunnelTick acted on (desired_at)
 	funnelChecked time.Time // when FunnelTick last looked at Tailscale
+	// inboxWaits counts ensemble_inbox_pull long polls per account. inboxPollEvery is how often a waiting pull looks
+	// again and inboxWaitUnit is one wait_sec (real time, not Config.Now: tests shorten both).
+	inboxWaits                    waiters
+	inboxPollEvery, inboxWaitUnit time.Duration
 	// funnelLoopbackTrust is true while the gateway's own Tailscale Funnel is live: tailscaled forwards the public
 	// Funnel traffic from a loopback peer and overwrites X-Forwarded-For with the real source, so that loopback
 	// peer is trusted for clientIP keys without an explicit -trusted-proxy (#115).
@@ -141,7 +145,8 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{cfg: cfg, issuer: issuer, resource: issuer + "/mcp", redirects: redirects, sessionKey: key,
-		limits: newLimiter(), now: now, log: log, windowBudget: windowPerAddress, windowMaxFail: MaxWindowFailures, gh: newGHClient(GitHubAPIBase, cfg.GitHubToken, nil)}
+		limits: newLimiter(), now: now, log: log, windowBudget: windowPerAddress, windowMaxFail: MaxWindowFailures, gh: newGHClient(GitHubAPIBase, cfg.GitHubToken, nil),
+		inboxPollEvery: time.Second, inboxWaitUnit: time.Second}
 	g.sweepIncoming()
 	g.setFunnelIssuer("")
 	if f, err := cfg.Store.Funnel(context.Background()); err == nil && cfg.Tailscale != nil {
