@@ -25,6 +25,23 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.51 adds
+
+- **Safer tokenless Web Hub (#120).** Without `-tokens`, `serve -web` / `-demo` trusts a request as the local Web Hub
+  only over a direct loopback connection with no reverse-proxy or tunnel header (`Forwarded`, `Via`, `X-Forwarded-*`,
+  `CF-*`, `Tailscale-*`, …), so a proxy in front of the loopback listener no longer hands out admin.
+- **`personal-agent-club doctor` (#121).** A read-only self-check of a reverse MCP gateway deployment: run-as user,
+  data directory and database ownership and permissions, file system, SQLite integrity and schema version, heartbeat,
+  space, issuer and (with `-probe`) the issuer's `.well-known/oauth-protected-resource`. Exit code 0 / 1 (warnings) / 2 (failures); `-json` for scripts.
+- **Owner write freeze and call audit for the gateway (#123).** The 「反向 MCP 网关」 page can freeze every write tool
+  and upload (`account_read_only`, kept across restarts, fail-closed) and shows a 24-hour call summary from a
+  low-cardinality audit (tool, account, result code, repository; no arguments or contents).
+  `club_mcp_gateway_status` reports `write_freeze` and `calls_24h`.
+- **Batch GitHub file reads and a result-size bound (#124).** `ensemble_gh_file_read` takes `paths` (1–8 files of one
+  repository and ref) sharing `max_total_bytes`; a tool result over 1 MiB is replaced by a valid `quota_exceeded` result.
+- **Long-polling `ensemble_inbox_pull` (#119).** Optional `wait_sec` (0–25) waits on the gateway for new inbox items,
+  at most 2 waiting calls per account.
+
 ## What 0.7.50 adds
 
 - **Deep Research starts really go to Deep Research (#125).** Choosing 深度研究 puts an inline mention into ChatGPT's
