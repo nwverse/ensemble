@@ -4,7 +4,9 @@
 //     opened with a query (?model=auto, ?hints=research, ?model=<slug>) draws div[role=group][aria-label=撰写器模式]
 //     with 聊天 / 工作 buttons (aria-pressed).
 //   - The composer's "+" (aria-label 添加文件等内容) opens a floating overlay of plain buttons (no role=menu), Deep
-//     Research's reading 深度研究 then a subtitle; choosing it shows a 深度研究 pill in the composer.
+//     Research's reading 深度研究 then a subtitle; choosing it puts an inline mention <span data-appearance=
+//     inline-mention data-prompt-link-href=app://connector_openai_deep_research>深度研究</span> into the editor's <p>.
+//     page.fill rewrites the whole editor (the mention gone); keyboard.insertText adds at the caret (its end).
 import fs from "node:fs";
 
 const [, , scriptPath, scenario] = process.argv;
@@ -22,7 +24,7 @@ class El {
     for (const k of kids) this.append(k);
   }
   append(k) {
-    if (typeof k === "string") { this.text += k; return; }
+    if (typeof k === "string") { if (this.tagName === "P") k = new Txt(k); else { this.text += k; return; } }
     k.parentElement = this;
     this.children.push(k);
   }
@@ -35,7 +37,8 @@ class El {
   get nodeType() { return 1; }
   get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
   removeAttribute(n) { delete this.attrs[n]; }
-  get innerText() { return this.text || this.children.map(c => c.innerText).filter(Boolean).join("\n"); }
+  get innerText() { return this.text || this.children.map(c => c.innerText).filter(Boolean).join(this.tagName === "P" ? "" : "\n"); }
+  focus() {}
   get value() { return undefined; }
   get disabled() { return "disabled" in this.attrs; }
   get hiddenHere() { for (let e = this; e; e = e.parentElement) if (e.attrs && "data-sim-hidden" in e.attrs) return true; return false; }
@@ -47,11 +50,12 @@ class El {
   hasAttribute(n) { return n in this.attrs; }
   click() { log.push("click " + (this.attrs["aria-label"] || this.innerText.split("\n")[0])); if (this.onclick) this.onclick(); }
   dispatchEvent() { return true; }
-  *walk() { for (const c of this.children) { yield c; yield* c.walk(); } }
+  *walk() { for (const c of this.children) { if (c instanceof Txt) continue; yield c; yield* c.walk(); } }
   querySelectorAll(sel) { return [...this.walk()].filter(e => matches(e, sel)); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   closest(sel) { for (let e = this; e; e = e.parentElement) if (e.tagName !== "#ROOT" && matches(e, sel)) return e; return null; }
 }
+class Txt { constructor(t) { this.data = t; this.parentElement = null; this.children = []; this.tagName = "#TEXT"; } get innerText() { return this.data; } *walk() {} }
 const h = (tag, attrs, ...kids) => new El(tag, attrs, kids);
 
 // Selectors: lists of descendant chains of compound selectors (tag, #id, .class, [a], [a="v"], [a^="v"], [a="v" i]).
@@ -68,7 +72,7 @@ const compoundOk = (e, s) => {
   const tag = /^([a-zA-Z]+)/.exec(s);
   if (tag && e.tagName !== tag[1].toUpperCase()) return false;
   const rest = tag ? s.slice(tag[1].length) : s;
-  const re = /#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([\^]?=)"([^"]*)"(\s+i)?)?\]/g;
+  const re = /#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([\^*]?=)"([^"]*)"(\s+i)?)?\]/g;
   let m, pos = 0;
   while ((m = re.exec(rest))) {
     if (m.index !== pos) throw new Error("selector " + s);
@@ -80,7 +84,7 @@ const compoundOk = (e, s) => {
       if (v === null) return false;
       if (m[4]) {
         const a = m[6] ? v.toLowerCase() : v, b = m[6] ? m[5].toLowerCase() : m[5];
-        if (m[4] === "=" ? a !== b : !a.startsWith(b)) return false;
+        if (m[4] === "=" ? a !== b : m[4] === "*=" ? !a.includes(b) : !a.startsWith(b)) return false;
       }
     }
   }
@@ -91,8 +95,9 @@ const matches = (e, sel) => splitTop(sel, ",").some(alt => chainMatch(e, splitTo
 
 // The page.
 const ORIGIN = "https://chatgpt.com";
-const st = { noPill: scenario.includes("nopill"), proByAddress: !scenario.includes("pro-submenu"), mode: "work", label: "gpt-6.2-astra-wm", sent: "", conv: "", pill: false, toolHintSelects: scenario.includes("hintselects"), noPlus: scenario.includes("noplus") };
+const st = { loseMention: scenario.includes("lose"), echoPrefix: scenario.includes("bareecho") ? "" : "$app ", noPill: scenario.includes("nopill"), proByAddress: !scenario.includes("pro-submenu"), mode: "work", label: "gpt-6.2-astra-wm", sent: "", conv: "", pill: false, toolHintSelects: scenario.includes("hintselects"), noPlus: scenario.includes("noplus") };
 globalThis.window = globalThis;
+globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
 globalThis.PointerEvent = class { constructor(t) { this.type = t; } };
 globalThis.MouseEvent = globalThis.PointerEvent;
 globalThis.location = { href: "about:blank", pathname: "" };
@@ -150,9 +155,13 @@ const render = (url) => {
   }
   const composer = h("div", { id: "prompt-textarea", class: "ProseMirror", contenteditable: "true" });
   const form = h("form", {}, composer);
-  const pills = h("div", { class: "pills" });
-  form.append(pills);
-  const showPill = () => pills.append(h("button", { class: "composer-pill", "aria-label": "深度研究，点击以移除" }, h("span", {}, "深度研究")));
+  const showPill = () => {
+    composer.children = [];
+    composer.append(h("p", {}, h("span", { "app-mention-name": "app", "app-mention-path": "app://connector_openai_deep_research",
+      "data-prompt-link-href": "app://connector_openai_deep_research", "data-prompt-link-label": "$app", "data-appearance": "inline-mention",
+      "data-layout": "inline-flow", contenteditable: "false" }, "深度研究"), " "));
+  };
+  st.composer = composer;
   if (st.pill) showPill();
   if (!st.noPlus) {
     const plus = h("button", { "aria-label": "添加文件等内容", "data-state": "closed" });
@@ -171,7 +180,9 @@ const render = (url) => {
   }
   const send = h("button", { "data-testid": "send-button" });
   send.onclick = () => {
-    st.sent = composer.text;
+    st.withTool = !!composer.querySelector('[data-prompt-link-href*="deep_research"]');
+    st.sent = composer.innerText.replace(/^深度研究\s*/, "").trim();
+    st.readBack = (st.withTool ? st.echoPrefix : "") + st.sent;
     st.conv = "6b13aaaa-0000-83e8-0000-000000000001";
     st.origin = st.mode === "work" ? "tpp" : "";
     st.at = Date.now();
@@ -180,7 +191,14 @@ const render = (url) => {
   };
   form.append(send);
   body.append(form);
-  globalThis.document = { cookie: "", body, querySelectorAll: s => root.querySelectorAll(s), querySelector: s => root.querySelector(s) };
+  globalThis.document = { cookie: "", body, createRange: () => ({ selectNodeContents() {}, collapse() {} }), querySelectorAll: s => root.querySelectorAll(s), querySelector: s => root.querySelector(s) };
+};
+const insertAtEnd = (t) => {
+  const c = st.composer;
+  if (st.loseMention) { c.children = []; }
+  let p = c.children[c.children.length - 1];
+  if (!p) { p = h("p", {}); c.append(p); }
+  p.append(t);
 };
 const closeMenus = () => { for (const m of document.querySelectorAll("[data-sim-menu], [data-composer-overlay-floating-ui]")) m.remove(); };
 const resp = (j) => ({ ok: true, status: 200, json: async () => j, body: null, clone() { return this; } });
@@ -189,7 +207,7 @@ globalThis.fetch = async (u) => {
   if (u.includes("/api/auth/session")) return resp({ user: { id: "u" }, accessToken: "t" });
   if (u.includes("/backend-api/conversation/")) {
     return resp({ conversation_origin: st.origin, default_model_slug: st.label, current_node: "n1",
-      mapping: { n1: { parent: null, message: { id: "m1", author: { role: "user" }, content: { content_type: "text", parts: [st.sent] }, create_time: st.at / 1000 } } } });
+      mapping: { n1: { parent: null, message: { id: "m1", author: { role: "user" }, content: { content_type: "text", parts: [st.readBack] }, create_time: st.at / 1000 } } } });
   }
   return { ok: false, status: 404, json: async () => ({}), body: null, clone() { return this; } };
 };
@@ -201,9 +219,12 @@ const page = {
   waitForLoadState: async () => {},
   evaluate: async (fn, arg) => fn(arg),
   click: async (s) => { const e = document.querySelector(sel(s)); if (!e) throw new Error("no element " + s); e.click(); },
-  fill: async (s, text) => { const e = document.querySelector(sel(s)); e.text = text; },
+  fill: async (s, text) => { const e = document.querySelector(sel(s)); e.children = []; e.text = ""; e.append(h("p", {}, text)); log.push("fill"); },
   press: async () => {},
-  keyboard: { press: async () => closeMenus() },
+  keyboard: {
+    press: async (k) => { log.push("key " + k); if (k === "Escape") closeMenus(); else if (k === "Shift+Enter") insertAtEnd("\n"); },
+    insertText: async (t) => { log.push("insertText " + t); insertAtEnd(t); },
+  },
 };
 render(ORIGIN + "/");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -213,4 +234,4 @@ try {
 } catch (e) {
   out = { thrown: String(e && e.stack || e) };
 }
-console.log(JSON.stringify({ out, mode: st.mode, label: st.label, pill: st.pill, sent: st.sent, log }));
+console.log(JSON.stringify({ out, mode: st.mode, label: st.label, pill: st.pill, sent: st.sent, withTool: !!st.withTool, log }));

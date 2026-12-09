@@ -16,7 +16,9 @@ type simResult struct {
 	Label string         `json:"label"`
 	Pill  bool           `json:"pill"`
 	Sent  string         `json:"sent"`
-	Log   []string       `json:"log"`
+	// WithTool says the message went with the tool's inline mention in the editor.
+	WithTool bool     `json:"withTool"`
+	Log      []string `json:"log"`
 }
 
 func runChatGPTSim(t *testing.T, scenario, script string) simResult {
@@ -64,29 +66,51 @@ func TestChatGPTWorkStartReopensThePageForItsModeSwitch(t *testing.T) {
 }
 
 // Deep Research: the start opens ?hints=research (which draws the switch), stays in 聊天, and selects 深度研究 from the
-// composer's "+" overlay (plain buttons whose text is the name and a subtitle), then sees its pill.
+// composer's "+" overlay (plain buttons whose text is the name and a subtitle). Choosing it puts an inline mention into
+// the editor (2026-12-08, as on the real page): the text is then inserted after it, never filled over it (0.7.49 filled,
+// wiping the mention, and sent "回复 OK" to plain 6 Pro), and the message goes with the mention.
 func TestChatGPTDeepResearchStartUsesTheComposerOverlay(t *testing.T) {
 	pick := chatgptPick{Model: "Deep Research", Tool: chatgptToolResearch}
 	r := runChatGPTSim(t, "research", chatgptSendScript("chat", "", pick, "回复 OK", 1))
-	if r.Out["error"] != nil || r.Out["sent"] != true || !r.Pill || r.Mode != "chat" || r.Sent != "回复 OK" {
+	if r.Out["error"] != nil || r.Out["sent"] != true || !r.WithTool || r.Mode != "chat" || r.Sent != "回复 OK" {
 		t.Fatalf("deep research start: %+v", r)
 	}
 	if !containsPrefix(r.Log, "goto https://chatgpt.com/?hints=research") || !containsPrefix(r.Log, "click 添加文件等内容") || !containsPrefix(r.Log, "click 深度研究") ||
-		r.Out["toolUnverified"] != false || r.Out["model"] != "Deep Research" {
+		!containsPrefix(r.Log, "insertText 回复 OK") || containsPrefix(r.Log, "fill") || r.Out["model"] != "Deep Research" {
 		t.Fatalf("deep research path: %+v", r)
 	}
-	// The row clicked and its overlay closed, but the page shows no mark of the tool (its selected look changed):
-	// sent, said to be unverified, rather than refused.
-	if r := runChatGPTSim(t, "research-nopill", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["sent"] != true || r.Out["toolUnverified"] != true || !containsPrefix(r.Log, "click 深度研究") {
-		t.Fatalf("unmarked deep research: %+v", r)
+	// Read back with the mention's label before the text ("$app 回复 OK"), or without: found either way, so the start
+	// is confirmed with its message id.
+	if r.Out["id"] != "m1" || r.Out["originKnown"] != true {
+		t.Fatalf("deep research message not read back: %+v", r.Out)
+	}
+	if r := runChatGPTSim(t, "research-bareecho", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["id"] != "m1" || !r.WithTool {
+		t.Fatalf("deep research read back bare: %+v", r)
+	}
+	// Several lines: Shift+Enter between them, the mention kept.
+	if r := runChatGPTSim(t, "research", chatgptSendScript("chat", "", pick, "第一行\n第二行", 1)); r.Out["sent"] != true || !r.WithTool ||
+		!containsPrefix(r.Log, "key Shift+Enter") || !strings.Contains(r.Sent, "第一行") || !strings.Contains(r.Sent, "第二行") {
+		t.Fatalf("deep research, two lines: %+v", r)
 	}
 	// A page whose hint already selects the tool: nothing else is clicked.
-	if r := runChatGPTSim(t, "research-hintselects", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["sent"] != true || containsPrefix(r.Log, "click 添加文件等内容") {
+	if r := runChatGPTSim(t, "research-hintselects", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["sent"] != true || !r.WithTool || containsPrefix(r.Log, "click 添加文件等内容") {
 		t.Fatalf("hint-selected deep research: %+v", r)
+	}
+	// The mention gone while typing: refused before the send, never sent to the plain model.
+	if r := runChatGPTSim(t, "research-lose", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["error"] != "model unavailable" || r.Out["cause"] != "tool mention lost" || r.Sent != "" {
+		t.Fatalf("mention lost: %+v", r)
+	}
+	// The row clicked but no mention put in: refused, nothing typed.
+	if r := runChatGPTSim(t, "research-nopill", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["error"] != "model unavailable" || r.Sent != "" || containsPrefix(r.Log, "insertText") {
+		t.Fatalf("no mention: %+v", r)
 	}
 	// No "+" at all: refused before anything is typed.
 	if r := runChatGPTSim(t, "research-noplus", chatgptSendScript("chat", "", pick, "回复 OK", 1)); r.Out["error"] != "model unavailable" || r.Sent != "" {
 		t.Fatalf("no tool menu: %+v", r)
+	}
+	// A plain start still fills the empty composer.
+	if r := runChatGPTSim(t, "chat", chatgptSendScript("chat", "", chatgptPick{}, "回复 OK", 1)); r.Out["sent"] != true || r.WithTool || !containsPrefix(r.Log, "fill") {
+		t.Fatalf("plain start: %+v", r)
 	}
 }
 

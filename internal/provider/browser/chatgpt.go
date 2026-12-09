@@ -950,18 +950,60 @@ const __cgptComposerSel = async () => page.evaluate(() => {
   }
   return "";
 }).catch(() => "");
-const __cgptType = async (text) => {
+// __cgptMention(sel, id) says whether the composer at sel holds a tool's inline mention: choosing Deep Research
+// from the "+" overlay (2026-12) puts <span data-appearance="inline-mention" data-prompt-link-href="app://connector_
+// openai_deep_research" contenteditable="false">深度研究</span> into the editor itself, and that mention is what
+// makes the message go to the tool. With id, only that tool's mention counts.
+const __cgptMention = (sel, id) => page.evaluate((a) => {
+  const c = document.querySelector(a.sel);
+  if (!c) return false;
+  return Array.from(c.querySelectorAll('[data-appearance="inline-mention"], [data-prompt-link-href], [app-mention-path]')).some(e =>
+    !a.id || [e.getAttribute("data-prompt-link-href"), e.getAttribute("app-mention-path")].some(v => String(v || "").includes(a.id)));
+}, { sel, id: id || "" }).catch(() => false);
+// __cgptType(text, tool) types text into the composer and sends it (the send button, else Enter). An empty composer is
+// filled (page.fill); a composer holding an inline mention (a tool chosen, tool set) is never: fill would wipe the
+// mention and send to the plain model. Then the caret goes to the end, after the mention, and the text is inserted
+// (keyboard.insertText, Shift+Enter between lines). With tool, its mention must still be there right before the
+// send: else nothing is sent ("model unavailable", "tool mention lost"), never the plain model in its place.
+const __cgptType = async (text, tool) => {
   let sel = "";
   for (let i = 0; i < 20 && !sel; i++) {
     sel = await __cgptComposerSel();
     if (!sel) await new Promise(r => setTimeout(r, 1000));
   }
   if (!sel) return { error: "not sent", cause: "no composer" };
-  await page.fill("loc=css:" + sel, text);
+  const toolID = (tool && tool.id) || "";
+  const keep = !!toolID || await __cgptMention(sel, "");
+  if (toolID && !(await __cgptMention(sel, toolID))) return { error: "model unavailable", cause: "tool mention missing" };
+  if (!keep) {
+    await page.fill("loc=css:" + sel, text);
+  } else {
+    await page.evaluate((sel) => {
+      const c = document.querySelector(sel);
+      if (!c) return;
+      c.focus();
+      const r = document.createRange();
+      r.selectNodeContents(c);
+      r.collapse(false);
+      const s = getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    }, sel).catch(() => {});
+    const before = await page.evaluate((sel) => { const e = document.querySelector(sel); return e ? String(e.innerText || "") : ""; }, sel).catch(() => "");
+    // The mention is followed by a space of its own; one is added when it is not.
+    const lines = String(text).split("\n");
+    if (before && !/\s$/.test(before)) lines[0] = " " + lines[0];
+    for (let i = 0; i < lines.length; i++) {
+      if (i) await page.keyboard.press("Shift+Enter").catch(() => {});
+      if (lines[i]) await page.keyboard.insertText(lines[i]);
+    }
+  }
   await new Promise(r => setTimeout(r, 400));
   const typed = await page.evaluate((sel) => { const e = document.querySelector(sel); return e ? String(e.innerText || e.value || "") : ""; }, sel).catch(() => "");
   const norm = t => String(t || "").replace(/\s+/g, " ").trim();
-  if (norm(typed) !== norm(text)) return { error: "not sent", cause: "text not typed" };
+  // With a mention kept, the composer reads its label first ("app ", "深度研究 "): the text must end it.
+  if (keep ? !norm(typed).endsWith(norm(text)) : norm(typed) !== norm(text)) return { error: "not sent", cause: "text not typed" };
+  if (toolID && !(await __cgptMention(sel, toolID))) return { error: "model unavailable", cause: "tool mention lost" };
   const sendSel = await page.evaluate(() => {
     for (const sel of ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="发送提示"]', 'button[aria-label="发送"]', 'button[aria-label="Send prompt" i]', 'button[aria-label="Send" i]']) {
       const all = Array.from(document.querySelectorAll(sel)).filter(b => !b.disabled && b.getAttribute("aria-disabled") !== "true");
@@ -1029,7 +1071,10 @@ const __cgptFind = (conv, text, since) => page.evaluate(async (a) => {
     const s = await __session();
     const j = await __api(s, "/backend-api/conversation/" + encodeURIComponent(a.conv));
     const norm = t => String(t || "").replace(/\s+/g, " ").trim();
-    const hit = __cgptThread(j).filter(m => m.owner && norm(m.text) === norm(a.text) && m.at >= a.since - 60000).pop();
+    // A message sent with a tool's inline mention reads back with the mention's label before it ("$app 回复 OK",
+    // "深度研究 回复 OK"), so the text is matched as the end of what was sent.
+    const same = t => norm(t) === norm(a.text) || norm(t).endsWith(" " + norm(a.text));
+    const hit = __cgptThread(j).filter(m => m.owner && same(m.text) && m.at >= a.since - 60000).pop();
     return hit ? { id: hit.id, origin: String(j.conversation_origin || ""), model: String(j.default_model_slug || hit.model || "") } : null;
   } catch (e) {
     const msg = String((e && e.message) || e);
@@ -1207,7 +1252,7 @@ if (slug && label !== slug) return { error: "model unavailable", cause: "picker 
 const sidebarBefore = ARGS0.conv ? [] : await __cgptSidebarIDs();
 if (!ARGS0.conv) await __cgptHookSends();
 const startedAt = Date.now();
-const typed = await __cgptType(ARGS0.text);
+const typed = await __cgptType(ARGS0.text, ARGS0.tool ? ARGS0.toolSpec : null);
 if (typed.error) return typed;
 let conv = ARGS0.conv;
 let via = conv ? "known" : "";
@@ -1383,9 +1428,9 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	}
 	if pick.Tool != "" {
 		ref["tool"] = pick.Tool
-		if r.ToolUnverified {
-			ref["tool_verified"] = "false"
-		}
+		// The tool's inline mention was checked in the composer right before the send (__cgptType): a start without
+		// it is refused, so one that went out went with the tool.
+		ref["tool_verified"] = "true"
 	}
 	kind := protocol.KindTask
 	if !c.work {
