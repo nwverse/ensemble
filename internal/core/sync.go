@@ -406,6 +406,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			}
 		}
 		var due []store.Session
+		var hotKeys map[string]bool
 		if only != "" {
 			for _, x := range sessions {
 				if x.SessionKey == only {
@@ -419,16 +420,17 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 					pollSessions = append(pollSessions, x)
 				}
 			}
-			if due, err = s.sessionsDue(ctx, acct, before, pollSessions, activity, liveRemote); err != nil {
+			if due, hotKeys, err = s.sessionsDue(ctx, acct, before, pollSessions, activity, liveRemote); err != nil {
 				return storeError{err}
 			}
 		}
 		succeeded := 0
 		var firstSessionErr error
-		deferred := 0
+		deferred, deferredCause := 0, ""
 		for _, x := range due {
 			known, partial := s.storedHints(ctx, adapter, x.SessionKey)
-			opts := provider.ListOptions{Limit: messagePage, Known: known, Partial: partial}
+			// A session synced on demand, or one just sent to, is read first by a provider that paces its reads.
+			opts := provider.ListOptions{Limit: messagePage, Known: known, Partial: partial, Priority: only != "" || hotKeys[x.SessionKey]}
 			var page provider.RemotePage
 			err := s.withBrowserOp(ctx, adapter, cred, id, high, func() error {
 				var lerr error
@@ -449,6 +451,9 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 					// A read the site throttles (or the adapter paces) for the whole login: counted, and said once
 					// for the round below rather than once per session.
 					deferred++
+					if deferredCause == "" {
+						deferredCause = provider.CauseOf(err)
+					}
 					continue
 				}
 				s.log().Warn("session sync skipped", "space", s.name, "account", id, "provider", acct.Provider,
@@ -478,7 +483,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		}
 		if deferred > 0 {
 			s.log().Warn("session sync deferred", "space", s.name, "account", id, "provider", acct.Provider,
-				"deferred", deferred, "read", succeeded, "code", provider.CodeRateLimited)
+				"deferred", deferred, "read", succeeded, "code", provider.CodeRateLimited, "cause", deferredCause)
 		}
 		if firstSessionErr != nil && succeeded == 0 && len(due) > 0 && !isReadLimit(firstSessionErr) {
 			// Only reads the site throttled: not the account's error, the sessions are read at their next turn.
@@ -834,19 +839,21 @@ func firstSeenEstimate(x store.Session, fresh bool, activity int64, approx bool)
 // read, so sessions take turns when more are due than one sync reads (twenty side chats dated "今天" are always due).
 // activity is the time each session's list row gave (by external id), which counts even when it is too coarse to rank
 // by; listed are the sessions the list named.
-func (s *Space) sessionsDue(ctx context.Context, acct store.Account, before, sessions []store.Session, activity map[string]int64, listed map[string]bool) ([]store.Session, error) {
+func (s *Space) sessionsDue(ctx context.Context, acct store.Account, before, sessions []store.Session, activity map[string]int64, listed map[string]bool) ([]store.Session, map[string]bool, error) {
 	known := map[string]bool{}
 	for _, x := range before {
 		known[x.ExternalID] = true
 	}
 	activeKeys, err := s.store.ActiveSessionKeys(ctx, acct.AccountID, s.now()-hotWindowMs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var hot []store.Session
+	hotKeys := map[string]bool{}
 	for _, x := range sessions {
 		if slices.Contains(activeKeys, x.SessionKey) {
 			hot = append(hot, x)
+			hotKeys[x.SessionKey] = true
 		}
 	}
 	s.mu.Lock()
@@ -875,14 +882,19 @@ func (s *Space) sessionsDue(ctx context.Context, acct store.Account, before, ses
 	})
 	s.mu.Unlock()
 	rotating = rotating[:min(len(rotating), rotatePerSync)]
-	reserved := make(map[string]bool, len(rotating))
-	for _, x := range rotating {
+	share := min(len(untimed), sessionsPerSync/2)
+	// Kept a place whatever comes before them: the rotation, a share of the sessions the listing gives no time for
+	// (whose news only a read finds), and the sessions the owner waits on (hot: just sent to).
+	reserved := make(map[string]bool, len(rotating)+share+len(hot))
+	for _, x := range slices.Concat(rotating, untimed[:share], hot[:min(len(hot), sessionsPerSync/2)]) {
 		reserved[x.SessionKey] = true
 	}
-	share := min(len(untimed), sessionsPerSync/2)
 	var out []store.Session
 	seen := map[string]bool{}
-	for _, x := range slices.Concat(untimed[:share], changed, hot, rotating, untimed[share:]) {
+	// In order of who waits: the sessions the owner waits on first, then what changed, then the old sessions the
+	// listing gives no time for. A site that paces its reads (ChatGPT) defers whatever comes late in the round, and that
+	// must never be the session waiting for its answer (0.7.50 read the untimed old sessions first).
+	for _, x := range slices.Concat(hot, changed, untimed[:share], rotating, untimed[share:]) {
 		if seen[x.SessionKey] {
 			continue
 		}
@@ -893,7 +905,7 @@ func (s *Space) sessionsDue(ctx context.Context, acct store.Account, before, ses
 		seen[x.SessionKey] = true
 		out = append(out, x)
 	}
-	return out, nil
+	return out, hotKeys, nil
 }
 
 // changedKeys is what an updated event names: nil (the list) when sessions were added or changed.

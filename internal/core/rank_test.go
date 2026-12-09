@@ -243,7 +243,7 @@ func TestMovedSessionStaysDueUntilRead(t *testing.T) {
 	fx.space.fetchedAt[sessions[7].SessionKey] = lastSync - 10_000
 	fx.space.mu.Unlock()
 	activity["s7"] = lastSync - 50_000
-	due, err := fx.space.sessionsDue(ctx, acct, before, sessions, activity, listed)
+	due, _, err := fx.space.sessionsDue(ctx, acct, before, sessions, activity, listed)
 	if err != nil {
 		t.Fatal(err)
 	}

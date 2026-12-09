@@ -29,6 +29,7 @@ type scripted struct {
 	messages map[string][]provider.RemoteMessage
 	msgErr   func(extID string) error
 	listed   []string
+	priority []bool // each ListMessages' ListOptions.Priority, in listed's order
 	send     func(cred string, msg provider.Outgoing) (provider.SendResult, error)
 	sends    []string
 	history  bool
@@ -65,10 +66,11 @@ func (p *scripted) ListSessions(_ context.Context, cred string) ([]provider.Remo
 	}
 	return append([]provider.RemoteSession(nil), p.sessions...), nil
 }
-func (p *scripted) ListMessages(_ context.Context, _ string, ref provider.SessionRef, _ provider.ListOptions) (provider.RemotePage, error) {
+func (p *scripted) ListMessages(_ context.Context, _ string, ref provider.SessionRef, o provider.ListOptions) (provider.RemotePage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.listed = append(p.listed, ref.ExternalID)
+	p.priority = append(p.priority, o.Priority)
 	if p.msgErr != nil {
 		if err := p.msgErr(ref.ExternalID); err != nil {
 			return provider.RemotePage{}, err
