@@ -1371,7 +1371,7 @@ func TestManifestAsksForNotifyAndTheHubBuild(t *testing.T) {
 	if d := m.Configuration.Properties["inbox_push"].Default; d != true {
 		t.Errorf("inbox_push default: %v", d)
 	}
-	if pac.Version() != "0.7.49" {
+	if pac.Version() != "0.7.50" {
 		t.Errorf("version %s", pac.Version())
 	}
 }

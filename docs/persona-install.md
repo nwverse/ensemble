@@ -25,6 +25,20 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.50 adds
+
+- **Deep Research starts really go to Deep Research (#125).** Choosing 深度研究 puts an inline mention into ChatGPT's
+  editor; the first message is now typed after it (`keyboard.insertText`) instead of filled over it, and a start
+  whose mention is missing or lost is refused (`MODEL_UNAVAILABLE`, cause `tool mention missing` / `lost`) rather than
+  sent to the plain model. A read back prefixed with the mention (`$app …`) confirms the start. Syncs keep a start's
+  `tool` and `tool_verified` in the session's ref.
+
+## What 0.7.49 adds
+
+- **Funnel clients on their own rate buckets (#118).** Clients reaching the reverse MCP gateway through Tailscale
+  Funnel are rate-limited per client, not as one address, and no longer count toward the pairing window's failure
+  guard.
+
 ## What 0.7.48 adds
 
 - **ChatGPT Work and Deep Research starts on today's chatgpt.com (#117).** The bare home page draws no 聊天 / 工作
