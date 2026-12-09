@@ -551,10 +551,10 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			return nil
 		}
 		patch := store.AccountPatch{LastError: &code}
-		// A human check, like a refused credential, waits for the user: the account is in error, so polling backs
-		// off to every 15 minutes instead of knocking on the blocked site each round; the next sync that gets
-		// through clears it.
-		if auth || code == provider.CodeHumanCheck || code == protocol.ReasonAccountMismatch {
+		// A human check, like a refused credential or Drive not allowed to AI Studio, waits for the user: the account
+		// is in error, so polling backs off to every 15 minutes instead of knocking on the blocked site each round; the
+		// next sync that gets through clears it.
+		if auth || code == provider.CodeHumanCheck || code == provider.CodeDriveAccess || code == protocol.ReasonAccountMismatch {
 			st := protocol.AccountError
 			patch.Status = &st
 			patch.PreservePaused = true
@@ -607,7 +607,8 @@ func isSessionIsolatedError(err error) bool {
 		return false
 	}
 	switch provider.CodeOf(err) {
-	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError, provider.CodeHumanCheck:
+	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError, provider.CodeHumanCheck,
+		provider.CodeDriveAccess:
 		return false
 	default:
 		return true

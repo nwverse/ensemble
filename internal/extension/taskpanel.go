@@ -434,6 +434,8 @@ func (p *taskPanel) stopReason(ctx context.Context, space *core.Space, accountID
 		return "登录过期，需要重新登录"
 	case acct.LastError == provider.CodeHumanCheck:
 		return "要先过一次人机验证"
+	case acct.LastError == provider.CodeDriveAccess:
+		return "要先允许 AI Studio 访问 Google Drive"
 	case acct.LastError != "":
 		if _, isBrowser := browserProviderLabel(acct.Provider); isBrowser && p.browser != nil {
 			if w := newPlacer(space, p.browser).of(ctx, acct, acct.LastError); w.Offline {

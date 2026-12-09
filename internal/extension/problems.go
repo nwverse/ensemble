@@ -70,6 +70,8 @@ func siteOf(l lang, p string) siteFacts {
 	switch p {
 	case "gemini_tasks":
 		return siteFacts{"Google", "gemini.google.com", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
+	case providerAIStudio:
+		return siteFacts{"Google", "aistudio.google.com", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
 	case "dots", "chatgpt_work", "chatgpt_chat":
 		return siteFacts{"ChatGPT", "chatgpt.com", l.t("「确认你是真人」验证", "the \"Verify you are human\" check")}
 	case "claude_duet":
@@ -132,6 +134,14 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 			site.gate+" suspects a robot is visiting and is holding "+label+" back for now, "+blocked+".")
 		p.Do = l.t("请到"+machine+"上，打开 "+browserFirst+"，在里面打开 "+site.host+"，按页面提示完成"+site.check+"；做完回来点"+recheck+"。"+egoOnly,
 			"Go to "+machine+", open "+browserFirst+", open "+site.host+" in it and complete "+site.check+" as the page asks; then come back and tap "+recheck+"."+egoOnly)
+	case code == provider.CodeDriveAccess:
+		// Google AI Studio keeps its chats in the account's Google Drive, which only its owner can allow it.
+		p.NeedsUser, p.Recheck = true, w.Browser
+		p.Short = l.t("还没允许访问 Google Drive", "Google Drive not allowed")
+		p.What = l.t(label+" 已经登录，但这个 Google 账号还没允许 AI Studio 访问 Google Drive；AI Studio 的对话都存在 Drive 里，"+blocked+"。",
+			label+" is signed in, but this Google account has not allowed AI Studio to use Google Drive, where AI Studio keeps its chats, "+blocked+".")
+		p.Do = l.t("请到"+machine+"上，在 "+browserFirst+"里打开 aistudio.google.com 的 History（历史）页，在弹出的「Allow Drive access」里点「Allow access」并按 Google 的提示同意；做完回来点"+recheck+"。"+egoOnly,
+			"Go to "+machine+", open aistudio.google.com's History page in "+browserFirst+", tap Allow access in the \"Allow Drive access\" prompt and agree as Google asks; then come back and tap "+recheck+"."+egoOnly)
 	case code == provider.CodeAuthFailed && w.Browser:
 		p.NeedsUser, p.Recheck = true, true
 		p.Short = l.t("那台电脑上没有登录", "signed out on that computer")
@@ -310,7 +320,7 @@ func providerCode(code string) bool {
 	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNotFound, provider.CodeUnavailable,
 		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError,
 		provider.CodeRequestFailed, provider.CodeHumanCheck, provider.CodeModelUnavailable,
-		provider.CodeNoPendingAction, provider.CodeFingerprintMismatch, protocol.ReasonAccountMismatch:
+		provider.CodeNoPendingAction, provider.CodeFingerprintMismatch, protocol.ReasonAccountMismatch, provider.CodeDriveAccess:
 		return true
 	}
 	return false
@@ -474,7 +484,7 @@ func needsLiveScreen(code string, w place) bool {
 	if !w.Browser || w.Local || w.MachineID == "" {
 		return false
 	}
-	return code == provider.CodeHumanCheck || code == provider.CodeAuthFailed
+	return code == provider.CodeHumanCheck || code == provider.CodeAuthFailed || code == provider.CodeDriveAccess
 }
 
 // recheckButton returns the quoted button title the user taps after fixing a problem (on the account page or on a

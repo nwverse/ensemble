@@ -21,11 +21,12 @@ import (
 // sign-in or the page it drives), its maker's branding path, the App Store's image server for its own app, or the
 // image CDN of its own page; a provider missing here has no remote icon (it uses a bundled mark tile or letters).
 var productHosts = map[string][]string{
-	"claude_duet":  {"is1-ssl.mzstatic.com"},                 // the App Store artwork of its own app, com.anthropic.aibo
-	"muse":         {"muse.ai"},                              // browser.SiteMuse: https://muse.ai/
-	"cue":          {"manus.im"},                             // cue.Origin https://api.manus.ai, task_url https://manus.im/app/…
-	"groq":         {"groq.com"},                             // groq.Origin https://api.groq.com
-	"gemini_tasks": {"gemini.google.com", "www.gstatic.com"}, // browser.SiteGeminiTasks; Google's product branding
+	"claude_duet":  {"is1-ssl.mzstatic.com"},                   // the App Store artwork of its own app, com.anthropic.aibo
+	"muse":         {"muse.ai"},                                // browser.SiteMuse: https://muse.ai/
+	"cue":          {"manus.im"},                               // cue.Origin https://api.manus.ai, task_url https://manus.im/app/…
+	"groq":         {"groq.com"},                               // groq.Origin https://api.groq.com
+	"gemini_tasks": {"gemini.google.com", "www.gstatic.com"},   // browser.SiteGeminiTasks; Google's product branding
+	"aistudio":     {"aistudio.google.com", "www.gstatic.com"}, // browser.SiteAIStudio; the icon its own pages link
 }
 
 // Every service's avatar is, in order: its own picture when it has one (https, or an image data URL), else its
