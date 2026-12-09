@@ -25,6 +25,15 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.52 adds
+
+- **ChatGPT reads no longer lock up after a 429 (#127).** The conversation list's 429 keeps its own backoff and no
+  longer cools every session's read; a sidebar lookup's 429 holds only the lookups back. Lookups always leave two reads
+  of the budget to the sessions and wait two minutes after a read cooldown. A session just sent to, or synced on
+  demand, is read first and as a priority read (past a spent budget, and through a cooldown once every 20 s). Logs
+  say `chatgpt read throttled read=list_429|lookup_429|conversation_429` and the deferred round's cause
+  (`cooling strikes=N left=…` or `paced`).
+
 ## What 0.7.51 adds
 
 - **Safer tokenless Web Hub (#120).** Without `-tokens`, `serve -web` / `-demo` trusts a request as the local Web Hub
