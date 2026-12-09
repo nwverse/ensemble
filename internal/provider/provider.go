@@ -90,6 +90,9 @@ type ListOptions struct {
 	// Partial is the stored text of the messages the caller keeps only the beginning of (a block flagged truncated),
 	// by ExternalID, so a provider can resume reading one from where the stored text ends; others ignore it.
 	Partial map[string]string
+	// Priority says the owner waits on this read (a session synced on demand, or one just sent to): a provider that
+	// paces or cools its background reads lets it go first. Others ignore it.
+	Priority bool
 }
 
 // RemotePage is one read of a session's messages.

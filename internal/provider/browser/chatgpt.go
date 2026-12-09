@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -172,6 +173,18 @@ const (
 	// then also refuses the owner's starts (their model list read).
 	chatgptReadBurst = 4
 	chatgptReadEvery = 15 * time.Second
+	// chatgptLookupReserve is how many of the read budget the sidebar's lookups (who a conversation not seen yet
+	// belongs to: background curiosity) always leave to the sessions' own reads; chatgptLookupGrace is how long after a
+	// read cooldown they wait before asking again, so the reads that matter go first.
+	chatgptLookupReserve = 2
+	chatgptLookupGrace   = 2 * time.Minute
+	// A lookup throttled waits chatgptLookupBackoff, doubling to chatgptLookupBackoffMax: on its own, without cooling
+	// the sessions' reads.
+	chatgptLookupBackoff    = 10 * time.Minute
+	chatgptLookupBackoffMax = 60 * time.Minute
+	// chatgptPriorityEvery is how often a priority read (a session the owner waits on: one just sent to, or synced on
+	// demand) may still try while the login's background reads cool down.
+	chatgptPriorityEvery = 20 * time.Second
 	// chatgptSeenMax is how many conversations a computer's login keeps known, chatgptSessionsMax how many an entry
 	// lists (the newest).
 	chatgptSeenMax     = 200
@@ -194,6 +207,13 @@ type chatgptListGate struct {
 	// models is the last model list each entry read (listModels), per login and mode: a start resolves the model
 	// asked for from it without reading the throttled model list again.
 	models map[string][]provider.ModelOption
+	// lookupUntil / lookupBackoff hold the sidebar lookups back after one was throttled, apart from the reads.
+	lookupUntil   map[string]time.Time
+	lookupBackoff map[string]time.Duration
+	// priorityAt is when the login's last priority read went through a cooldown (chatgptPriorityEvery).
+	priorityAt map[string]time.Time
+	// log says what the throttles do (nil: slog.Default()).
+	log *slog.Logger
 }
 
 type chatgptBucket struct {
@@ -210,7 +230,8 @@ type chatgptListState struct {
 
 func newChatGPTListGate() *chatgptListGate {
 	return &chatgptListGate{m: map[string]*chatgptListState{}, seen: map[string]map[string]chatgptConvItem{}, cool: map[string]time.Time{},
-		strikes: map[string]int{}, bucket: map[string]*chatgptBucket{}, models: map[string][]provider.ModelOption{}}
+		strikes: map[string]int{}, bucket: map[string]*chatgptBucket{}, models: map[string][]provider.ModelOption{},
+		lookupUntil: map[string]time.Time{}, lookupBackoff: map[string]time.Duration{}, priorityAt: map[string]time.Time{}}
 }
 
 // credKey is the computer, browser and profile cred names: one login's conversations.
@@ -261,13 +282,69 @@ func (g *chatgptListGate) learn(ck string, items []chatgptConvItem) {
 
 // cooling says the login's background reads wait (a read of it was throttled less than chatgptReadCooldown ago).
 func (g *chatgptListGate) cooling(ck string, now time.Time) bool {
+	left, _ := g.coolLeft(ck, now)
+	return left > 0
+}
+
+// coolLeft is how long the login's read cooldown still runs (0 when none) and how many throttles in a row made it.
+func (g *chatgptListGate) coolLeft(ck string, now time.Time) (time.Duration, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return now.Before(g.cool[ck])
+	if !now.Before(g.cool[ck]) {
+		return 0, g.strikes[ck]
+	}
+	return g.cool[ck].Sub(now), g.strikes[ck]
+}
+
+// priorityPass says a priority read may try now despite the cooldown: one per chatgptPriorityEvery per login.
+func (g *chatgptListGate) priorityPass(ck string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now.Before(g.priorityAt[ck].Add(chatgptPriorityEvery)) {
+		return false
+	}
+	g.priorityAt[ck] = now
+	return true
+}
+
+// lookupsAllowed says the sidebar's lookups may ask now: not while a lookup's own backoff runs, nor within
+// chatgptLookupGrace of a read cooldown's end.
+func (g *chatgptListGate) lookupsAllowed(ck string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !now.Before(g.lookupUntil[ck]) && !now.Before(g.cool[ck].Add(chatgptLookupGrace))
+}
+
+// lookupThrottled holds the login's lookups back (chatgptLookupBackoff, doubling): the sessions' reads go on.
+func (g *chatgptListGate) lookupThrottled(ck string, now time.Time) time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := min(max(2*g.lookupBackoff[ck], chatgptLookupBackoff), chatgptLookupBackoffMax)
+	g.lookupBackoff[ck], g.lookupUntil[ck] = d, now.Add(d)
+	return d
+}
+
+// takeSpare is take for what may wait: it grants only what leaves reserve reads in the budget.
+func (g *chatgptListGate) takeSpare(ck string, now time.Time, n, reserve int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	b := g.refill(ck, now)
+	got := max(0, min(n, int(b.tokens)-reserve))
+	b.tokens -= float64(got)
+	return got
+}
+
+func (g *chatgptListGate) logger() *slog.Logger {
+	if g.log != nil {
+		return g.log
+	}
+	return slog.Default()
 }
 
 // throttled starts the login's read cooldown, doubled for each throttle in a row (chatgptReadCooldownMax at most),
-// and empties its read budget.
+// and empties its read budget. Only a conversation's own read (/backend-api/conversation/<id>, a session's messages,
+// a start's model list) cools the reads: the conversation list's throttle has its own backoff (chatgptListState) and a
+// sidebar lookup's its own (lookupThrottled).
 func (g *chatgptListGate) throttled(ck string, now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -291,6 +368,14 @@ func (g *chatgptListGate) eased(ck string) {
 func (g *chatgptListGate) take(ck string, now time.Time, n int) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	b := g.refill(ck, now)
+	got := max(0, min(n, int(b.tokens)))
+	b.tokens -= float64(got)
+	return got
+}
+
+// refill is the login's read budget as of now (made full the first time); g.mu is held.
+func (g *chatgptListGate) refill(ck string, now time.Time) *chatgptBucket {
 	b := g.bucket[ck]
 	if b == nil {
 		b = &chatgptBucket{tokens: chatgptReadBurst, at: now}
@@ -300,12 +385,7 @@ func (g *chatgptListGate) take(ck string, now time.Time, n int) int {
 		b.tokens = min(float64(chatgptReadBurst), b.tokens+float64(now.Sub(b.at))/float64(chatgptReadEvery))
 		b.at = now
 	}
-	got := min(n, int(b.tokens))
-	if got < 0 {
-		got = 0
-	}
-	b.tokens -= float64(got)
-	return got
+	return b
 }
 
 // refund gives back n reads granted but not made.
@@ -406,7 +486,10 @@ func (c chatgptSite) listSessions(ctx context.Context, a *Adapter, credential st
 		}
 		return nil, chatgptReadLimited()
 	}
-	lookups := a.lists.take(ck, now, chatgptLookups)
+	lookups := 0
+	if a.lists.lookupsAllowed(ck, now) {
+		lookups = a.lists.takeSpare(ck, now, chatgptLookups, chatgptLookupReserve)
+	}
 	known := a.lists.known(ck)
 	knownIDs := make([]string, 0, len(known))
 	for _, it := range known {
@@ -470,14 +553,26 @@ func (c chatgptSite) listSessions(ctx context.Context, a *Adapter, credential st
 		return nil, err
 	}
 	a.lists.learn(ck, r.Looked)
-	if r.LookupLimited || r.ListError == "http 429" {
-		a.lists.throttled(ck, now)
-	} else if len(r.Looked) > 0 || (doList && r.ListError == "") {
-		a.lists.eased(ck)
+	if len(r.Looked) > 0 && !r.LookupLimited {
+		a.lists.eased(ck) // conversations read through: the reads' next throttle starts afresh
+	}
+	if r.LookupLimited {
+		// A sidebar lookup throttled: the lookups wait on their own; the sessions' reads are not cooled for it.
+		d := a.lists.lookupThrottled(ck, now)
+		a.lists.logger().Warn("chatgpt read throttled", "provider", c.provider(), "read", "lookup_429", "backoff", d.String(), "looked", len(r.Looked))
+	}
+	if doList && r.ListError != "" {
+		what := "list_failed"
+		if r.ListError == "http 429" {
+			what = "list_429"
+		}
+		a.lists.logger().Warn("chatgpt read throttled", "provider", c.provider(), "read", what, "error", r.ListError)
 	}
 	switch {
 	case !doList:
 	case r.ListError == "http 429":
+		// The list's own backoff only (10 … 60 min): ChatGPT throttles this list on its own, far more than a single
+		// conversation's read, which goes on meanwhile.
 		a.lists.mu.Lock()
 		st.backoff = min(max(2*st.backoff, chatgptListBackoff), chatgptListBackoffMax)
 		st.until = now.Add(st.backoff)
@@ -593,12 +688,15 @@ func (c chatgptSite) listMessages(ctx context.Context, a *Adapter, credential st
 	}
 	ck := chatgptCredKey(credential)
 	now := a.clock()
-	if a.lists.cooling(ck, now) {
-		return provider.RemotePage{}, chatgptReadDeferred("cooling")
-	}
-	if a.lists.take(ck, now, 1) == 0 {
-		// The login's read budget is spent for now (both entries' syncs share it): this session waits its next turn
-		// rather than add to a burst that trips ChatGPT's throttle.
+	if left, strikes := a.lists.coolLeft(ck, now); left > 0 {
+		// The login's reads cool down after a throttle: a background read waits; a priority read (a session the owner
+		// waits on) still tries, once per chatgptPriorityEvery.
+		if !opts.Priority || !a.lists.priorityPass(ck, now) {
+			return provider.RemotePage{}, chatgptReadDeferred(fmt.Sprintf("cooling strikes=%d left=%s", strikes, left.Round(time.Second)))
+		}
+	} else if a.lists.take(ck, now, 1) == 0 && !opts.Priority {
+		// The login's read budget is spent for now (both entries' syncs share it): a background session waits its next
+		// turn rather than add to a burst that trips ChatGPT's throttle. A priority read goes past it.
 		return provider.RemotePage{}, chatgptReadDeferred("paced")
 	}
 	var r struct {
@@ -618,6 +716,9 @@ func (c chatgptSite) listMessages(ctx context.Context, a *Adapter, credential st
 	}
 	if r.Error == "http 429" {
 		a.lists.throttled(ck, a.clock())
+		left, strikes := a.lists.coolLeft(ck, a.clock())
+		a.lists.logger().Warn("chatgpt read throttled", "provider", c.provider(), "read", "conversation_429", "priority", opts.Priority,
+			"strikes", strikes, "cooldown", left.Round(time.Second).String())
 	} else if r.Error == "" {
 		a.lists.eased(ck)
 	}

@@ -66,14 +66,15 @@ func TestChatGPTBackgroundReadsArePacedAcrossEntries(t *testing.T) {
 	if _, err := chat.ListMessages(ctx, cred, provider.SessionRef{ExternalID: "c-chat-1"}, provider.ListOptions{}); !errors.As(err, &pe) || pe.Cause != "paced" {
 		t.Fatalf("second read after one refill: %#v", err)
 	}
-	// A list's sidebar lookups take from the same budget, and give back what they did not read.
+	// A list's sidebar lookups take from the same budget, only what leaves chatgptLookupReserve reads to the sessions,
+	// and give back what they did not read.
 	now = now.Add(time.Hour)
 	if _, err := chat.ListSessions(ctx, cred); err != nil {
 		t.Fatal(err)
 	}
 	last := fd.gotReqs[len(fd.gotReqs)-1].Script
-	if !strings.Contains(last, `"lookups":3`) {
-		t.Fatalf("lookups not granted from a full budget")
+	if want := fmt.Sprintf(`"lookups":%d`, min(chatgptLookups, chatgptReadBurst-chatgptLookupReserve)); !strings.Contains(last, want) {
+		t.Fatalf("lookups from a full budget: want %s", want)
 	}
 	for range chatgptReadBurst {
 		if _, err := chat.ListMessages(ctx, cred, provider.SessionRef{ExternalID: "c-chat-1"}, provider.ListOptions{}); err != nil {
