@@ -56,7 +56,7 @@ const (
 
 // gwActions are every action of the page (accounts.go routes them here).
 var gwActions = []string{actGWRefresh, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke, actGWAutoPair, actGWAutoPairAll,
-	actGWWindowOpen, actGWWindowClose, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault}
+	actGWWindowOpen, actGWWindowClose, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault, actGWFreeze, actGWUnfreeze}
 
 const (
 	fieldGWAccount = "gw_account"
@@ -209,6 +209,9 @@ type gwView struct {
 	Window   mcpgw.PairingWindow
 	Funnel   mcpgw.FunnelState
 	Audit    mcpgw.AuditSummary
+	// Freeze is the owner's emergency write freeze; Calls the gateway's call audit for the last day (mcpgw/freeze.go).
+	Freeze mcpgw.GatewayFreeze
+	Calls  mcpgw.CallAuditSummary
 }
 
 // issuer is the default address new pairings are given: the live Funnel's when the owner made it the default, else
@@ -303,6 +306,13 @@ func readGW(ctx context.Context, club *core.Club, gw gwStore, now time.Time) (gw
 		}
 		if a, err := st.PairingAudit(ctx, now.Add(-24*time.Hour)); err == nil {
 			out.Audit = a
+		}
+		// An older database without the freeze table reads not frozen (Available false): the page says so.
+		if f, err := st.GatewayFreeze(ctx); err == nil {
+			out.Freeze = f
+		}
+		if c, err := st.CallAudit(ctx, now.Add(-24*time.Hour), nil); err == nil {
+			out.Calls = c
 		}
 	}
 	for _, a := range status.Accounts {
@@ -601,8 +611,9 @@ func (a *accounts) mcpGatewayView(ctx context.Context, r *ext.UIRequest, l lang,
 	// it is on the first screen of a phone; the global grant follows the accounts.
 	set := view.Set && view.Meta != nil
 	if set {
-		// The pairing window first: new pairings, by hand or automatic, start there.
-		sections = append(sections, a.gwWindowSection(l, c, view), a.gwAutoPairSection(l, view, job.Running))
+		// The emergency freeze right under the gateway's state, then the pairing window: new pairings, by hand or
+		// automatic, start there.
+		sections = append(sections, a.gwFreezeSection(l, c, view), a.gwWindowSection(l, c, view), a.gwAutoPairSection(l, view, job.Running))
 	}
 	sections = append(sections, a.gwAccountsSection(l, c, at, view))
 	if set {
@@ -914,8 +925,14 @@ func (a *accounts) gwAction(ctx context.Context, r *ext.UIRequest, l lang, st pa
 	if gst == nil || view.Meta == nil {
 		return refuse(l.t("反向 MCP 网关还没有运行过：先在电脑上启动 personal-agent-club mcp-gateway", "The reverse MCP gateway has not run yet: start personal-agent-club mcp-gateway first"))
 	}
-	if msg, tone, ok, err := a.gwWindowAction(actionReq{ctx: ctx, l: l, now: now, loc: a.clock(r).loc, action: r.Action,
-		values: r.Values}, view, gst); ok {
+	areq := actionReq{ctx: ctx, l: l, now: now, loc: a.clock(r).loc, action: r.Action, values: r.Values}
+	if msg, tone, ok, err := a.gwFreezeAction(areq, view, gst); ok {
+		if err != nil {
+			return refuse(reason(l, err, ""))
+		}
+		return note(msg, tone)
+	}
+	if msg, tone, ok, err := a.gwWindowAction(areq, view, gst); ok {
 		if err != nil {
 			return refuse(reason(l, err, ""))
 		}

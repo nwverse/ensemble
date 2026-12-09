@@ -162,6 +162,10 @@ func (g *Gateway) callTool(ctx context.Context, c caller, name string, args json
 		return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("tool %s needs tier %s; this connection is %s", name, t.Tier, c.Tier)}
 	}
 	if !t.ReadOnly {
+		// The owner's emergency freeze (freeze.go) stops every write, whatever the account's own control says.
+		if te := g.writeFrozen(ctx); te != nil {
+			return toolErrorResult(te), nil
+		}
 		// The token got here through CheckReadable; a tool that writes needs more than a "read" account.
 		if err := g.cfg.Accounts.CheckAccount(ctx, c.AccountID); err != nil {
 			te := &toolError{Code: toolErrReadOnly, Message: "this account's assistant control is read-only (or it is paused or off): only the read-only tools (" +

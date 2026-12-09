@@ -270,6 +270,31 @@ window and the 404s apply the same on it. `club_mcp_gateway_status` reports `fun
 request and its progress, the URL, whether it is the default, what is missing, `public_url` / `mcp_url` and every
 address, and for each account the addresses it is paired at and whether it needs pairing again for the default.
 
+## Emergency write freeze and call audit
+
+The 反向 MCP 网关 page has one switch for an emergency (a token may have leaked, an agent misbehaves): *冻结所有写入*
+(destructive, behind a confirmation, with an optional reason only the owner sees) and *恢复写入* (also confirmed). It
+is one row in `mcp-gateway.db` (`mcp_gateway_freeze`: `frozen`, `frozen_at`, `frozen_by`, `reason`, `unfrozen_at`),
+so it survives a restart of the gateway or of Persona until the owner resumes writes (`internal/mcpgw/freeze.go`).
+
+- While frozen, every tool that is not read-only (`readOnlyHint` false: `ensemble_report_status`, the artifact tools,
+  `ensemble_request_handoff`, `ensemble_gh_propose`) answers `account_read_only` with a message that the owner froze
+  writes, before its arguments are read, whatever the account's own assistant control allows. `PUT /upload/` on a
+  ticket handed out before the freeze is refused the same way (`403`, the ticket is spent and its reservation
+  released). The read-only tools (`ensemble_inbox_pull`, `ensemble_context_get`, the GitHub reads) keep working.
+- The gateway reads the row on every write, so the freeze takes effect on the next call. A row it cannot read refuses
+  the write (fail closed). Freezing and resuming go to `mcp_pairing_audit` (`writes_frozen` / `writes_resumed`).
+- A database without the table (an older gateway) reads not frozen; the page says the freeze is unavailable instead of
+  offering the switch, and `club_mcp_gateway_status` reports `write_freeze.supported: false`. A gateway that enforces
+  the freeze records so when it starts; while an older one is the one running, the page warns that it does not.
+
+Every `tools/call` and upload is counted in `mcp_call_audit`, one row per minute, account, tool and result code
+(`ok`, `frozen`, `unknown_tool`, `tier_denied`, or the tool error's own code), with `count`. Only for the GitHub reads,
+and only once the repository passed the account's allowlist, it also keeps the canonical `owner/repo`. Nothing else
+of a call is kept: no argument, path, patch, body, token or other credential; a name that is not one of the gateway's
+tools is counted as `unknown`. Rows older than 30 days are pruned every minute. The page and
+`club_mcp_gateway_status` (`calls_24h`, for the accounts the answer may show) sum the last 24 hours by tool and result.
+
 ## Running it
 
 ```sh
@@ -356,7 +381,8 @@ settings page, the server URL and a *Generate a pairing code* button.
 A read-only assistant tool (not in `confirm_always`): the gateway's state (`online` / `offline` / `stopped` /
 `not_set_up`), `mcp_url`, version and read-only token mode; for every account the assistant may see, whether it can
 pair, whether it can be paired automatically, its pairing (tier, connection count, times) and its repositories; and
-the last automatic pairing's per-account results. It never returns a token, a hash or a pairing code; codes,
+the last automatic pairing's per-account results; the write freeze (`write_freeze`) and the last 24 hours' calls by tool
+and result code (`calls_24h`). It never returns a token, a hash or a pairing code; codes,
 disconnects, grants and automatic pairing are the owner's actions on the page.
 
 ## Same user, local disk

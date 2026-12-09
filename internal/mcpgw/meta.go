@@ -118,6 +118,10 @@ func (g *Gateway) RunHeartbeat(ctx context.Context, every time.Duration) {
 	if err := g.cfg.Store.PutGatewayMeta(context.WithoutCancel(ctx), g.Meta(), g.now()); err != nil {
 		g.log.Warn("mcp gateway: metadata not written", "err", err)
 	}
+	// This gateway enforces the write freeze: the page tells an older one (which never writes this) apart.
+	if err := g.cfg.Store.markFreezeEnforcer(context.WithoutCancel(ctx), g.now()); err != nil && !isMissingTable(err) {
+		g.log.Warn("mcp gateway: write freeze support not recorded", "err", err)
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {

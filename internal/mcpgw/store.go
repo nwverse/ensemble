@@ -231,6 +231,27 @@ var migrations = []string{
 		default_issuer TEXT NOT NULL DEFAULT '',
 		updated_at INTEGER NOT NULL DEFAULT 0);
 	INSERT INTO mcp_funnel (id) VALUES (1);`,
+	// 7: the owner's emergency write freeze (one row: every tool that is not read-only, and PUT /upload/, is refused
+	// while it is on, see freeze.go) and the low-cardinality call audit (one row per minute, account, tool, result code
+	// and, for the GitHub reads only, owner/repo, with a count: never an argument, a path, a body or a credential).
+	`CREATE TABLE mcp_gateway_freeze (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		frozen INTEGER NOT NULL DEFAULT 0,
+		frozen_at INTEGER NOT NULL DEFAULT 0,
+		frozen_by TEXT NOT NULL DEFAULT '',
+		reason TEXT NOT NULL DEFAULT '',
+		unfrozen_at INTEGER NOT NULL DEFAULT 0,
+		enforcer_at INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL DEFAULT 0);
+	INSERT INTO mcp_gateway_freeze (id) VALUES (1);
+	CREATE TABLE mcp_call_audit (
+		minute_bucket INTEGER NOT NULL,
+		account_id TEXT NOT NULL,
+		tool TEXT NOT NULL,
+		code TEXT NOT NULL,
+		repo TEXT NOT NULL DEFAULT '',
+		count INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (minute_bucket, account_id, tool, code, repo));`,
 }
 
 // OpenExistingStore opens the gateway database at path only if it is there (ErrNotFound if not): Persona's extension

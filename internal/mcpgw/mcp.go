@@ -371,7 +371,9 @@ func (g *Gateway) dispatch(ctx context.Context, c caller, req rpcRequest) (any, 
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "tools/call needs a name"}
 		}
-		return g.callTool(ctx, c, p.Name, p.Arguments)
+		res, rerr := g.callTool(ctx, c, p.Name, p.Arguments)
+		g.auditToolCall(ctx, c, p.Name, p.Arguments, res, rerr)
+		return res, rerr
 	}
 	return nil, &rpcError{Code: codeMethodNotFound, Message: "method not found: " + req.Method}
 }
