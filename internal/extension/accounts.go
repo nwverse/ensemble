@@ -600,7 +600,7 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 	if step, ok := o.nextStep(l, at); ok {
 		if len(o.broken) > 0 {
 			acct := o.broken[0]
-			if browserConnection(acct.Provider) && (acct.LastError == provider.CodeHumanCheck || acct.LastError == provider.CodeAuthFailed) {
+			if browserConnection(acct.Provider) && (acct.LastError == provider.CodeHumanCheck || acct.LastError == provider.CodeAuthFailed || acct.LastError == provider.CodeDriveAccess) {
 				w := placerFor(ctx, space, a.browser).of(ctx, acct, acct.LastError)
 				step.Subtitle = brokenBrowserNextSubtitle(l, acct, w)
 			}
@@ -743,7 +743,7 @@ func compactLine(l lang, acct protocol.Account, c clock) string {
 	if brand := providerName(l, acct.Provider); !strings.Contains(title, brand) {
 		parts = append(parts, brand)
 	}
-	if acct.Provider == providerGemini && acct.Email != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(acct.Email)) {
+	if googleMultiAccount(acct.Provider) && acct.Email != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(acct.Email)) {
 		parts = append(parts, acct.Email)
 	}
 	if acct.DefaultModel != "" {
@@ -814,7 +814,7 @@ func accountLine(l lang, acct protocol.Account, c clock) string {
 	if brand := providerName(l, acct.Provider); !strings.Contains(title, brand) {
 		parts = append(parts, brand)
 	}
-	if acct.Provider == providerGemini && acct.Email != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(acct.Email)) {
+	if googleMultiAccount(acct.Provider) && acct.Email != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(acct.Email)) {
 		parts = append(parts, acct.Email)
 	}
 	if acct.DefaultModel != "" {
@@ -2132,12 +2132,12 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return refuse(l.t("这类账号还没打开：先到 ", "Not switched on: first switch on ") + settingsPath(l) +
 				l.t(" 里打开「"+settingBrowser+"」", " → \""+settingBrowser+"\""))
 		}
-		if st.Provider == providerGemini && (len(st.Discovered) > 0 || strings.TrimSpace(r.Values[fieldGeminiAccounts]) != "") {
+		if googleMultiAccount(st.Provider) && (len(st.Discovered) > 0 || strings.TrimSpace(r.Values[fieldGeminiAccounts]) != "") {
 			return a.pairGeminiSelection(ctx, r, l, st)
 		}
-		if st.Provider == providerGemini {
-			// A Gemini account is only added as one of the discovered Google accounts: an unscoped pairing would
-			// read whichever Google account the tab happens to show.
+		if googleMultiAccount(st.Provider) {
+			// A Gemini or AI Studio account is only added as one of the discovered Google accounts: an unscoped
+			// pairing would read whichever Google account the tab happens to show.
 			return refuse(l.t("请先点「查找已登录的 Google 账号」，在找到的账号里勾选要添加的再试",
 				"First tap \"Find signed-in Google accounts\", then select the accounts to add"))
 		}
@@ -2223,7 +2223,7 @@ func accountName(a protocol.Account) string {
 // present in the name so multi-account and legacy Gemini accounts remain unmistakable.
 func accountNameWithEmail(a protocol.Account) string {
 	n := accountName(a)
-	if a.Provider == providerGemini && a.Email != "" && !strings.Contains(strings.ToLower(n), strings.ToLower(a.Email)) {
+	if googleMultiAccount(a.Provider) && a.Email != "" && !strings.Contains(strings.ToLower(n), strings.ToLower(a.Email)) {
 		return n + " (" + a.Email + ")"
 	}
 	return n
@@ -2242,7 +2242,7 @@ func accountTitle(l lang, a protocol.Account) string {
 // present in the title (e.g. legacy single-account rows or owner-renamed accounts on compact overview cards).
 func accountTitleWithEmail(l lang, a protocol.Account) string {
 	t := accountTitle(l, a)
-	if a.Provider == providerGemini && a.Email != "" && !strings.Contains(strings.ToLower(t), strings.ToLower(a.Email)) {
+	if googleMultiAccount(a.Provider) && a.Email != "" && !strings.Contains(strings.ToLower(t), strings.ToLower(a.Email)) {
 		return t + " (" + a.Email + ")"
 	}
 	return t

@@ -23,7 +23,7 @@ func builtins(t *testing.T) []provider.Provider {
 	}
 	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), groq.New(groq.Options{}), m,
 		echo.New()}
-	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
+	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteAIStudio} {
 		out = append(out, browser.New(site, nil))
 	}
 	// The ChatGPT entries share one login and one tab space: built as the shells build them.
@@ -86,6 +86,9 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings, provider.CapMCPPair}),
 		"chatgpt_chat": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
 			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings, provider.CapMCPPair}),
+		// Google AI Studio: its chat prompts, started on a chosen model; no remote MCP, no unread of its own.
+		"aistudio": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
 	}
 	seen := map[string]bool{}
 	for _, a := range builtins(t) {
@@ -121,7 +124,7 @@ func TestBuiltinLabels(t *testing.T) {
 	want := map[string]string{"cue": "Cue (Manus)", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
 		"echo": "Echo", "muse": browser.SiteMuse.Label, "claude_duet": browser.SiteClaudeDuet.Label,
 		"gemini_tasks": browser.SiteGeminiTasks.Label, "dots": browser.SiteDots.Label,
-		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label}
+		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label, "aistudio": browser.SiteAIStudio.Label}
 	for _, a := range builtins(t) {
 		if got := provider.Describe(a).Label; got != want[a.Name()] {
 			t.Errorf("%s: label %q, want %q", a.Name(), got, want[a.Name()])

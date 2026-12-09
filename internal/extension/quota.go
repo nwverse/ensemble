@@ -562,6 +562,9 @@ func quotaEstimateMethod(l lang, prov string) string {
 	case "claude_duet":
 		return l.t("支持从已登录的 claude.ai 读取 5 小时、每周与 Duet 专属实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live 5-hour, weekly, and Duet credit usage from signed-in claude.ai; tap Sync now above to fetch.")
+	case providerAIStudio:
+		return l.t("Google AI Studio 网页版没有公开实时额度；这里按本机记录的 5 小时/24 小时发送条数估算，遇到限流时会自动显示真实限流状态。",
+			"Google AI Studio's web app exposes no live allowance; estimated from local 5h/24h sends, switching to the live cooldown when rate limited.")
 	case "dots", "chatgpt_work", "chatgpt_chat":
 		return l.t("支持从已登录的 chatgpt.com 读取当前时段实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live rate-limit windows from signed-in chatgpt.com; tap Sync now above to fetch.")

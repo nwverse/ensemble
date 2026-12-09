@@ -126,6 +126,7 @@ var browserProviders = []browser.Site{
 	browser.SiteMuse,
 	browser.SiteClaudeDuet,
 	browser.SiteGeminiTasks,
+	browser.SiteAIStudio,
 	browser.SiteDots,
 	browser.SiteChatGPTWork,
 	browser.SiteChatGPTChat,
@@ -184,7 +185,7 @@ func (a *accounts) browserPairView(ctx context.Context, r *ext.UIRequest, l lang
 		}
 	}
 	selectedPlace := placeFromMachines(st.Provider, selectedMachine, pairBrowser, machines, a.browser)
-	if st.Provider == providerGemini {
+	if googleMultiAccount(st.Provider) {
 		return a.geminiPairView(ctx, r, l, st, title, host, choices, selectedMachine, selectedPlace)
 	}
 	browserRefZh := "Persona 控制的那个浏览器（" + browserName + "，不是你平时用的其他浏览器）"
@@ -238,8 +239,29 @@ func placeFromMachines(providerName, rawChoice, pairing string, machines []brows
 	return w
 }
 
-// geminiPairView draws Gemini's pairing page: pick a computer to discover every signed-in Google account in that
-// browser, then select one or more accounts (shown with their Google email) to add independently.
+// googleMultiAccount says p's accounts are Google accounts of one browser (/u/<n>), each added on its own from the
+// signed-in accounts found there: Gemini and Google AI Studio.
+func googleMultiAccount(p string) bool { return p == providerGemini || p == providerAIStudio }
+
+// googleAccountPrefix is the ExternalAccountID prefix before the e-mail of p's accounts ("gemini:", "aistudio:").
+func googleAccountPrefix(p string) string {
+	if p == providerAIStudio {
+		return "aistudio:"
+	}
+	return "gemini:"
+}
+
+// discoverGoogleAccounts finds the Google accounts signed in to the browser as p's site sees them.
+func discoverGoogleAccounts(ctx context.Context, p string, drv browser.Driver, machineID, backend string) ([]browser.DiscoveredAccount, error) {
+	if p == providerAIStudio {
+		return browser.DiscoverAIStudioAccounts(ctx, drv, machineID, backend)
+	}
+	return browser.DiscoverGeminiAccounts(ctx, drv, machineID, backend)
+}
+
+// geminiPairView draws the pairing page of a Google multi-account service (Gemini, AI Studio): pick a computer to
+// discover every signed-in Google account in that browser, then select one or more accounts (shown with their Google
+// email) to add independently.
 func (a *accounts) geminiPairView(ctx context.Context, r *ext.UIRequest, l lang, st *pageState, title, host string, choices []wire.Choice, selectedMachine string, selectedPlace place) *wire.View {
 	v := &wire.View{Title: title}
 	discovered := decodeDiscovered(st.Discovered)
@@ -277,7 +299,7 @@ func (a *accounts) geminiPairView(ctx context.Context, r *ext.UIRequest, l lang,
 		return v
 	}
 
-	pairedEmails := a.pairedGeminiEmails(ctx)
+	pairedEmails := a.pairedGoogleEmails(ctx, st.Provider)
 	rows := make([]wire.Component, 0, len(discovered))
 	var unpaired []wire.Choice
 	for i, d := range discovered {
@@ -310,6 +332,12 @@ func (a *accounts) geminiPairView(ctx context.Context, r *ext.UIRequest, l lang,
 
 	sections := []wire.Section{
 		{Title: l.t("已找到的 Google 账号", "Signed-in Google accounts"), Items: rows},
+	}
+	if st.Provider == providerAIStudio {
+		// AI Studio keeps its chats in the account's Google Drive: an account that has not allowed it is refused at
+		// add with what to do (DRIVE_ACCESS_REQUIRED), so say it up front.
+		sections[0].Footer = l.t("Google AI Studio 把对话存在各自账号的 Google Drive 里：添加前请先在那台电脑的浏览器里打开 aistudio.google.com 的 History（历史）页，按提示点「Allow access」允许它访问 Drive。",
+			"Google AI Studio keeps its chats in each account's Google Drive: before adding, open aistudio.google.com's History page in that computer's browser and tap Allow access when it asks for Drive.")
 	}
 	if st.Problem != "" {
 		step2Place := selectedPlace
@@ -374,20 +402,21 @@ func (a *accounts) geminiPairView(ctx context.Context, r *ext.UIRequest, l lang,
 	return v
 }
 
-func (a *accounts) pairedGeminiEmails(ctx context.Context) map[string]bool {
+// pairedGoogleEmails are the Google accounts already added for providerName (Gemini or AI Studio).
+func (a *accounts) pairedGoogleEmails(ctx context.Context, providerName string) map[string]bool {
 	out := map[string]bool{}
 	accts, err := a.accounts(ctx)
 	if err != nil {
 		return out
 	}
 	for _, acct := range accts {
-		if acct.Provider != providerGemini {
+		if acct.Provider != providerName {
 			continue
 		}
 		if e := strings.ToLower(strings.TrimSpace(acct.Email)); e != "" {
 			out[e] = true
 		}
-		if e, ok := strings.CutPrefix(strings.TrimSpace(acct.ExternalAccountID), "gemini:"); ok {
+		if e, ok := strings.CutPrefix(strings.TrimSpace(acct.ExternalAccountID), googleAccountPrefix(providerName)); ok {
 			if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
 				out[e] = true
 			}
@@ -423,7 +452,7 @@ func (a *accounts) discoverGeminiAction(ctx context.Context, r *ext.UIRequest, l
 	var found []browser.DiscoveredAccount
 	err := a.club.WithBrowserGate(discCtx, cred.MachineID, cred.Backend, true, func() error {
 		var derr error
-		found, derr = browser.DiscoverGeminiAccounts(discCtx, a.browser, cred.MachineID, cred.Backend)
+		found, derr = discoverGoogleAccounts(discCtx, st.Provider, a.browser, cred.MachineID, cred.Backend)
 		return derr
 	})
 	cancel()

@@ -19,7 +19,7 @@ Ensemble solves this with **one Go binary and one shared `core.Club` engine** de
 1. **As a Persona Extension (`personal-agent-club`)** — Plugs directly into a Persona hub over stdin/stdout, unlocking the full browser + API fleet:
    - Agent source `pac` on Persona's **Agents** page (`pac:<sessionKey>`);
    - Optional **Persona Inbox** rows (`ensemble` connector) with one-tap `A / B / C` choice buttons, sign-in alerts, and P0 mobile push notifications when an agent waits on you;
-   - Browser-plane adapters (`gemini_tasks`, `claude_duet`, `dots`, `muse`) driven through a paired computer's `ego lite` browser via Persona's `browser.run` capability;
+   - Browser-plane adapters (`gemini_tasks`, `aistudio`, `claude_duet`, `dots`, `muse`) driven through a paired computer's `ego lite` browser via Persona's `browser.run` capability;
    - Assistant `club_agent_*` tools gated by a **5-level permission model** and session-scoped **`FollowLease`**, plus the `runtime.sock` assistant runtime bridge and the [Ensemble for Orca](integrations/orca/README.md) sidebar plugin.
 2. **As a Standalone Local Service (`personal-agent-club serve`)** — Runs independently on your machine with zero Persona Hub or Node/frontend build dependencies:
    - **`serve --demo`**: Zero-config, in-memory Standalone Conversational Web Hub on `http://127.0.0.1:7655` with synthetic multi-agent fixtures, interactive `A / B / C` replies, `EN / 中文` live toggle, and quota/gate inspection (never touches `~/.personal-agent-club` or real credentials);
@@ -153,6 +153,7 @@ Follow [docs/persona-install.md](docs/persona-install.md) to install the extensi
 | Provider | ID | Plane | Pairing / Auth | Quota Source | Start Session / Models | Live / Sandbox |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Gemini Tasks** | `gemini_tasks` | Browser | Paired desktop browser (`/u/<n>` multi-account) | `/usage?hl=en` isolated tab | Yes (`kind: "task"`, model picker) | Turn state + Task-mode WebShell |
+| **Google AI Studio** | `aistudio` | Browser | Paired desktop browser (`/u/<n>` multi-account; the account must have allowed AI Studio its Google Drive, else `DRIVE_ACCESS_REQUIRED`) | Local estimate + 429 | Yes (new Chat prompt, `ListModels` + model picker) | Run state (Run / generating) |
 | **Claude Duet** | `claude_duet` | Browser | Paired desktop browser | `/api/organizations/<id>/usage` (`5h`, `7d`, `maple_sundial`) | Browser chat + repo bindings | Browser gate + Live Screen |
 | **Grok Bot** | `grok_bot` | Server | Device login (`club.logins.grok_bot.*`) or access token + refresh | `GetSandUsageStatus` & `GetCurrentPeriodUsage` + 429 | Transcript watch (`90 s`) | `club.live` + cloud sandbox probe |
 | **ChatGPT Dots** | `dots` | Browser | Paired desktop browser | `/backend-api/wham/usage` | Specialist Dots sessions | Browser gate + Live Screen |
@@ -162,7 +163,7 @@ Follow [docs/persona-install.md](docs/persona-install.md) to install the extensi
 | **Muse Relay** | `muse2api` | Server | Self-hosted [muse2api](https://github.com/czg86389-hub/muse2api) Bearer key | 429 (`Retry-After`) + local usage | Local rolling context | Synchronous reply (`110 s` cap) |
 | **Echo / Demo** | `echo` | Memory | `echo-*` synthetic token (`-demo-echo` / `-demo`) | Synthetic / test | Yes (`CreateSession`) | In-memory |
 
-*Note: Browser-plane providers (`gemini_tasks`, `claude_duet`, `dots`, `muse`) require a Persona Hub with its paired `ego lite` browser driver (`browser.run`). In standalone `serve` without Persona, API/server providers (`cue`, `grok_bot`, `groq`, and optional `muse2api`) connect live over HTTPS (never following redirects so credential headers never leak across hosts), while `--demo` registers synthetic in-memory adapters for all six showcased providers.*
+*Note: Browser-plane providers (`gemini_tasks`, `aistudio`, `claude_duet`, `dots`, `muse`) require a Persona Hub with its paired `ego lite` browser driver (`browser.run`). In standalone `serve` without Persona, API/server providers (`cue`, `grok_bot`, `groq`, and optional `muse2api`) connect live over HTTPS (never following redirects so credential headers never leak across hosts), while `--demo` registers synthetic in-memory adapters for all six showcased providers.*
 
 ---
 

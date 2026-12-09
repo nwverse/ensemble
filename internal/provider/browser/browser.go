@@ -263,6 +263,22 @@ var (
 	}
 )
 
+// SiteAIStudio is Google AI Studio (aistudio.google.com): the account's chat prompts, which AI Studio keeps in its
+// Google Drive, read through the page's own MakerSuiteService RPCs and sent through the prompt's composer; new chats
+// start on the model asked for (aistudio.go). Each Google account (/u/<n>) keeps a tab of its own, apart from Gemini's.
+var SiteAIStudio = Site{
+	Provider:       "aistudio",
+	Label:          "Google AI Studio",
+	AppURL:         aistudioOrigin + "/prompts/new_chat",
+	Slot:           "pac-aistudio",
+	ComposerSel:    aistudioComposerSel,
+	SendButtonSel:  aistudioRunSel,
+	MessageLogSel:  `ms-chat-turn`,
+	SignedOutHosts: []string{"accounts.google.com"},
+	SendTimeout:    aistudioSendTimeout,
+	impl:           aistudioSite{},
+}
+
 // ChatGPTSites are the entries of one ChatGPT login: Dots, Work and chat. NewChatGPTGroup builds them sharing one tab.
 var ChatGPTSites = []Site{SiteDots, SiteChatGPTWork, SiteChatGPTChat}
 
@@ -329,8 +345,9 @@ func New(site Site, driver Driver) *Adapter {
 }
 
 // slotFor is the ego-lite task space slot for cred. Legacy single-account credentials stay on a.site.Slot; a
-// multi-account Gemini binding gets its own stable slot (pac-gemini-<8hex>, <= 32 chars matching Persona's slot
-// rules) so each Google account keeps its own tab and never navigates another account's tab away.
+// multi-account Gemini or AI Studio binding gets its own stable slot (pac-gemini-<8hex>, pac-aistudio-<8hex>, <= 32
+// chars matching Persona's slot rules) so each Google account keeps its own tab and never navigates another account's
+// tab away.
 //
 // A credential bound to an isolated browser profile (ProfileID) gets its own slot as well, "<slot>-p<8hex>", so the
 // same service signed in under two profiles keeps two tabs ("<slot>-p<8hex>" hashing the account part and the
@@ -344,6 +361,9 @@ func (a *Adapter) slotFor(cred Credential) string {
 		} else if cred.AuthUser != nil && *cred.AuthUser > 0 {
 			slot = fmt.Sprintf("%s-u%d", a.site.Slot, *cred.AuthUser)
 		}
+	}
+	if a.site.Provider == SiteAIStudio.Provider {
+		slot = aistudioSlot(a.site.Slot, cred)
 	}
 	if p := strings.TrimSpace(cred.ProfileID); p != "" {
 		// One hash over the account part and the profile keeps every combination distinct and short.
@@ -1073,6 +1093,10 @@ func (a *Adapter) OpenForUser(ctx context.Context, credential string) error {
 		if target.hasExplicitAccount() {
 			targetURL = geminiAppURL(target.effectivePrefix(nil), "")
 		}
+	}
+	if a.site.Provider == SiteAIStudio.Provider {
+		// Its library under the account's own /u/<n>: where AI Studio signs in and asks for Drive access.
+		targetURL = a.aistudioOpenURL(credential)
 	}
 	return a.openURLForUser(ctx, credential, targetURL)
 }

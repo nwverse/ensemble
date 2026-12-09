@@ -552,6 +552,10 @@ const (
 	CodeNoPendingAction = "NO_PENDING_ACTION"
 	// CodeFingerprintMismatch: the pending confirmation card on the page changed between read and resolve (TOCTOU guard).
 	CodeFingerprintMismatch = "FINGERPRINT_MISMATCH"
+	// CodeDriveAccess: the account is signed in, but its agent keeps its sessions in the account's Google Drive and the
+	// owner has not allowed it Drive (Google AI Studio's "Allow Drive access"): nothing can be listed, read or sent until
+	// the owner allows it in that browser. Like a sign-in, only the owner can do it; waiting does not.
+	CodeDriveAccess = "DRIVE_ACCESS_REQUIRED"
 )
 
 // UnreadClearer clears the service's own unread mark of a session, as opening it in the service's app does (Gemini's

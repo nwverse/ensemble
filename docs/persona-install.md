@@ -1010,7 +1010,7 @@ personad extension show personal-agent-club   # "sandbox": {"active": true, "egr
   `grokbot.svg` mark from `lobehub/lobe-icons` (MIT) bundled in `internal/names/tiles/grok_bot.png` (served offline by
   `ui.image` on pages and as a PNG data URL on the Agents page). The remaining product icons are https addresses of
   PNGs the products publish (muse.ai's web app manifest icon, manus.im, groq.com, Google's branding path on
-  www.gstatic.com for Gemini; for Claude Duet the App Store artwork of its own app, whole on a transparent margin; for
+  www.gstatic.com for Gemini and Google AI Studio; for Claude Duet the App Store artwork of its own app, whole on a transparent margin; for
   ChatGPT dots the dot chatgpt.com's dots page shows, from its image CDN images.ctfassets.net, padded on a gray ground)
   that the Persona app loads itself on the pages, and the hub fetches as a conversation's `avatarUrl` on the Agents
   page; the program never fetches one, and no address carries anything of your accounts. The self-hosted Muse relay

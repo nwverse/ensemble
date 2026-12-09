@@ -213,15 +213,19 @@ func (s *Space) accountViewWithBackends(ctx context.Context, a store.Account, ba
 		ModelsCheckedAt: modelsCheckedAt}, nil
 }
 
+// googleAccountPrefix is, for the providers whose accounts are Google accounts of one browser (/u/<n>), the prefix of
+// the ExternalAccountID before its e-mail.
+var googleAccountPrefix = map[string]string{"gemini_tasks": "gemini:", "aistudio": "aistudio:"}
+
 // accountEmail is the account's email address when known: first from a shortened email alias (names.Email), and for
-// Gemini accounts also from ExternalAccountID ("gemini:<email>") so legacy single-account rows, name+email titles and
-// owner-renamed Gemini accounts still expose which Google account they belong to.
+// Google accounts (Gemini, AI Studio) also from ExternalAccountID ("gemini:<email>", "aistudio:<email>") so legacy
+// single-account rows, name+email titles and owner-renamed accounts still expose which Google account they belong to.
 func accountEmail(a store.Account) string {
 	if e := names.Email(a.Provider, a.DisplayName, a.NameSource); e != "" {
 		return e
 	}
-	if a.Provider == "gemini_tasks" {
-		if e, ok := strings.CutPrefix(strings.TrimSpace(a.ExternalAccountID), "gemini:"); ok {
+	if prefix, ok := googleAccountPrefix[a.Provider]; ok {
+		if e, ok := strings.CutPrefix(strings.TrimSpace(a.ExternalAccountID), prefix); ok {
 			e = strings.ToLower(strings.TrimSpace(e))
 			if strings.Contains(e, "@") && !strings.ContainsAny(e, " \t\n") {
 				return e
@@ -487,6 +491,7 @@ func failedSendWhy(code string) string {
 		"NOT_PAIRED":               "账号没有连接",
 		provider.CodeAuthFailed:    "账号登录失效",
 		provider.CodeHumanCheck:    "网站要求人工验证",
+		provider.CodeDriveAccess:   "Google AI Studio 还没获准访问 Google Drive",
 		provider.CodeRateLimited:   "发送太频繁或额度用完",
 		provider.CodeUpstreamError: "对方服务出错",
 		provider.CodeBrowserBusy:   "浏览器正忙",
@@ -730,7 +735,7 @@ func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Sessio
 			return protocol.LocalUnconfirmed, "SEND_UNCONFIRMED"
 		}
 		code := provider.CodeOf(err)
-		if code == provider.CodeAuthFailed || code == provider.CodeHumanCheck {
+		if code == provider.CodeAuthFailed || code == provider.CodeHumanCheck || code == provider.CodeDriveAccess {
 			st := protocol.AccountError
 			_ = s.store.UpdateAccount(ctx, sess.AccountID, store.AccountPatch{Status: &st, PreservePaused: true, LastError: &code}, s.now())
 		}

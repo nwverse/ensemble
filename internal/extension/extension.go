@@ -159,7 +159,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			go handoffs.run(ctx, handoffsDone)
 			club.SetSendFailed(func(space string, row store.Outbox) { waits.sendFailed(ctx, space, row) })
 			if cfg.browserProvidersEnabled() {
-				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks} {
+				for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteAIStudio} {
 					if _, ok := club.Registry().Get(site.Provider); !ok {
 						club.Registry().Register(browser.New(site, driver))
 					}

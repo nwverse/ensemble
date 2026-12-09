@@ -1,5 +1,10 @@
 [
   {
+    "file": "aistudio",
+    "letters": "AS",
+    "color": "#3C4043"
+  },
+  {
     "file": "chatgpt_chat",
     "letters": "Cg",
     "color": "#0D0D0D",

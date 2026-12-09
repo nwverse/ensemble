@@ -58,6 +58,7 @@ const (
 	termModeComputer = "computer"
 
 	providerGemini         = "gemini_tasks"
+	providerAIStudio       = "aistudio"
 	geminiSparkSettingsURL = "https://gemini.google.com/gemini-spark"
 
 	termMaxCommandLen = 1024
@@ -807,6 +808,8 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 			detail = l.t("Claude Duet 运行在 Anthropic 托管云端，不对外提供 SSH 或沙箱终端入口。", "Claude Duet runs on Anthropic's hosted service without an SSH or sandbox shell.")
 		case "dots", "chatgpt_work", "chatgpt_chat":
 			detail = l.t("ChatGPT 网页版不对外提供 SSH 或持续终端会话入口。", "ChatGPT web does not expose SSH or a persistent shell.")
+		case providerAIStudio:
+			detail = l.t("Google AI Studio 网页版只提供模型对话（Playground），不对外提供 SSH 或沙箱终端入口。", "Google AI Studio's web Playground serves model chats only, without an SSH or sandbox shell.")
 		case cue.Name:
 			kind = l.t("云端任务服务（无直接终端）", "Hosted task service (no direct shell)")
 			detail = l.t("Manus 任务在对方托管沙箱内运行，目前未向外部开放 SSH 连接地址。", "Manus tasks run in a managed sandbox with no external SSH address.")

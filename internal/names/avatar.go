@@ -58,6 +58,9 @@ var icons = map[string]string{
 	"claude_duet": "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/f9/f7/bd/f9f7bda3-9da4-78a7-8fe0-f2fd3e41f134/AppIcon-0-0-1x_U007epad-0-1-85-220.png/180x180ib.png",
 	// Gemini (gemini.google.com/app): Google's product-branding path, named by product, not by release.
 	"gemini_tasks": "https://www.gstatic.com/images/branding/product/2x/gemini_96dp.png",
+	// Google AI Studio (aistudio.google.com): the 192px PNG its own pages link as their icon, on Google's
+	// product-logo branding path named by the product.
+	"aistudio": "https://www.gstatic.com/images/branding/productlogos/ai_studio/v1/web-96dp/logo_ai_studio_color_2x_web_96dp.png",
 }
 
 // Icon is the remote https official icon of provider's product, "" when none is set (including products that ship a
