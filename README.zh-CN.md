@@ -124,6 +124,9 @@ bin/personal-agent-club serve --web --listen 127.0.0.1:7655
 
 # 如需监听非回环网卡，必须显式提供 read/write/admin 令牌文件：
 bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
+
+# 经 Tailscale Serve、cloudflared、nginx 等反向代理访问时，即使监听回环地址也必须提供 -tokens：
+bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
 
 ### 3. 作为 Persona 扩展安装使用
@@ -187,7 +190,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `-socket PATH` | Unix Socket 路径（默认 `<data>/club.sock`；传 `none` 仅监听 TCP；`-demo` 默认不创建 Socket） |
 | `-listen ADDR` | TCP 监听地址（非 `-web` 模式或非回环网卡绑定时强制要求 `-tokens`） |
 | `-tokens F` | JSON 令牌文件 `{"read": [...], "write": [...], "admin": [...]}`（每条至少 32 字符，内存仅存 SHA-256） |
-| `-web` | 在 `/` 提供内嵌 Standalone 统一对话 Web 工作台（启用严格 CSP，无 Token 回环模式强制校验回环 `Host`、`Origin` 与 `X-Ensemble-Web: 1` 头防止 DNS 重绑定与跨站请求伪造） |
+| `-web` | 在 `/` 提供内嵌 Standalone 统一对话 Web 工作台（启用严格 CSP，无 Token 回环模式强制校验回环 `Host`、`Origin` 与 `X-Ensemble-Web: 1` 头防止 DNS 重绑定与跨站请求伪造；无 `-tokens` 时仅信任直连回环连接，经 Tailscale Serve 或反向代理访问须配置 `-tokens`） |
 | `-demo` | 启动零配置纯内存演示工作台并预置 6 类个人 Agent 模拟数据（自动开启 `-web`） |
 | `-space NAME` | Standalone Web 工作台默认打开的 Space 名称（默认 `default`） |
 | `-poll D` | 后台自动同步间隔（默认 `60s`；`0` 关闭轮询；最小 `15s`） |
@@ -228,6 +231,7 @@ HTTP 接口（`serve`）：
 - `GET /v1/spaces/{space}/events`：Server-Sent Events 实时事件流（`event: agentsrc.updated`，`data: {"session_keys"?: [...]}`）
 - `GET /health`：`200 ok` 存活探针
 - 开启 `-web` / `-demo` 时：`GET /`、`GET /assets/*`、`GET /v1/web/meta` 与 `GET /v1/tiles/{name}` 提供内嵌 Web 工作台与品牌 PNG 图标；无令牌本地回环模式的 RPC/SSE 请求须携带回环 `Host`/`Origin` 与 `X-Ensemble-Web: 1` 请求头。
+- 未配置 `-tokens` 时，Web 工作台只信任**直连**的回环连接：TCP 对端必须是回环 IP，且请求不得携带任何反向代理头（`X-Forwarded-*`、`Forwarded`、`X-Real-IP`、`Via`、`CF-*`、`Tailscale-*`、`True-Client-IP` 等）；否则页面、静态资源、meta 与 tiles 一律返回 `404`，RPC/SSE 返回 `403`。如需经 Tailscale Serve、cloudflared、nginx 等代理访问 Web 工作台，请以 `-tokens` 启动 `serve`。
 
 | 方法组 | 所需令牌级别 | 能力摘要 |
 | --- | --- | --- |

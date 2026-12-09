@@ -56,7 +56,23 @@ func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
 		// Not the request's context: a client that stalled past the read deadline or hung up has cancelled it, and
 		// the ticket must still be marked failed (not left holding its reservation as "uploading").
 		_ = g.cfg.Store.finishTicket(context.WithoutCancel(ctx), t.TicketID, nil, g.now())
+		g.recordCall(ctx, t.AccountID, AuditToolUpload, code, "")
 		writeJSON(w, status, map[string]string{"error": code, "message": msg})
+	}
+	// The owner's emergency freeze (freeze.go) stops uploads on tickets handed out before it, too.
+	if te := g.writeFrozen(ctx); te != nil {
+		status, code := http.StatusForbidden, te.Code
+		if te == freezeUnreadableErr {
+			status = http.StatusServiceUnavailable
+		}
+		_ = g.cfg.Store.finishTicket(context.WithoutCancel(ctx), t.TicketID, nil, g.now())
+		auditCode := code
+		if te == frozenErr {
+			auditCode = CallFrozen
+		}
+		g.recordCall(ctx, t.AccountID, AuditToolUpload, auditCode, "")
+		writeJSON(w, status, map[string]string{"error": code, "message": te.Message})
+		return
 	}
 	if err := g.cfg.Accounts.CheckAccount(ctx, t.AccountID); err != nil {
 		// A "read" account (ErrAccountReadOnly) may not write either.
@@ -111,6 +127,7 @@ func (g *Gateway) upload(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "server_error", "could not record the artifact")
 		return
 	}
+	g.recordCall(ctx, t.AccountID, AuditToolUpload, CallOK, "")
 	g.log.Info("mcp gateway: artifact uploaded", "account", t.AccountID, "artifact", art.ArtifactID, "bytes", art.SizeBytes)
 	writeJSON(w, http.StatusCreated, map[string]any{"artifact_id": art.ArtifactID, "kind": art.Kind, "name": art.Name,
 		"size_bytes": art.SizeBytes, "stored_bytes": art.StoredBytes, "sha256": art.SHA256, "report": art.Report})

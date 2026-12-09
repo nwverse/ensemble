@@ -48,9 +48,32 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | `ensemble_artifact_upload_ticket` | L1 | false | A one-time, 5-minute `PUT /upload/{ticket}` for one file ≤ 200 MiB with its SHA-256. |
 | `ensemble_request_handoff` | L2 | false | Asks for the work to go to another agent. It answers `pending_approval` at once (202 semantics, a single row write). |
 | `ensemble_gh_repo_tree` | L0 | true | Lists a directory (or, with `recursive`, the tree under it) of an allowlisted repository at an optional ref; at most `max_entries` ≤ 1000 entries. |
-| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. |
+| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. With `paths` (1–8, instead of `path`) it reads several files of the same repository and ref at once, sharing `max_total_bytes` (default 65536, ≤ 131072); see below. |
 | `ensemble_gh_issue_pr_read` | L0 | true | Lists issues or pull requests (30 a page, 10 pages), or inspects one: `summary`, `comments`, `files` (clipped patches) or `checks` (commit status and check runs). |
 | `ensemble_gh_propose` | L2 | false | Proposes `create_issue`, `comment` or `create_pr` on an allowlisted repository, optionally with an uploaded `.patch`/`.diff` artifact. It answers `pending_approval` at once (202 semantics); the gateway never writes to GitHub. |
+
+**Batch file reads.** `ensemble_gh_file_read` takes exactly one of `path` (one file, as before) or `paths` (up to 8
+files of one repository at one ref). In a batch:
+
+- Every path is checked on its own (relative, no `.`/`..`/empty segments, no `\ % ? #`, no control characters, no
+  duplicates). A bad path fails alone with its own `error`, sends nothing and costs nothing; the others are read.
+- Every GET is counted against the account's 60 reads a minute *before* it is sent: a batch of 8 files costs 8 reads,
+  never 1. When the limit is reached mid-batch the remaining files come back `rate_limited` and are not sent.
+- Each file comes back in its own envelope (`untrusted_agent_output: true`, `source` with its path) with credentials
+  redacted (a binary chunk carrying credentials is refused for that file only).
+- Each file is read from its start, at most `max_bytes` of it, and all files share `max_total_bytes` of content, in
+  order. A file the budget cuts short is `truncated: true` with its `next_offset` and a `hint` (continue with `path`
+  and `offset`); a file the budget never reaches is `truncated: true, skipped: true` and is not fetched. `offset` is
+  for a single `path` only.
+- The answer carries `files`, `count`, `errors`, `github_reads` (the GETs actually sent), `returned_bytes` and
+  `truncated`. There is no cross-repository or code search: only named paths of an allowlisted repository are read.
+
+**One result's size.** Whatever the tool, a result whose JSON is over 1 MiB (`maxToolOutputBytes`) is not returned:
+it is replaced, whole, by a valid JSON result with `isError: true`, `truncated: true`, `max_bytes`, `actual_bytes`,
+`tool`, a `hint` on how to ask for less (smaller `max_bytes`/`max_entries`/`max_total_bytes`, fewer paths, a narrower
+path, the next page) and an `error` of code `quota_exceeded`. JSON is never cut. The bound sits above every tool's own
+limits, so a legitimate maximal answer (a 64 KiB read, a 128 KiB batch, even with worst-case JSON escaping or base64)
+is never caught by it.
 
 ### Long polling the inbox (`wait_sec`)
 
@@ -142,7 +165,8 @@ personal-agent-club mcp-pair -data <extension data> -account <account id> -tier 
 Entries are exact `owner/name` pairs matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` (compared case-insensitively, as
 GitHub does). Wildcards, URLs, `.`/`..` names, extra path parts and anything carrying a credential are refused. Every
 GitHub tool call checks the account (it must exist, not be paused and not be `off`; proposing also needs more than
-`read`) and then the allowlist, before anything is sent. Reads are limited to 60 a minute per account.
+`read`) and then the allowlist, before anything is sent. Reads are limited to 60 GitHub GETs a minute per account (a batch read counts each file it
+fetches).
 
 **Read-only by construction.**
 
@@ -292,6 +316,31 @@ window and the 404s apply the same on it. `club_mcp_gateway_status` reports `fun
 request and its progress, the URL, whether it is the default, what is missing, `public_url` / `mcp_url` and every
 address, and for each account the addresses it is paired at and whether it needs pairing again for the default.
 
+## Emergency write freeze and call audit
+
+The 反向 MCP 网关 page has one switch for an emergency (a token may have leaked, an agent misbehaves): *冻结所有写入*
+(destructive, behind a confirmation, with an optional reason only the owner sees) and *恢复写入* (also confirmed). It
+is one row in `mcp-gateway.db` (`mcp_gateway_freeze`: `frozen`, `frozen_at`, `frozen_by`, `reason`, `unfrozen_at`),
+so it survives a restart of the gateway or of Persona until the owner resumes writes (`internal/mcpgw/freeze.go`).
+
+- While frozen, every tool that is not read-only (`readOnlyHint` false: `ensemble_report_status`, the artifact tools,
+  `ensemble_request_handoff`, `ensemble_gh_propose`) answers `account_read_only` with a message that the owner froze
+  writes, before its arguments are read, whatever the account's own assistant control allows. `PUT /upload/` on a
+  ticket handed out before the freeze is refused the same way (`403`, the ticket is spent and its reservation
+  released). The read-only tools (`ensemble_inbox_pull`, `ensemble_context_get`, the GitHub reads) keep working.
+- The gateway reads the row on every write, so the freeze takes effect on the next call. A row it cannot read refuses
+  the write (fail closed). Freezing and resuming go to `mcp_pairing_audit` (`writes_frozen` / `writes_resumed`).
+- A database without the table (an older gateway) reads not frozen; the page says the freeze is unavailable instead of
+  offering the switch, and `club_mcp_gateway_status` reports `write_freeze.supported: false`. A gateway that enforces
+  the freeze records so when it starts; while an older one is the one running, the page warns that it does not.
+
+Every `tools/call` and upload is counted in `mcp_call_audit`, one row per minute, account, tool and result code
+(`ok`, `frozen`, `unknown_tool`, `tier_denied`, or the tool error's own code), with `count`. Only for the GitHub reads,
+and only once the repository passed the account's allowlist, it also keeps the canonical `owner/repo`. Nothing else
+of a call is kept: no argument, path, patch, body, token or other credential; a name that is not one of the gateway's
+tools is counted as `unknown`. Rows older than 30 days are pruned every minute. The page and
+`club_mcp_gateway_status` (`calls_24h`, for the accounts the answer may show) sum the last 24 hours by tool and result.
+
 ## Running it
 
 ```sh
@@ -306,7 +355,13 @@ Put a TLS reverse proxy in front that forwards `https://mcp.example.com` to the 
 bodies through unbuffered, with a response/idle timeout of at least 30 seconds (`ensemble_inbox_pull` may wait up
 to 25 s before answering, see "Long polling the inbox"). Behind such a proxy every request comes from the proxy's address. Add
 `-trusted-proxy 127.0.0.1` (an IP address or CIDR, repeatable) so the per-client rate limits key on the right-most
-`X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
+`X-Forwarded-For` address that is not itself a trusted proxy. Without the flag the header is ignored. When the
+one-click Tailscale Funnel is live (the `-tailscale-funnel` default), the gateway trusts the loopback peer that
+`tailscaled` forwards Funnel traffic from automatically: tailscaled overwrites `X-Forwarded-For` with the real
+public source, so Funnel clients get separate per-address budgets without a manual `-trusted-proxy`; switching the
+Funnel off withdraws that trust. Per-address budget overflows answer `429` against that address's own bucket and
+never count toward the window's `MaxWindowFailures` guard, so one noisy source cannot close the pairing window for
+everyone; only wrong pairing codes, refused registrations and failed code exchanges do. `-issuer` must be the public `https` origin with no path; plain `http` is accepted only for
 loopback testing. In the agent's connector settings, add `https://mcp.example.com/mcp` as a custom MCP server. When
 the authorize page asks, enter a code from Ensemble's 反向 MCP 网关 page (or from `mcp-pair` on the gateway's
 machine), or let the page pair the account automatically (see below).
@@ -373,7 +428,8 @@ settings page, the server URL and a *Generate a pairing code* button.
 A read-only assistant tool (not in `confirm_always`): the gateway's state (`online` / `offline` / `stopped` /
 `not_set_up`), `mcp_url`, version and read-only token mode; for every account the assistant may see, whether it can
 pair, whether it can be paired automatically, its pairing (tier, connection count, times) and its repositories; and
-the last automatic pairing's per-account results. It never returns a token, a hash or a pairing code; codes,
+the last automatic pairing's per-account results; the write freeze (`write_freeze`) and the last 24 hours' calls by tool
+and result code (`calls_24h`). It never returns a token, a hash or a pairing code; codes,
 disconnects, grants and automatic pairing are the owner's actions on the page.
 
 ## Same user, local disk
@@ -383,7 +439,7 @@ The gateway and Persona's extension share `<extension data>/mcp-gateway.db` (wit
 use them:
 
 - **Run the gateway as the same user as `personad`.** On Linux and macOS `mcp-gateway` and `mcp-pair` refuse a data
-  directory owned by another user.
+  directory owned by another user. `personal-agent-club doctor` reports every file with the wrong owner or mode.
 - **Never use `sudo`.** As root they refuse a data directory that root does not own: a root-owned `-wal` or `-shm`
   file would leave the extension with `SQLITE_READONLY` or `EACCES`.
 - **Local POSIX file systems only.** SQLite WAL needs working byte-range locks and a shared-memory index on the
@@ -392,6 +448,32 @@ use them:
   gateway's database and staging area, and so can the extension inside its sandbox (bubblewrap binds the folder
   read-write at the same path). Do not put the data directory where other users or services can write. The WAL is
   checkpointed every 256 pages, so it stays small even while the other side holds a read transaction.
+
+## Self-check (`doctor`)
+
+`personal-agent-club doctor` is a read-only check of everything above, for the gateway's machine:
+
+```sh
+personal-agent-club doctor -data <extension data folder> [-space default] [-issuer https://mcp.example.com] \
+  [-listen 127.0.0.1:8790] [-github-ro-token-file <file>] [-probe] [-json]
+```
+
+| Check | What it looks at |
+| --- | --- |
+| `run-as` | the effective user; root fails (and the database is then not opened at all) |
+| `data-dir`, `staging-dir`, `db-file`, `db-wal`, `db-shm` | each exists, is not a link, is owned by the current user (a root-owned file left by `sudo` fails, with the `chown` to fix it), and has no group/other bits: write fails, read warns |
+| `filesystem` | `statfs` of the data directory (Linux `f_type`, macOS `f_fstypename`): NFS, SMB/CIFS, AFP, WebDAV and other network file systems fail; FUSE, VM shared folders (9p, virtiofs) and known sync-client folders (Dropbox, OneDrive, iCloud Drive, Google Drive, ...) warn |
+| `sqlite`, `schema-version` | `PRAGMA quick_check` and `PRAGMA user_version` against this program's schema, on a strictly read-only connection (`mode=ro`, `query_only`, and `immutable=1` when the `-wal` or `-shm` file is missing so none is created); never migrated |
+| `heartbeat` | `mcp_gateway_meta`: running (heartbeat newer than 3 minutes), stopped cleanly, stale, or never started |
+| `space` | the `-space` exists in the data directory |
+| `issuer` | `-issuer` (else the heartbeat's) through the same `CheckIssuer` as `mcp-gateway`: https, no path, query or user info; loopback `http` warns; a different issuer than the running gateway's warns |
+| `issuer-probe` | only with `-probe`: one credential-less `GET <issuer>/.well-known/oauth-protected-resource`, no redirect followed. `404` is the **expected, safe** answer while the pairing window is closed (the gateway hides from new clients); `200` must name `<issuer>/mcp`; unreachable or `5xx` fails |
+| `tailscale-funnel` | `tailscale status --json` / `tailscale serve status --json` only (never `funnel`), with `mcp_funnel`: a missing or signed-out Tailscale is fine unless the owner switched the Funnel on |
+| `github-token` | `-github-ro-token-file` through the gateway's own `LoadGitHubTokenFile`: a regular file (not a link), mode `0600` or stricter, the data directory owner's, one `github_pat_` token. The token is read only to check it and is never printed, hashed or logged |
+
+Every line says `ok`, `warn` or `fail`, with a fix. The exit code is `0` when all are ok, `1` with warnings only and
+`2` with any failure; `-json` prints `{version, data, space, status, exit_code, counts, checks: [{id, status,
+summary, fix}]}`.
 
 ## What is not covered
 

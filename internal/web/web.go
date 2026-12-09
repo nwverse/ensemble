@@ -25,8 +25,13 @@ type Meta struct {
 
 const cspHeader = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
 
+// Router is where Register attaches its routes: an *http.ServeMux, or a wrapper of one that guards every handler.
+type Router interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
 // Register attaches the standalone Web UI routes (`/`, `/assets/*`, `/v1/web/meta`, `/v1/tiles/*`) onto mux.
-func Register(mux *http.ServeMux, meta func() Meta) {
+func Register(mux Router, meta func() Meta) {
 	sub, err := fs.Sub(rawAssets, "assets")
 	if err != nil {
 		panic(err)

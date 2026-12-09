@@ -119,6 +119,9 @@ bin/personal-agent-club serve --web --listen 127.0.0.1:7655
 
 # Expose beyond loopback (requires a read/write/admin Bearer tokens file):
 bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
+
+# Behind Tailscale Serve, cloudflared, nginx or any other reverse proxy, -tokens is required too, even on loopback:
+bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
 
 ### 3. Install as a Persona Extension
@@ -183,7 +186,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `-socket PATH` | Unix socket path (default `<data>/club.sock`; `none` for TCP only; omitted by default in `-demo`) |
 | `-listen ADDR` | TCP listen address (requires `-tokens` unless `-web`/`-demo` is bound strictly to loopback) |
 | `-tokens F` | JSON file `{"read": [...], "write": [...], "admin": [...]}` (each token `>= 32` chars, SHA-256 hashed in memory) |
-| `-web` | Serve the embedded Standalone Conversational Web Hub on `/` (with strict CSP + loopback `Host`/`Origin`/`X-Ensemble-Web` CSRF protection) |
+| `-web` | Serve the embedded Standalone Conversational Web Hub on `/` (with strict CSP + loopback `Host`/`Origin`/`X-Ensemble-Web` CSRF protection; without `-tokens` only direct loopback connections are trusted — use `-tokens` behind Tailscale Serve or any reverse proxy) |
 | `-demo` | Start zero-config in-memory demo mode with synthetic personal agent fixtures (implies `-web`) |
 | `-space NAME` | Default space opened by the standalone Web UI (default `default`) |
 | `-poll D` | Background sync interval (default `60s`; `0` disables polling; minimum `15s`) |
@@ -195,6 +198,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 - **`import`**: Imports an exported Lark gateway agent-bridge bundle ([docs/import-bundle.md](docs/import-bundle.md)) preserving all IDs and verifying accounts read-only (`personal-agent-club import [-dry-run] BUNDLE.json`).
 - **`accounts`**: Reads account metadata, counts, control levels, and quota settings straight from SQLite read-only without locking the directory or opening the credential vault (`personal-agent-club accounts [-json]`).
 - **`mcp-gateway`** / **`mcp-pair`**: The reverse MCP gateway, a separate sidecar process that lets cloud agents call back into Ensemble (pull work, report status, upload artifacts, request hand-offs) over OAuth 2.1 with one-time pairing codes, and the command that makes a pairing code ([docs/mcp-gateway.md](docs/mcp-gateway.md)).
+- **`doctor`**: A read-only self-check of the gateway's deployment: owners and modes of the data directory and `mcp-gateway.db` (+ `-wal`/`-shm`), `PRAGMA quick_check` and schema version, NFS/SMB/synced-folder file systems, the heartbeat, `-issuer` (and a live probe with `-probe`), Tailscale Funnel and the read-only GitHub token file; exit code 0/1/2, `-json` ([docs/mcp-gateway.md](docs/mcp-gateway.md#self-check-doctor)).
 - **`version`** / **`manifest`**: Prints the binary & protocol version (`personal-agent-club version`) or the embedded `persona-extension.json` manifest (`personal-agent-club manifest`).
 
 ### Data Directory Layout
@@ -232,6 +236,7 @@ Over HTTP (`serve`):
 - `GET /v1/spaces/{space}/events` → Server-Sent Events (`event: agentsrc.updated`, `data: {"session_keys"?: [...]}`)
 - `GET /health` → `200 ok` liveness probe
 - When `-web` or `-demo` is enabled: `GET /`, `GET /assets/*`, `GET /v1/web/meta`, and `GET /v1/tiles/{name}` serve the embedded Web Hub and bundled brand PNGs; tokenless loopback RPC/SSE requests must carry a loopback `Host`/`Origin` and `X-Ensemble-Web: 1`.
+- Without `-tokens`, the Web Hub trusts only **direct** loopback connections: the TCP peer must be a loopback IP and the request must carry no reverse-proxy header (`X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `Via`, `CF-*`, `Tailscale-*`, `True-Client-IP`, …). Otherwise its pages, assets, meta and tiles answer `404` and RPC/SSE answer `403`. To reach the Web Hub through Tailscale Serve, cloudflared, nginx or any other proxy, start `serve` with `-tokens`.
 
 | Namespace / Methods | Token Level | Highlights |
 | --- | --- | --- |

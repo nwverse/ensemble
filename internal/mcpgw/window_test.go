@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,22 +251,24 @@ func TestWindowRateLimitAndFailuresCloseIt(t *testing.T) {
 	if c := get("198.51.100.8"); c != http.StatusOK {
 		t.Fatalf("another address: %d", c)
 	}
-	if w := e.windowNow(); !w.Open || w.Failures != 1 {
-		t.Fatalf("one failure: %+v", w)
+	// A per-address budget overflow is answered with 429 by that address's own bucket and no longer counts toward
+	// the global failed-pairing guard (#115): one noisy address must not be able to close the whole window.
+	if w := e.windowNow(); !w.Open || w.Failures != 0 {
+		t.Fatalf("rate overflow must not count as a pairing failure: %+v", w)
 	}
-	// Wrong pairing codes from many addresses: MaxWindowFailures in all close the window.
+	// Wrong pairing codes from many addresses: MaxWindowFailures genuine failures close the window.
 	id, _, reg := e.register(testRedirect, "none")
 	if reg.Code != http.StatusCreated {
 		t.Fatalf("register: %d", reg.Code)
 	}
-	for i := 1; i < MaxWindowFailures; i++ {
+	for i := 0; i < MaxWindowFailures; i++ {
 		v := e.defaultAuth(id).values()
 		v.Set("pair_code", "WRONG-CODE")
 		r := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(v.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.RemoteAddr = "203.0.113." + string(rune('0'+i)) + ":1"
+		r.RemoteAddr = "203.0.113." + strconv.Itoa(i+1) + ":1"
 		if w := e.do(r); w.Code != http.StatusUnauthorized {
-			t.Fatalf("wrong code %d: %d", i, w.Code)
+			t.Fatalf("wrong code %d: %d", i+1, w.Code)
 		}
 	}
 	w := e.windowNow()

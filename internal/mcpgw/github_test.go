@@ -20,6 +20,8 @@ type fakeGitHub struct {
 	reqs []*http.Request
 	// files are repository paths to contents (under fake/repo on any ref).
 	files map[string][]byte
+	// tree, when set, is the recursive tree answer instead of the default four entries.
+	tree []byte
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -48,6 +50,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			doc, _ := json.Marshal(map[string]any{"type": "file", "encoding": "base64", "size": len(b), "sha": "abc",
 				"content": base64.StdEncoding.EncodeToString(b)})
 			_, _ = w.Write(doc)
+		case strings.HasPrefix(p, "/repos/fake/repo/git/trees/") && f.tree != nil:
+			_, _ = w.Write(f.tree)
 		case strings.HasPrefix(p, "/repos/fake/repo/git/trees/"):
 			_, _ = fmt.Fprint(w, `{"truncated":false,"tree":[{"path":"README.md","type":"blob","size":5},{"path":"src","type":"tree"},{"path":"src/a.go","type":"blob","size":3},{"path":"src/b/c.go","type":"blob","size":4}]}`)
 		case p == "/repos/fake/repo/issues":

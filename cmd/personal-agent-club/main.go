@@ -38,6 +38,7 @@ Usage:
   personal-agent-club mcp-gateway [flags]   the reverse MCP gateway: cloud agents connect to Ensemble (OAuth 2.1)
   personal-agent-club mcp-pair [flags]      issue a one-time, 10-minute pairing code for one account and tier
   personal-agent-club mcp-repos <command>   the gateway's per-account GitHub repository allowlist: list, grant, revoke
+  personal-agent-club doctor [flags]        read-only self-check of the gateway's deployment (owners, modes, DB, issuer, Funnel)
   personal-agent-club version               print the version
   personal-agent-club manifest              print the Persona extension manifest
 
@@ -116,6 +117,8 @@ func runWith(args []string, d deps) int {
 		return runMCPPair(args[1:], d)
 	case "mcp-repos":
 		return runMCPRepos(args[1:], d)
+	case "doctor":
+		return runDoctor(args[1:], d)
 	case "help", "-h", "--help":
 		fmt.Fprint(d.stdout, usage)
 		return 0

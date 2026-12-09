@@ -18,7 +18,7 @@ import (
 const toolGatewayStatus = "club_mcp_gateway_status"
 
 var gatewayStatusTool = wire.ConnectorTool{Name: toolGatewayStatus,
-	Description: "查看 Ensemble 反向 MCP 网关的状态（只读，不改任何东西，不返回令牌、配对码或任何密钥）：网关是否在线（online / offline / stopped / not_set_up，依据网关写入的心跳）、对外连接地址 mcp_url（<issuer>/mcp）、版本、是否启用了 GitHub 只读令牌；你能看到的每个账号的配对状态（paired、权限档位 tier、连接数、首次配对和最近使用时间）、能否在浏览器里自动配对（auto_pair）、放行的 GitHub 仓库（repos）；以及最近一次自动配对的逐账号结果；配对窗口 pairing_window（open / closed，平时关闭，关着时未授权请求一律 404）和关闭时间、24 小时内关窗期间被挡掉的请求计数；Tailscale Funnel 状态 funnel.state（on / off）、Funnel 地址、前提条件是否满足及缺什么，和当前默认对外地址 public_url / mcp_url。用户问外部 Agent 有没有连上 Ensemble、哪些仓库放行了时先调它；生成配对码、断开、放行仓库、自动配对、开启配对窗口和开关 Funnel 都在 Ensemble 的「反向 MCP 网关」页面里由用户自己操作。",
+	Description: "查看 Ensemble 反向 MCP 网关的状态（只读，不改任何东西，不返回令牌、配对码或任何密钥）：网关是否在线（online / offline / stopped / not_set_up，依据网关写入的心跳）、对外连接地址 mcp_url（<issuer>/mcp）、版本、是否启用了 GitHub 只读令牌；你能看到的每个账号的配对状态（paired、权限档位 tier、连接数、首次配对和最近使用时间）、能否在浏览器里自动配对（auto_pair）、放行的 GitHub 仓库（repos）；以及最近一次自动配对的逐账号结果；配对窗口 pairing_window（open / closed，平时关闭，关着时未授权请求一律 404）和关闭时间、24 小时内关窗期间被挡掉的请求计数；Tailscale Funnel 状态 funnel.state（on / off）、Funnel 地址、前提条件是否满足及缺什么，和当前默认对外地址 public_url / mcp_url；紧急写入冻结 write_freeze（frozen / not_frozen，冻结时所有写工具和上传被拒绝，只读工具照常；supported=false 表示旧版网关库不支持）和最近 24 小时按工具与结果码汇总的调用次数 calls_24h（不含任何参数）。用户问外部 Agent 有没有连上 Ensemble、哪些仓库放行了时先调它；生成配对码、断开、放行仓库、自动配对、开启配对窗口、开关 Funnel 和冻结/恢复写入都在 Ensemble 的「反向 MCP 网关」页面里由用户自己操作。",
 	InputSchema: schema(`{"type":"object","properties":{"account_id":{"type":"string","description":"只看这个账号"}}}`)}
 
 func init() {
@@ -58,6 +58,17 @@ type gatewayStatusFunnel struct {
 	CheckedAt string   `json:"checked_at,omitempty"`
 }
 
+type gatewayStatusFreeze struct {
+	State string `json:"state"` // frozen or not_frozen
+	// Supported is false for a gateway database without the freeze table (an older gateway): it reads not_frozen.
+	Supported  bool   `json:"supported"`
+	FrozenAt   string `json:"frozen_at,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	UnfrozenAt string `json:"unfrozen_at,omitempty"`
+	// RunningGatewayOutdated: the gateway online now predates the freeze and does not enforce it.
+	RunningGatewayOutdated bool `json:"running_gateway_outdated,omitempty"`
+}
+
 type gatewayStatusAnswer struct {
 	Gateway struct {
 		State            string `json:"state"`
@@ -80,6 +91,10 @@ type gatewayStatusAnswer struct {
 		CloseOnPair         bool                `json:"pairing_window_close_on_pair,omitempty"`
 		Funnel              gatewayStatusFunnel `json:"funnel"`
 		Audit24h            *mcpgw.AuditSummary `json:"pairing_audit_24h,omitempty"`
+		// WriteFreeze is the owner's emergency write freeze; Calls24h the last day's tool calls of the accounts shown,
+		// summed by tool and result code (no arguments are ever recorded).
+		WriteFreeze gatewayStatusFreeze     `json:"write_freeze"`
+		Calls24h    *mcpgw.CallAuditSummary `json:"calls_24h,omitempty"`
 	} `json:"gateway"`
 	Accounts       []gatewayStatusAccount `json:"accounts"`
 	HiddenAccounts []string               `json:"hidden_providers,omitempty"`
@@ -110,7 +125,7 @@ func (t *tools) gatewayStatus(ctx context.Context, raw json.RawMessage) (wire.Co
 		gw = t.handoffs
 	}
 	now := t.club.Now()
-	view, _, err := readGW(ctx, t.club, gw, now)
+	view, gst, err := readGW(ctx, t.club, gw, now)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
@@ -161,6 +176,24 @@ func (t *tools) gatewayStatus(ctx context.Context, raw json.RawMessage) (wire.Co
 	for _, acct := range visible {
 		ids[acct.AccountID] = true
 	}
+	fz := view.Freeze
+	out.Gateway.WriteFreeze = gatewayStatusFreeze{State: "not_frozen", Supported: fz.Available, UnfrozenAt: rfc3339(fz.UnfrozenAt),
+		RunningGatewayOutdated: gwFreezeOldGateway(view)}
+	if fz.Frozen {
+		out.Gateway.WriteFreeze.State, out.Gateway.WriteFreeze.FrozenAt, out.Gateway.WriteFreeze.Reason = "frozen", rfc3339(fz.FrozenAt), fz.Reason
+	}
+	if gst != nil {
+		// Only the accounts this answer may show (and the one asked for).
+		shown := []string{}
+		for _, acct := range visible {
+			if a.AccountID == "" || acct.AccountID == a.AccountID {
+				shown = append(shown, acct.AccountID)
+			}
+		}
+		if s, err := gst.CallAudit(ctx, now.Add(-24*time.Hour), shown); err == nil {
+			out.Gateway.Calls24h = &s
+		}
+	}
 	out.Accounts = []gatewayStatusAccount{}
 	for _, ga := range view.Accounts {
 		if !ids[ga.Acct.AccountID] || (a.AccountID != "" && ga.Acct.AccountID != a.AccountID) {
@@ -192,7 +225,7 @@ func (t *tools) gatewayStatus(ctx context.Context, raw json.RawMessage) (wire.Co
 			out.AutoPair = &j
 		}
 	}
-	out.Note = "Read-only. Pairing codes, disconnecting, repository grants and automatic pairing are done by the user on Ensemble's 反向 MCP 网关 page (each asks for confirmation); never ask the user for a pairing code or token."
+	out.Note = "Read-only. Pairing codes, disconnecting, repository grants, automatic pairing and freezing or resuming writes are done by the user on Ensemble's 反向 MCP 网关 page (each asks for confirmation); never ask the user for a pairing code or token."
 	if out.Gateway.State == "not_set_up" {
 		out.Note = "The reverse MCP gateway has not run yet (no metadata in mcp-gateway.db): the user starts `personal-agent-club mcp-gateway -data <extension data dir> -issuer https://...` on the computer running Persona. " + out.Note
 	}
