@@ -119,6 +119,9 @@ bin/personal-agent-club serve --web --listen 127.0.0.1:7655
 
 # Expose beyond loopback (requires a read/write/admin Bearer tokens file):
 bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
+
+# Behind Tailscale Serve, cloudflared, nginx or any other reverse proxy, -tokens is required too, even on loopback:
+bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
 
 ### 3. Install as a Persona Extension
@@ -183,7 +186,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `-socket PATH` | Unix socket path (default `<data>/club.sock`; `none` for TCP only; omitted by default in `-demo`) |
 | `-listen ADDR` | TCP listen address (requires `-tokens` unless `-web`/`-demo` is bound strictly to loopback) |
 | `-tokens F` | JSON file `{"read": [...], "write": [...], "admin": [...]}` (each token `>= 32` chars, SHA-256 hashed in memory) |
-| `-web` | Serve the embedded Standalone Conversational Web Hub on `/` (with strict CSP + loopback `Host`/`Origin`/`X-Ensemble-Web` CSRF protection) |
+| `-web` | Serve the embedded Standalone Conversational Web Hub on `/` (with strict CSP + loopback `Host`/`Origin`/`X-Ensemble-Web` CSRF protection; without `-tokens` only direct loopback connections are trusted — use `-tokens` behind Tailscale Serve or any reverse proxy) |
 | `-demo` | Start zero-config in-memory demo mode with synthetic personal agent fixtures (implies `-web`) |
 | `-space NAME` | Default space opened by the standalone Web UI (default `default`) |
 | `-poll D` | Background sync interval (default `60s`; `0` disables polling; minimum `15s`) |
@@ -232,6 +235,7 @@ Over HTTP (`serve`):
 - `GET /v1/spaces/{space}/events` → Server-Sent Events (`event: agentsrc.updated`, `data: {"session_keys"?: [...]}`)
 - `GET /health` → `200 ok` liveness probe
 - When `-web` or `-demo` is enabled: `GET /`, `GET /assets/*`, `GET /v1/web/meta`, and `GET /v1/tiles/{name}` serve the embedded Web Hub and bundled brand PNGs; tokenless loopback RPC/SSE requests must carry a loopback `Host`/`Origin` and `X-Ensemble-Web: 1`.
+- Without `-tokens`, the Web Hub trusts only **direct** loopback connections: the TCP peer must be a loopback IP and the request must carry no reverse-proxy header (`X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `Via`, `CF-*`, `Tailscale-*`, `True-Client-IP`, …). Otherwise its pages, assets, meta and tiles answer `404` and RPC/SSE answer `403`. To reach the Web Hub through Tailscale Serve, cloudflared, nginx or any other proxy, start `serve` with `-tokens`.
 
 | Namespace / Methods | Token Level | Highlights |
 | --- | --- | --- |
