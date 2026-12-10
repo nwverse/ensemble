@@ -75,6 +75,9 @@ type caller struct {
 	version string
 	modern  bool
 	issuer  string // the address the request came in on
+	// readOnly: the request came in on /mcp/ro (only read-only tools, whatever the tier). compact: ?profile=compact.
+	readOnly bool
+	compact  bool
 }
 
 // uploadBase is the address upload URLs are handed out at: the one the request came in on.
@@ -158,6 +161,11 @@ func (g *Gateway) mcp(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, http.StatusForbidden, nil, nil, &rpcError{Code: codeInvalidRequest, Message: "origin not allowed"})
 		return
 	}
+	profile, ok := endpointProfile(r.URL.Query())
+	if !ok {
+		writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: codeInvalidRequest, Message: "profile must be full or compact"})
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 	case http.MethodHead:
@@ -203,7 +211,7 @@ func (g *Gateway) mcp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notification := len(req.ID) == 0 || string(req.ID) == "null"
-	c := caller{Token: tok, issuer: g.issuerFor(r)}
+	c := caller{Token: tok, issuer: g.issuerFor(r), readOnly: r.URL.Path == MCPReadOnlyPath, compact: profile == ProfileCompact}
 	if req.Method == "initialize" {
 		g.initialize(w, r, req, c)
 		return
@@ -325,7 +333,7 @@ func (g *Gateway) initialize(w http.ResponseWriter, r *http.Request, req rpcRequ
 		"protocolVersion": version,
 		"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 		"serverInfo":      g.serverInfo(),
-		"instructions":    instructions,
+		"instructions":    instructionsFor(c),
 	}, nil)
 }
 
@@ -354,7 +362,7 @@ func (g *Gateway) dispatch(ctx context.Context, c caller, req rpcRequest) (any, 
 		return map[string]any{
 			"supportedVersions": supportedVersions,
 			"capabilities":      map[string]any{"tools": map[string]any{}},
-			"instructions":      instructions,
+			"instructions":      instructionsFor(c),
 		}, nil
 	case "ping":
 		if c.modern {
@@ -362,7 +370,7 @@ func (g *Gateway) dispatch(ctx context.Context, c caller, req rpcRequest) (any, 
 		}
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": g.toolList(c.Tier)}, nil
+		return map[string]any{"tools": g.toolListFor(c)}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`

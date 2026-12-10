@@ -13,6 +13,9 @@ import (
 	"testing"
 )
 
+// fakeSHA is the blob sha the fake gives a file without its own.
+const fakeSHA = "abcabcabcabcabcabcabcabcabcabcabcabcabca"
+
 // fakeGitHub is a local stand-in for the GitHub API that records every request.
 type fakeGitHub struct {
 	srv  *httptest.Server
@@ -22,10 +25,13 @@ type fakeGitHub struct {
 	files map[string][]byte
 	// tree, when set, is the recursive tree answer instead of the default four entries.
 	tree []byte
+	// shas are blob shas by path (default fakeSHA); honor304 makes a matching If-None-Match answer 304.
+	shas     map[string]string
+	honor304 bool
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	f := &fakeGitHub{files: map[string][]byte{}}
+	f := &fakeGitHub{files: map[string][]byte{}, shas: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -47,7 +53,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 				_, _ = fmt.Fprintf(w, `{"type":"file","encoding":"none","content":"","size":%d,"sha":"x"}`, 5<<20)
 				return
 			}
-			doc, _ := json.Marshal(map[string]any{"type": "file", "encoding": "base64", "size": len(b), "sha": "abc",
+			sha := fakeSHA
+			f.mu.Lock()
+			if v, ok := f.shas[name]; ok {
+				sha = v
+			}
+			honor := f.honor304
+			f.mu.Unlock()
+			if honor && r.Header.Get("If-None-Match") == `"`+sha+`"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			doc, _ := json.Marshal(map[string]any{"type": "file", "encoding": "base64", "size": len(b), "sha": sha,
 				"content": base64.StdEncoding.EncodeToString(b)})
 			_, _ = w.Write(doc)
 		case strings.HasPrefix(p, "/repos/fake/repo/git/trees/") && f.tree != nil:

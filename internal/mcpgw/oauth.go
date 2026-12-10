@@ -70,6 +70,15 @@ func (g *Gateway) wellKnown(w http.ResponseWriter, r *http.Request) {
 			"bearer_methods_supported": []string{"header"},
 			"resource_name":            "Ensemble",
 		})
+	case "/.well-known/oauth-protected-resource" + MCPReadOnlyPath:
+		// The read-only endpoint (profile.go): the same authorization server and scopes; tokens stay bound to /mcp.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"resource":                 iss + MCPReadOnlyPath,
+			"authorization_servers":    []string{iss},
+			"scopes_supported":         scopesSupported,
+			"bearer_methods_supported": []string{"header"},
+			"resource_name":            "Ensemble (read-only)",
+		})
 	case "/.well-known/oauth-authorization-server":
 		writeJSON(w, http.StatusOK, map[string]any{
 			"issuer":                                         iss,
@@ -89,6 +98,9 @@ func (g *Gateway) wellKnown(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) resourceMetadataURL(r *http.Request) string {
+	if r.URL.Path == MCPReadOnlyPath {
+		return g.issuerFor(r) + "/.well-known/oauth-protected-resource" + MCPReadOnlyPath
+	}
 	return g.issuerFor(r) + "/.well-known/oauth-protected-resource/mcp"
 }
 
@@ -273,13 +285,14 @@ func canonicalResource(raw string) string {
 
 // resourceOK is whether a client's resource parameter names this gateway at the address the request came in on
 // (iss): absent, the protected resource itself, or the issuer's root (clients that derive the resource from the
-// server's origin). Each is bound to iss+"/mcp".
+// server's origin), or the read-only endpoint /mcp/ro (a client configured with it). Each is bound to iss+"/mcp":
+// /mcp/ro narrows what a token may do per request, it is not a separate audience.
 func (g *Gateway) resourceOK(iss, raw string) bool {
 	if raw == "" {
 		return true
 	}
 	c := canonicalResource(raw)
-	return c != "" && (c == iss+"/mcp" || c == iss)
+	return c != "" && (c == iss+"/mcp" || c == iss+MCPReadOnlyPath || c == iss)
 }
 
 // checkAuthorize validates the request. A bad client or redirect is shown on the page (never redirected to); any

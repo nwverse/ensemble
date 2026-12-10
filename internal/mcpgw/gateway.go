@@ -187,7 +187,7 @@ func (g *Gateway) Resource() string { return g.resource }
 // Issuer is the authorization server's issuer.
 func (g *Gateway) Issuer() string { return g.issuer }
 
-// Handler is the gateway's HTTP handler: the four prefixes and nothing else.
+// Handler is the gateway's HTTP handler: the four prefixes (/mcp with its read-only twin /mcp/ro) and nothing else.
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	// Pairing-only endpoints exist only while the pairing window is open (window.go); the bare prefixes never
@@ -196,7 +196,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("/.well-known", http.NotFound)
 	mux.HandleFunc("/oauth/", g.oauth)
 	mux.HandleFunc("/oauth", http.NotFound)
-	mux.HandleFunc("/mcp", g.mcp)
+	mux.HandleFunc(MCPPath, g.mcp)
+	mux.HandleFunc(MCPReadOnlyPath, g.mcp) // the same server, forced read-only (profile.go)
 	mux.HandleFunc("/upload/", g.upload)
 	mux.HandleFunc("/upload", http.NotFound) // no redirect to /upload/
 	return securityHeaders(mux)

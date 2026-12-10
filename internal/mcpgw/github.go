@@ -116,40 +116,54 @@ func ghError(status int, h http.Header) error {
 
 // get reads one JSON document: GET base + path (segments already escaped by the caller's helpers) with query.
 func (c *ghClient) get(ctx context.Context, path string, q url.Values, out any) error {
+	_, err := c.getIfNoneMatch(ctx, path, q, "", out)
+	return err
+}
+
+// getIfNoneMatch is get with an optional If-None-Match entity tag (already quoted, checked by the caller): a 304 from
+// GitHub answers notModified with out untouched. Without a tag a 304 is an error like any other non-200 answer.
+func (c *ghClient) getIfNoneMatch(ctx context.Context, path string, q url.Values, ifNoneMatch string, out any) (notModified bool, err error) {
 	raw := strings.TrimSuffix(c.base.String(), "/") + path
 	if len(q) > 0 {
 		raw += "?" + q.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return invalid("bad request")
+		return false, invalid("bad request")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", ghAPIVersion)
 	req.Header.Set("User-Agent", ghUserAgent)
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		if errors.Is(err, errNotAllowedRequest) {
-			return err
+			return false, err
 		}
-		return &toolError{Code: toolErrUnavailabe, Message: "GitHub could not be reached; try again later"}
+		return false, &toolError{Code: toolErrUnavailabe, Message: "GitHub could not be reached; try again later"}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && ifNoneMatch != "" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return true, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return ghError(resp.StatusCode, resp.Header)
+		return false, ghError(resp.StatusCode, resp.Header)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, ghMaxBody+1))
 	if err != nil {
-		return &toolError{Code: toolErrUnavailabe, Message: "GitHub's answer was cut off; try again later"}
+		return false, &toolError{Code: toolErrUnavailabe, Message: "GitHub's answer was cut off; try again later"}
 	}
 	if len(b) > ghMaxBody {
-		return &toolError{Code: toolErrQuota, Message: "GitHub's answer is too large for this tool; narrow the path"}
+		return false, &toolError{Code: toolErrQuota, Message: "GitHub's answer is too large for this tool; narrow the path"}
 	}
 	if err := json.Unmarshal(b, out); err != nil {
-		return &toolError{Code: toolErrUnavailabe, Message: "GitHub's answer was not the expected JSON"}
+		return false, &toolError{Code: toolErrUnavailabe, Message: "GitHub's answer was not the expected JSON"}
 	}
-	return nil
+	return false, nil
 }
 
 // repoPath is /repos/{owner}/{name}, escaped, for a canonical repository.

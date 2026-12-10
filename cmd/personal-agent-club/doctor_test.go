@@ -104,6 +104,10 @@ func TestDoctorHealthy(t *testing.T) {
 			t.Errorf("%s: %+v", id, c)
 		}
 	}
+	if c := check(t, rep, "endpoints"); c.Status != doctorOK || !strings.Contains(c.Summary, "/mcp/ro is forced read-only") ||
+		!strings.Contains(c.Summary, "profile=compact") {
+		t.Fatalf("endpoints: %+v", c)
+	}
 	if !strings.Contains(check(t, rep, "schema-version").Summary, "current") {
 		t.Fatalf("schema: %+v", check(t, rep, "schema-version"))
 	}
@@ -294,14 +298,32 @@ func TestDoctorProbe(t *testing.T) {
 		t.Fatalf("requests: %v", got)
 	}
 	// An open window answers the metadata.
+	oldGateway := false
 	srv2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"resource": "https://" + r.Host + "/mcp"})
+		res := "/mcp"
+		if strings.HasSuffix(r.URL.Path, "/mcp/ro") {
+			if oldGateway {
+				http.NotFound(w, r)
+				return
+			}
+			res = "/mcp/ro"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"resource": "https://" + r.Host + res})
 	}))
 	defer srv2.Close()
 	env.client = srv2.Client()
 	_, _, rep = runDoctorTest(t, env, "-data", root, "-issuer", srv2.URL, "-probe")
 	if c := check(t, rep, "issuer-probe"); c.Status != doctorOK || !strings.Contains(c.Summary, "200") {
 		t.Fatalf("probe: %+v", c)
+	}
+	if c := check(t, rep, "issuer-probe-ro"); c.Status != doctorOK || !strings.Contains(c.Summary, srv2.URL+"/mcp/ro") {
+		t.Fatalf("probe ro: %+v", c)
+	}
+	// A gateway older than /mcp/ro warns.
+	oldGateway = true
+	_, _, rep = runDoctorTest(t, env, "-data", root, "-issuer", srv2.URL, "-probe")
+	if c := check(t, rep, "issuer-probe-ro"); c.Status != doctorWarn || !strings.Contains(c.Summary, "predates") {
+		t.Fatalf("probe ro (old gateway): %+v", c)
 	}
 	// Unreachable.
 	srv3 := httptest.NewTLSServer(http.NotFoundHandler())
