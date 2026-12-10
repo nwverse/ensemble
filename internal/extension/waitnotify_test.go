@@ -415,3 +415,109 @@ func TestWaitingAfterResolveTellsTheResolvingConversation(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func gradleCard(fp, prompt string) *provider.PendingAction {
+	return &provider.PendingAction{SessionID: "t_job", Kind: provider.ActionKindRunCommand, Title: "Run Command",
+		Command: "./gradlew check assembleDebug --offline --no-daemon", Prompt: prompt,
+		Summary: "Run Command: ./gradlew check assembleDebug --offline --no-daemon", AllowLabel: "Allow",
+		DenyLabel: "Don't allow", Fingerprint: fp}
+}
+
+// The same command asked again in a later round (another repository, another turn) wakes the conversation again,
+// whichever sign of a new round there is: work handed over, activity moved on, or out of waiting for a while.
+func TestWaitingSameCommandAfterLeavingWaitingIsToldAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wait-notify.json")
+	fx := newWaitFixture(t, gradleCard("gcf1_gradle", "在 xr-butler 里构建"), path)
+	fx.watch.origin(fx.key(), "conv_1", "")
+	fx.status(t, "waiting")
+	fx.look()
+	if e, _ := fx.counts(); e != 1 {
+		t.Fatalf("first round: %d", e)
+	}
+	// 1. Handed work (a resolve or a send), then the identical card again.
+	fx.watch.origin(fx.key(), "conv_1", "")
+	fx.status(t, "running")
+	fx.look()
+	fx.status(t, "waiting")
+	fx.look()
+	fx.look()
+	if e, _ := fx.counts(); e != 2 {
+		t.Fatalf("after hand-off, same command told %d times, want 2", e)
+	}
+	// 2. Out of waiting longer than a flicker, nothing else.
+	fx.status(t, "idle")
+	fx.look()
+	fx.advance(waitFlicker + time.Second)
+	fx.status(t, "waiting")
+	fx.look()
+	if e, _ := fx.counts(); e != 3 {
+		t.Fatalf("after a long pause, same command told %d times, want 3", e)
+	}
+	// 3. The session's activity moved on while it ran.
+	fx.status(t, "running")
+	fx.look()
+	fx.fg.mu.Lock()
+	fx.fg.sessions[0].LastActivityMs = fx.clock().Add(time.Minute).UnixMilli()
+	fx.fg.mu.Unlock()
+	fx.status(t, "waiting")
+	fx.look()
+	if e, _ := fx.counts(); e != 4 {
+		t.Fatalf("after new activity, same command told %d times, want 4", e)
+	}
+	for i, ev := range fx.events {
+		if !strings.Contains(ev.Body, "gcf1_gradle") || !strings.Contains(ev.Body, "./gradlew check") {
+			t.Fatalf("event %d: %s", i, ev.Body)
+		}
+	}
+	// The gcf1_ fingerprint told is the page's own, unchanged: resolve still checks it before clicking.
+	var got waitCard
+	body := fx.events[3].Body
+	if err := json.Unmarshal([]byte(body[strings.Index(body, "{"):]), &got); err != nil || got.CardFingerprint != "gcf1_gradle" {
+		t.Fatalf("card: %+v %v", got, err)
+	}
+}
+
+func TestWaitingSameCommandWithAnotherPromptIsToldAgain(t *testing.T) {
+	fx := newWaitFixture(t, gradleCard("gcf1_gradle", "在 xr-butler 里构建"), "")
+	fx.watch.origin(fx.key(), "conv_1", "")
+	fx.status(t, "waiting")
+	fx.look()
+	// A flicker with the same fingerprint (it hashes the command only) but other words around it: a new card.
+	fx.setCard(gradleCard("gcf1_gradle", "在 persona-ios 里再构建一次"))
+	fx.status(t, "running")
+	fx.look()
+	fx.status(t, "waiting")
+	fx.look()
+	if e, _ := fx.counts(); e != 2 {
+		t.Fatalf("new prompt told %d times, want 2", e)
+	}
+	if !strings.Contains(fx.events[1].Body, "persona-ios") {
+		t.Fatalf("second event lacks the new prompt: %s", fx.events[1].Body)
+	}
+	// The very same card flickering again: not told.
+	fx.status(t, "running")
+	fx.look()
+	fx.status(t, "waiting")
+	fx.look()
+	if e, _ := fx.counts(); e != 2 {
+		t.Fatalf("unchanged card after a flicker told again: %d", e)
+	}
+}
+
+func TestWaitingOneRoundUnchangedIsToldOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wait-notify.json")
+	fx := newWaitFixture(t, gradleCard("gcf1_gradle", "构建"), path)
+	fx.watch.origin(fx.key(), "conv_1", "")
+	fx.status(t, "waiting")
+	for range 5 {
+		fx.look()
+		fx.advance(waitEvery)
+	}
+	w2 := newWaitWatch(fx.club, fx.watch.event, fx.watch.push)
+	w2.now = fx.clock
+	w2.setPath(path)
+	w2.evaluate(context.Background())
+	if e, a := fx.counts(); e != 1 || a != 0 {
+		t.Fatalf("one round: events=%d alerts=%d", e, a)
+	}
+}

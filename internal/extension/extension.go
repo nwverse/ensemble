@@ -63,6 +63,17 @@ type Config struct {
 	// UnreadSync is how a session's Ensemble unread and its service's own unread follow each other (core.UnreadSync:
 	// two_way, platform_to_ensemble, ensemble_to_platform, independent); "" or an unknown value is the default.
 	UnreadSync string `json:"unread_sync"`
+	// ActionDevBuildWhitelist (off unless switched on) widens club_agent_action_approve_safe's deterministic
+	// whitelist to local offline build / test commands (core.EvaluateDevBuildCommand).
+	ActionDevBuildWhitelist bool `json:"action_dev_build_whitelist"`
+	// ActionAutoConfirm (off unless switched on) lets club_agent_action_resolve offer the hub a guarded-auto-confirm-v1
+	// credential for a run_command card clear of the Go red lines (core.EvaluateActionAutoConfirmRedline).
+	ActionAutoConfirm bool `json:"action_auto_confirm"`
+}
+
+// actionPolicy is the owner's opt-ins for in-page confirmation cards.
+func (c Config) actionPolicy() core.ActionPolicy {
+	return core.ActionPolicy{DevBuild: c.ActionDevBuildWhitelist, AutoConfirm: c.ActionAutoConfirm}
 }
 
 // unreadSync is the unread sync mode the settings ask for.
@@ -138,6 +149,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			runtimeOn.Store(cfg.assistantRuntimeEnabled())
 			cfgPtr.Store(&cfg)
 			club.SetUnreadSync(cfg.unreadSync())
+			club.SetActionPolicy(cfg.actionPolicy())
 			if slices.Contains(init.Hub.Scopes, "notify") { // only when the owner granted it
 				hubAPIPtr.Store(&hubAPI{URL: init.Hub.URL, Token: init.Hub.Token})
 			}

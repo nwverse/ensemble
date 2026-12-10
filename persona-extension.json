@@ -180,6 +180,18 @@
         "title": "把派给这些账号的活显示在 Persona 任务面板",
         "description": "打开后，Persona 助手派给这些账号的活（新开会话、继续发消息）会像编码 Agent 一样出现在 Persona 待办的「进行中」面板：启动中、工作中（附一句它在做什么）、等你确认、启动失败、已停止（写明原因，如额度用尽、登录过期、电脑离线）、完成。助手指明了任务时挂到那个任务上，否则每个会话单独建一个待办。默认打开。",
         "default": true
+      },
+      "action_dev_build_whitelist": {
+        "type": "boolean",
+        "title": "页内命令卡：允许自动放行本地离线构建/测试命令（高级，有风险）",
+        "description": "Gemini 任务等页面弹出「Run Command」确认卡时，默认只有 ls、git status 这类严格只读的单条命令能免手机确认。打开后，助手还可以免确认放行本地离线构建/测试命令：./gradlew 带 --offline 的 check、test、assembleDebug、lint 等（不含 publish、upload、release 等发布任务），go test/vet/build，npm/pnpm/yarn test，pytest，cargo test/check；可以带一个「cd 某个本地目录 &&」前缀和 JAVA_HOME、ANDROID_HOME、GRADLE_USER_HOME 等开发环境变量。LD_*、DYLD_*、PATH、代理、GIT_SSH_COMMAND 之类变量、管道、重定向、多段命令、联网、删除、改权限和读凭据路径一律拒绝。风险：构建和测试会运行那个项目自己的代码，只对你信任的仓库打开。默认关。",
+        "default": false
+      },
+      "action_auto_confirm": {
+        "type": "boolean",
+        "title": "页内命令卡：允许 Persona 助手受控自动审批（高级，有风险）",
+        "description": "打开后，账号为「直接放行」或会话持有跟进租约时，助手审过一张命令确认卡并决定「允许」，可以不弹手机确认——前提是你还在 Persona 的 manager.json 里为 club_agent_action_resolve 配了 connector_auto_confirm（guarded-auto-confirm-v1），并且这张卡通过扩展自己的红线守门：只限 Run Command 命令卡；登录/授权卡、选择卡、sudo、rm、chmod、kill、curl、ssh、git push/reset/clean、gh、docker run、kubectl apply/delete、env/printenv、读 .ssh/.aws/.env/token/secret/key 等敏感路径、危险环境变量、管道和多段命令，永远要你在手机上确认。每次放行都会在点击前再核对页面卡片和红线，并记审计日志。默认关；关着时一律弹手机确认。",
+        "default": false
       }
     }
   },

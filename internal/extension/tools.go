@@ -165,6 +165,12 @@ func isUnattended(track, trackKind, originDeviceID string) bool {
 	if strings.TrimSpace(originDeviceID) == "" {
 		return true
 	}
+	return isBackgroundTrack(track, trackKind)
+}
+
+// isBackgroundTrack reports whether the calling track says outright that it runs in the background (a scheduled task,
+// a job, a subtask), whoever originated the turn.
+func isBackgroundTrack(track, trackKind string) bool {
 	tk := strings.ToLower(strings.TrimSpace(trackKind))
 	switch tk {
 	case "background", "cron", "scheduled", "unattended", "headless", "autonomous", "subtask", "job":
@@ -1366,7 +1372,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 	case toolRepoBind, toolRepoAuthorize:
 		return t.repoDo(ctx, p)
 	case toolActionResolve:
-		return t.actionResolveDo(ctx, p)
+		return t.actionResolveDo(ctx, p, approved)
 	case toolActionApproveSafe:
 		return t.actionApproveSafeDo(ctx, p)
 	case toolDriveBind, toolDriveIn, toolDriveOut:
