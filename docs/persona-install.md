@@ -25,6 +25,27 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.54 adds
+
+- **A card is told again in a new waiting round (#130).** The `ensemble.waiting` wake-up no longer remembers a told
+  card fingerprint for a week across rounds: when a session leaves waiting and later asks for the very same command
+  again (another repository, another turn), the conversation that handed it the work is woken again. A new round is
+  work handed over (send, start, a resolved card), the session's activity moving on, or two minutes out of waiting; a
+  pure sync flicker with the same card is still told once. The card's prompt changing under the same `gcf1_`
+  fingerprint counts as a new card. The `gcf1_` fingerprint and its pre-click check are unchanged.
+- **Event-woken turns can ask the owner (#130).** An assistant conversation woken by an event (no paired device in the
+  loop) may now raise the `club_agent_action_resolve` phone card and click once the owner says yes. Tracks that say they
+  run in the background (cron, scheduled, job, subtask) are still refused without a guarded credential.
+- **Two new settings for in-page command cards, both off by default (#130).**
+  - `action_dev_build_whitelist`: `club_agent_action_approve_safe` also accepts local offline builds and tests
+    (`./gradlew --offline` build/test/check tasks, `go test/vet/build`, `npm/pnpm/yarn test`, `pytest`,
+    `cargo test/check`), with whitelisted development env prefixes and one `cd <dir> &&`. Off, the whitelist is
+    exactly the strict read-only one.
+  - `action_auto_confirm`: `club_agent_action_resolve` joins `guarded-auto-confirm-v1`. A `run_command` card that clears
+    the Go red-line filter, on an account at Auto or a session with a follow lease, may be allowed without the phone,
+    once `manager.json`'s `connector_auto_confirm` also lists `club_agent_action_resolve`. See
+    `docs/permission-model.md` section 5 for the red lines, the checks in `actions.do` and the policy sample.
+
 ## What 0.7.53 adds
 
 - **Google AI Studio (`aistudio`) (#129).** A new browser account: each Google account signed in to the paired
