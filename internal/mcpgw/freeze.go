@@ -50,6 +50,10 @@ var ErrFreezeUnsupported = errors.New("this gateway database has no write-freeze
 var frozenErr = &toolError{Code: toolErrReadOnly, Message: "the owner has frozen every write through this gateway: only the read-only tools (" +
 	ToolInboxPull + ", " + ToolContextGet + " and the GitHub reads) may be used until the owner resumes writes"}
 
+// readOnlyEndpointErr is the one answer a write gets on /mcp/ro (profile.go).
+var readOnlyEndpointErr = &toolError{Code: CallReadOnlyEndpoint, Message: "this is the read-only endpoint (/mcp/ro): only the read-only tools (" +
+	ToolInboxPull + ", " + ToolContextGet + " and the GitHub reads) may be called here, whatever the connection's tier"}
+
 // freezeUnreadableErr is a write refused because the freeze could not be read (fail closed).
 var freezeUnreadableErr = &toolError{Code: toolErrUnavailabe, Message: "the gateway could not check whether writes are allowed; try again later"}
 

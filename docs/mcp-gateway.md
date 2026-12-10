@@ -12,7 +12,7 @@ its choosing, write to GitHub, or move work between agents without the owner's y
 
 ```
 cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club mcp-gateway   (own process, own port)
-                                               │  /.well-known/*  /oauth/*  /mcp  /upload/*
+                                               │  /.well-known/*  /oauth/*  /mcp (+ /mcp/ro)  /upload/*
                                                ▼
                          <extension data>/mcp-gateway.db      (WAL SQLite, gateway's own file)
                          <extension data>/mcp-staging/        (uploaded artifacts, 0700/0600)
@@ -36,6 +36,23 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
     is supported.
   - `HEAD /mcp` is a probe (401 with `WWW-Authenticate` until authorized). `GET` and `DELETE` answer 405. Chunked
     request bodies are accepted. JSON-RPC batches are refused.
+- **A forced read-only endpoint, `/mcp/ro`.** The same server, with the same security headers, Origin check, OAuth
+  bearer check, pairing-window hiding and account check as `/mcp`, but read-only whatever the token's tier: on
+  `/mcp/ro` even an L1 or L2 token is listed only the `readOnlyHint: true` tools (`ensemble_inbox_pull`,
+  `ensemble_context_get` and the three GitHub reads), and `tools/call` of any other tool is refused with a tool error
+  of code `read_only_endpoint`, recorded in the call audit under that code (no argument kept). Its RFC 9728 metadata
+  is `/.well-known/oauth-protected-resource/mcp/ro` (`resource: <issuer>/mcp/ro`), and its `401` challenge points
+  there. It takes the same tokens: a client may name `<issuer>/mcp/ro` as its RFC 8707 `resource`, and the code and
+  tokens stay bound to `<issuer>/mcp` (the endpoint narrows a request; it is not a separate audience). To keep a client
+  from ever writing, give it `<issuer>/mcp/ro` as its server URL and pair it at L0. `/mcp/ro/...` and any other path
+  under `/mcp` do not exist.
+- **Tool profiles: `?profile=compact`.** `/mcp` and `/mcp/ro` take `?profile=full` (the default) or
+  `?profile=compact`; any other value (empty, repeated, another case) is `400`. The compact profile lists the same
+  tools with the byte-for-byte same `inputSchema` (every `pattern`, bound, `enum` and `additionalProperties: false`
+  kept), a one-line description, and the annotations without the repeated title or default-valued hints
+  (`destructiveHint: false` and `openWorldHint` are always sent). The `tools/list` JSON is about 39% smaller (tested
+  to be at least 35% smaller on both endpoints). It changes nothing a tool accepts or does: arguments are still
+  decoded strictly and checked by each tool.
 
 ## Tools
 
@@ -48,7 +65,7 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | `ensemble_artifact_upload_ticket` | L1 | false | A one-time, 5-minute `PUT /upload/{ticket}` for one file ≤ 200 MiB with its SHA-256. |
 | `ensemble_request_handoff` | L2 | false | Asks for the work to go to another agent. It answers `pending_approval` at once (202 semantics, a single row write). |
 | `ensemble_gh_repo_tree` | L0 | true | Lists a directory (or, with `recursive`, the tree under it) of an allowlisted repository at an optional ref; at most `max_entries` ≤ 1000 entries. |
-| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. With `paths` (1–8, instead of `path`) it reads several files of the same repository and ref at once, sharing `max_total_bytes` (default 65536, ≤ 131072); see below. |
+| `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. With `paths` (1–8, instead of `path`) it reads several files of the same repository and ref at once, sharing `max_total_bytes` (default 65536, ≤ 131072); see below. Every answer has an `etag` for conditional reads (`if_none_match`, `if_none_match_by_path`); text can be read by lines (`start_line`/`end_line`), as a symbol outline (`outline`) or one declaration (`symbol`); see below. |
 | `ensemble_gh_issue_pr_read` | L0 | true | Lists issues or pull requests (30 a page, 10 pages), or inspects one: `summary`, `comments`, `files` (clipped patches) or `checks` (commit status and check runs). |
 | `ensemble_gh_propose` | L2 | false | Proposes `create_issue`, `comment` or `create_pr` on an allowlisted repository, optionally with an uploaded `.patch`/`.diff` artifact. It answers `pending_approval` at once (202 semantics); the gateway never writes to GitHub. |
 
@@ -67,6 +84,38 @@ files of one repository at one ref). In a batch:
   for a single `path` only.
 - The answer carries `files`, `count`, `errors`, `github_reads` (the GETs actually sent), `returned_bytes` and
   `truncated`. There is no cross-repository or code search: only named paths of an allowlisted repository are read.
+
+**Conditional reads (`etag`).** Every file answer (single or in a batch) carries `etag` beside `sha`: `sha:<blob sha>`
+from GitHub's contents API (a 40- or 64-hex git object id), or, when GitHub gives none, `sha256:<hex>` of the content.
+Send it back to skip content you already have:
+
+- `if_none_match` (single `path`) or `if_none_match_by_path` (with `paths`: an object of path → etag, at most 8, each
+  key one of `paths`). Anything that is not an etag this tool hands out is `invalid_argument`, before anything is sent.
+- The checks keep their order: arguments, the account, the repository allowlist, the read rate, then the GET. A
+  conditional read is still one counted GitHub read. A `sha:` tag is sent upstream as `If-None-Match: "<sha>"`, so
+  GitHub may answer `304` itself; either way the gateway compares the tag with the file it got.
+- Unchanged: `{untrusted_agent_output: true, source, not_modified: true, etag, sha}` and no `text`/`data`. In a batch
+  such a file uses none of `max_total_bytes`, the answer counts them in `not_modified`, and a file with a tag is still
+  checked after the budget is used up (unchanged: `not_modified`; changed: `skipped` with its new `etag`).
+
+**Line ranges, outlines and symbols.** For UTF-8 text, instead of `offset` (the four are exclusive):
+
+- `start_line` (1-based) and optional `end_line`: whole lines while they fit in `max_bytes`, with `start_line`,
+  `end_line` (the last line returned), `total_lines`, `offset`/`next_offset` (bytes), `eof`, and `next_start_line` when
+  there is more. A first line longer than `max_bytes` is cut on a character boundary (`line_truncated: true`, continue
+  it with `offset=next_offset`). Past the end: empty `text` and `eof: true`.
+- `outline: true` (also with `paths`, sharing `max_total_bytes`): the file's declarations as `symbols: [{name, kind,
+  parent?, start_line, end_line, signature}]`, with `language`, `symbol_count` and `total_lines`; cut at `max_bytes` of
+  JSON (`outline_truncated: true`), at most 2000 symbols.
+- `symbol: "<name>"` (or `Parent.name`): that declaration's lines, as a line range, with `symbol`; when several
+  declarations match, the first is returned with `ambiguous: true` and every candidate in `matches`. No match is
+  `not_found`.
+- Languages, by extension: Go (`go/parser`, with a scanner fallback), TypeScript, JavaScript, Kotlin and Swift (a
+  brace scanner that blanks comments and string literals first), Python (by indentation, decorators included). Standard
+  library only; the scanners never run or resolve anything. Names and signatures are clipped and redacted like any text;
+  the slices pass through `safearchive.RedactSecrets` like every other read.
+- Binary files and other languages are `invalid_argument` (unsupported extensions before anything is sent);
+  `start_line`/`end_line` and `symbol` are for a single `path`.
 
 **One result's size.** Whatever the tool, a result whose JSON is over 1 MiB (`maxToolOutputBytes`) is not returned:
 it is replaced, whole, by a valid JSON result with `isError: true`, `truncated: true`, `max_bytes`, `actual_bytes`,
@@ -221,13 +270,13 @@ the extension runs without network. An approved proposal is carried out by the o
 
 ## OAuth 2.1
 
-- Discovery: RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource[/mcp]`) and RFC 8414
-  authorization-server metadata.
+- Discovery: RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource[/mcp]`, and
+  `/.well-known/oauth-protected-resource/mcp/ro` for the read-only endpoint) and RFC 8414 authorization-server metadata.
 - Dynamic client registration (RFC 7591) accepts only `https` redirect URIs on these exact hosts: `claude.ai`,
   `chatgpt.com`, `oauth-redirect.googleusercontent.com`, `gemini.google.com`, `manus.im`. Anything else gets 403.
   The flag `-allow-redirect-host` adds an exact host.
 - Authorization code with PKCE `S256` only. RFC 8707 `resource` binds the code and tokens to this server's `/mcp`.
-  When it is absent or names the issuer's root it is taken as `/mcp`; one naming another host or path is
+  When it is absent or names the issuer's root or `/mcp/ro` it is taken as `/mcp`; one naming another host or path is
   `invalid_target`, and one with user info is no resource at all. `https://host:443` equals `https://host`. The `iss` response parameter is sent. A long `state` (over 1200 characters)
   is passed back intact.
 - No static password and no long-lived cookie. The authorize page asks for a pairing code that the owner makes on the
@@ -467,7 +516,9 @@ personal-agent-club doctor -data <extension data folder> [-space default] [-issu
 | `heartbeat` | `mcp_gateway_meta`: running (heartbeat newer than 3 minutes), stopped cleanly, stale, or never started |
 | `space` | the `-space` exists in the data directory |
 | `issuer` | `-issuer` (else the heartbeat's) through the same `CheckIssuer` as `mcp-gateway`: https, no path, query or user info; loopback `http` warns; a different issuer than the running gateway's warns |
+| `endpoints` | from this build's tool table only (nothing read or sent): `<issuer>/mcp` and how many tools it lists at most, `<issuer>/mcp/ro` and its read-only tools (writes refused and audited as `read_only_endpoint`), and the `?profile=compact` saving in `tools/list` bytes |
 | `issuer-probe` | only with `-probe`: one credential-less `GET <issuer>/.well-known/oauth-protected-resource`, no redirect followed. `404` is the **expected, safe** answer while the pairing window is closed (the gateway hides from new clients); `200` must name `<issuer>/mcp`; unreachable or `5xx` fails |
+| `issuer-probe-ro` | only with `-probe` and when `issuer-probe` got `200`: one more credential-less `GET <issuer>/.well-known/oauth-protected-resource/mcp/ro`; it must name `<issuer>/mcp/ro`, and `404` warns that the running gateway predates the read-only endpoint |
 | `tailscale-funnel` | `tailscale status --json` / `tailscale serve status --json` only (never `funnel`), with `mcp_funnel`: a missing or signed-out Tailscale is fine unless the owner switched the Funnel on |
 | `github-token` | `-github-ro-token-file` through the gateway's own `LoadGitHubTokenFile`: a regular file (not a link), mode `0600` or stricter, the data directory owner's, one `github_pat_` token. The token is read only to check it and is never printed, hashed or logged |
 

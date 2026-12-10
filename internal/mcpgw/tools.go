@@ -136,34 +136,31 @@ func (g *Gateway) toolByName(name string) (toolDef, bool) {
 	return toolDef{}, false
 }
 
-// toolList is what tools/list shows a holder of tier: only the tools it may call.
-func (g *Gateway) toolList(tier Tier) []map[string]any {
-	var out []map[string]any
-	for _, t := range allTools() {
-		if !tier.Allows(t.Tier) {
-			continue
-		}
-		out = append(out, map[string]any{
-			"name":        t.Name,
-			"title":       t.Title,
-			"description": t.Description,
-			"inputSchema": json.RawMessage(t.Schema),
-			"annotations": map[string]any{
-				"title":           t.Title,
-				"readOnlyHint":    t.ReadOnly,
-				"destructiveHint": false,
-				"idempotentHint":  t.Idempotent,
-				"openWorldHint":   t.OpenWorld,
-			},
-		})
+// fullToolEntry is a tool as the full profile lists it (toolListFor picks the tools).
+func fullToolEntry(t toolDef) map[string]any {
+	return map[string]any{
+		"name":        t.Name,
+		"title":       t.Title,
+		"description": t.Description,
+		"inputSchema": json.RawMessage(t.Schema),
+		"annotations": map[string]any{
+			"title":           t.Title,
+			"readOnlyHint":    t.ReadOnly,
+			"destructiveHint": false,
+			"idempotentHint":  t.Idempotent,
+			"openWorldHint":   t.OpenWorld,
+		},
 	}
-	return out
 }
 
 func (g *Gateway) callTool(ctx context.Context, c caller, name string, args json.RawMessage) (any, *rpcError) {
 	t, ok := g.toolByName(name)
 	if !ok {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "unknown tool: " + name}
+	}
+	if c.readOnly && !t.ReadOnly {
+		// /mcp/ro refuses every tool that writes, whatever the token's tier; the audit records read_only_endpoint.
+		return toolErrorResult(readOnlyEndpointErr), nil
 	}
 	if !c.Tier.Allows(t.Tier) {
 		return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("tool %s needs tier %s; this connection is %s", name, t.Tier, c.Tier)}
@@ -215,7 +212,7 @@ func oversizeOutput(tool string, actual, max int) []byte {
 	hint := "ask for less: a narrower range, a smaller page or limit, or the next page"
 	switch tool {
 	case ToolGHFileRead:
-		hint = "ask for less: a smaller max_bytes or max_total_bytes, fewer paths per batch, or continue from next_offset"
+		hint = "ask for less: a smaller max_bytes or max_total_bytes, fewer paths per batch, a start_line/end_line range or a symbol, or continue from next_offset"
 	case ToolGHRepoTree:
 		hint = "ask for less: a smaller max_entries, a narrower path, or recursive=false"
 	case ToolGHIssuePRRead:

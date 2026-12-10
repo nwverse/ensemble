@@ -25,7 +25,8 @@ import (
 
 // doctor is a read-only self-check of a reverse MCP gateway deployment: the data directory and mcp-gateway.db's
 // owners and modes, the database's integrity and schema version, the file system it lives on, the gateway's heartbeat,
-// the issuer (and, with -probe, a live GET of its protected-resource metadata), this computer's Tailscale Funnel and
+// the issuer and the MCP endpoints (/mcp, the read-only /mcp/ro, ?profile=compact) (and, with -probe, a live GET of
+// their protected-resource metadata), this computer's Tailscale Funnel and
 // the read-only GitHub token file. It never writes: the database is opened read-only (immutable when its -wal or -shm
 // file is missing, so not even those are created), never migrated, and never opened as root; Tailscale is only asked
 // for its status; the token is read to check its form and dropped, never printed.
@@ -169,6 +170,7 @@ func runDoctorWith(args []string, d deps, env doctorEnv) int {
 	dc.checkDatabase()
 	dc.checkSpace(*space)
 	iss := dc.checkIssuer(*issuer)
+	dc.checkEndpoints(iss)
 	if *probe {
 		dc.probeIssuer(d.ctx, iss)
 	}
@@ -560,6 +562,7 @@ func (c *doctorRun) probeIssuer(ctx context.Context, iss string) {
 			return
 		}
 		c.rep.add("issuer-probe", doctorOK, "GET "+u+": 200, the pairing window is open and the resource is "+meta.Resource, "")
+		c.probeReadOnly(ctx, iss)
 	case resp.StatusCode == http.StatusNotFound:
 		c.rep.add("issuer-probe", doctorOK, "GET "+u+": 404 — the issuer is reachable; this is the expected, safe answer while the "+
 			"pairing window is closed (the gateway hides from new clients)",
@@ -570,6 +573,59 @@ func (c *doctorRun) probeIssuer(ctx context.Context, iss string) {
 	default:
 		c.rep.add("issuer-probe", doctorFail, fmt.Sprintf("GET %s: HTTP %d", u, resp.StatusCode),
 			"check the reverse proxy and that mcp-gateway is running")
+	}
+}
+
+// checkEndpoints reports the gateway's MCP endpoints and tool profiles (from this build's tool table: nothing is read
+// or sent).
+func (c *doctorRun) checkEndpoints(iss string) {
+	info := mcpgw.Endpoints()
+	saved := func(full, compact int) int {
+		if full == 0 {
+			return 0
+		}
+		return 100 - compact*100/full
+	}
+	base := "<issuer>"
+	if iss != "" {
+		base = iss
+	}
+	c.rep.add("endpoints", doctorOK, fmt.Sprintf("%s%s lists up to %d tools by tier; %s%s is forced read-only (%d read-only tools, "+
+		"writes refused and audited as %s whatever the tier); ?profile=compact keeps every input schema and lists %d%% fewer bytes "+
+		"(%d -> %d; read-only %d -> %d)", base, mcpgw.MCPPath, info.FullTools, base, mcpgw.MCPReadOnlyPath, info.ReadOnlyTools,
+		mcpgw.CallReadOnlyEndpoint, saved(info.FullListBytes, info.CompactListBytes), info.FullListBytes, info.CompactListBytes,
+		info.ReadOnlyListBytes, info.ROCompactBytes), "")
+}
+
+// probeReadOnly GETs the read-only endpoint's metadata once the root's answered (the window is open): no body, no
+// credential, no redirect followed. 404 there means a gateway older than /mcp/ro.
+func (c *doctorRun) probeReadOnly(ctx context.Context, iss string) {
+	u := iss + "/.well-known/oauth-protected-resource" + mcpgw.MCPReadOnlyPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		c.rep.add("issuer-probe-ro", doctorFail, err.Error(), "")
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.env.client.Do(req)
+	if err != nil {
+		c.rep.add("issuer-probe-ro", doctorWarn, "GET "+u+": "+probeError(err), "check the reverse proxy forwards every path to mcp-gateway")
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var meta struct {
+		Resource string `json:"resource"`
+	}
+	switch {
+	case resp.StatusCode == http.StatusOK && json.Unmarshal(body, &meta) == nil && meta.Resource == iss+mcpgw.MCPReadOnlyPath:
+		c.rep.add("issuer-probe-ro", doctorOK, "GET "+u+": 200, the read-only endpoint is "+meta.Resource, "")
+	case resp.StatusCode == http.StatusNotFound:
+		c.rep.add("issuer-probe-ro", doctorWarn, "GET "+u+": 404: the running gateway predates the read-only endpoint "+mcpgw.MCPReadOnlyPath,
+			"upgrade and restart mcp-gateway to offer "+iss+mcpgw.MCPReadOnlyPath)
+	default:
+		c.rep.add("issuer-probe-ro", doctorWarn, fmt.Sprintf("GET %s: HTTP %d, resource %q (want %s)", u, resp.StatusCode,
+			meta.Resource, iss+mcpgw.MCPReadOnlyPath), "check that the proxy forwards the issuer to mcp-gateway's -listen address")
 	}
 }
 
