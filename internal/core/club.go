@@ -75,6 +75,8 @@ type Club struct {
 	unreadSync atomic.Value
 	// sendFailed is SetSendFailed's function, nil for none.
 	sendFailed atomic.Pointer[func(space string, row store.Outbox)]
+	// actionPolicy is SetActionPolicy's owner opt-ins for in-page confirmation cards, nil for the default (all off).
+	actionPolicy atomic.Pointer[ActionPolicy]
 
 	mu      sync.Mutex
 	spaces  map[string]*Space

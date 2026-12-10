@@ -25,15 +25,39 @@ const (
 	maxSafeCommandArgs  = 24
 )
 
-// EvaluateSafePendingAction classifies a PendingAction card deterministically in Go.
+// SafeCommandOptions widens the deterministic whitelist only where the owner explicitly opted in (ActionPolicy). The
+// zero value is the strict read-only whitelist.
+type SafeCommandOptions struct {
+	// DevBuild also accepts local, offline build / test commands (EvaluateDevBuildCommand).
+	DevBuild bool
+}
+
+// EvaluateSafePendingAction classifies a PendingAction card deterministically in Go (strict read-only whitelist).
 func EvaluateSafePendingAction(a *provider.PendingAction) SafeCommandVerdict {
+	return EvaluateSafePendingActionWith(a, SafeCommandOptions{})
+}
+
+// EvaluateSafePendingActionWith is EvaluateSafePendingAction under the owner's opt-ins.
+func EvaluateSafePendingActionWith(a *provider.PendingAction, opt SafeCommandOptions) SafeCommandVerdict {
 	if a == nil {
 		return SafeCommandVerdict{Eligible: false, Reason: "no_pending_action"}
 	}
 	if strings.ToLower(strings.TrimSpace(a.Kind)) != provider.ActionKindRunCommand {
 		return SafeCommandVerdict{Eligible: false, Reason: "non_command_action"}
 	}
-	return EvaluateSafeCommand(a.Command)
+	return EvaluateSafeCommandWith(a.Command, opt)
+}
+
+// EvaluateSafeCommandWith is EvaluateSafeCommand under the owner's opt-ins: the strict verdict stands whenever it
+// allows, or when no opt-in is on (then it is EvaluateSafeCommand's, bit for bit). With DevBuild, a command the strict
+// whitelist refuses is given to EvaluateDevBuildCommand; when that refuses too, the strict reason is kept unless the
+// dev-build parser recognized the command's shape (then its own, more specific reason).
+func EvaluateSafeCommandWith(raw string, opt SafeCommandOptions) SafeCommandVerdict {
+	strict := EvaluateSafeCommand(raw)
+	if strict.Eligible || !opt.DevBuild {
+		return strict
+	}
+	return EvaluateDevBuildCommand(raw)
 }
 
 // EvaluateSafeCommand deterministically determines whether a single shell command is strictly read-only,
@@ -61,6 +85,14 @@ func EvaluateSafeCommand(raw string) SafeCommandVerdict {
 	}
 	argv, ok := splitSafeArgv(cmd)
 	if !ok || len(argv) == 0 {
+		return SafeCommandVerdict{Eligible: false, Reason: "invalid_quoting"}
+	}
+	return evalSafeArgv(argv)
+}
+
+// evalSafeArgv is the strict read-only whitelist on an already split, metacharacter-free command.
+func evalSafeArgv(argv []string) SafeCommandVerdict {
+	if len(argv) == 0 {
 		return SafeCommandVerdict{Eligible: false, Reason: "invalid_quoting"}
 	}
 	if len(argv) > maxSafeCommandArgs {

@@ -30,6 +30,9 @@ type PendingActionSnapshot struct {
 	SafeReason   string   `json:"safe_reason"`
 	// Source is where it was read: "" (or page) on the page, reply_text from the last lines of the agent's reply.
 	Source string `json:"source,omitempty"`
+	// AutoConfirmRedline is the red-line filter's verdict (EvaluateActionAutoConfirmRedline), only while the owner
+	// switched on guarded auto-confirm for cards (ActionPolicy.AutoConfirm).
+	AutoConfirmRedline *RedlineVerdict `json:"auto_confirm_redline,omitempty"`
 }
 
 // SupportsPendingActions reports whether providerName supports inspecting and resolving in-page confirmation cards.
@@ -95,22 +98,29 @@ func (s *Space) ReadPendingAction(ctx context.Context, sessionKey string) (*Pend
 	if card == nil {
 		return nil, nil
 	}
-	verdict := EvaluateSafePendingAction(card)
+	policy := s.club.ActionPolicy()
+	verdict := EvaluateSafePendingActionWith(card, policy.SafeOptions())
+	var redline *RedlineVerdict
+	if policy.AutoConfirm {
+		r := EvaluateActionAutoConfirmRedline(card.Kind, card.Command)
+		redline = &r
+	}
 	return &PendingActionSnapshot{
-		SessionKey:   sess.SessionKey,
-		SessionTitle: sess.Title,
-		Provider:     sess.Provider,
-		Kind:         card.Kind,
-		Title:        card.Title,
-		Command:      card.Command,
-		Prompt:       card.Prompt,
-		Summary:      card.Summary,
-		AllowLabel:   card.AllowLabel,
-		DenyLabel:    card.DenyLabel,
-		Options:      card.Options,
-		Fingerprint:  card.Fingerprint,
-		SafeEligible: verdict.Eligible,
-		SafeReason:   verdict.Reason,
+		SessionKey:         sess.SessionKey,
+		SessionTitle:       sess.Title,
+		Provider:           sess.Provider,
+		Kind:               card.Kind,
+		Title:              card.Title,
+		Command:            card.Command,
+		Prompt:             card.Prompt,
+		Summary:            card.Summary,
+		AllowLabel:         card.AllowLabel,
+		DenyLabel:          card.DenyLabel,
+		Options:            card.Options,
+		Fingerprint:        card.Fingerprint,
+		SafeEligible:       verdict.Eligible,
+		SafeReason:         verdict.Reason,
+		AutoConfirmRedline: redline,
 	}, nil
 }
 

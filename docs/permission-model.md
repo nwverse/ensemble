@@ -118,11 +118,12 @@ Persona Hub 的 `connector_gate` 先按规则决定 `allow` / `confirm` / `deny`
 - `confirm` 级别的账号始终停在手机确认；这正是扩展侧的硬底线，而不是 `actions.do` 里的审计标签。
 - `deny` 仍然优先；显式 `confirm` 规则也仍然优先于 guarded auto-confirm。
 - **永远强制手机确认（绝不签发 auto-confirm、绝不消耗 `FollowLease`、后台无人值守一律拒绝）的写操作**：
-  - **GitHub 仓库授权（`club_agent_repo_authorize`）、频道仓库挂载（`club_agent_repo_bind`）与通用页内权限/命令卡片审批（`club_agent_action_resolve`）**：在扩展内部 `repos_tools.go` / `action_tools.go` 中也显式锁定为 `Confirm`（绝不标记 `Bypass=true`）。
+  - **GitHub 仓库授权（`club_agent_repo_authorize`）与频道仓库挂载（`club_agent_repo_bind`）**：在扩展内部 `repos_tools.go` 中也显式锁定为 `Confirm`（绝不标记 `Bypass=true`）。
+  - **通用页内权限/命令卡片审批（`club_agent_action_resolve`）**：默认同样每次手机确认。唯一例外是主人显式打开扩展设置「页内命令卡：允许 Persona 助手受控自动审批」（`action_auto_confirm`，默认关）并在 Hub 配置覆盖它的 `connector_auto_confirm` 后，通过 Go 侧红线守门的 `run_command` 卡可走 guarded auto-confirm（见下文「五、页内确认卡」）。
   - **Drive 文件桥写操作（`club_drive_bind` / `club_drive_sync_in` / `club_drive_pull_out`）**：确认卡展示 dry-run 的文件数、总大小与按原因分类的排除统计；后台无人值守轨道一律拒绝（`drive_confirm_always_unattended`），审计记录 `drive_confirm_always` 且绝不 `Bypass`。详见 [drive-bridge.md](drive-bridge.md)。
   - **远端 MCP 连接器引导（`club_agent_mcp_connect`）**：只读检测连接状态、在账号所在电脑的浏览器里打开该 Agent 的连接器设置页，并返回 `state=needs_oauth` 与步骤；绝不点击、填写或索要令牌/密码/Client Secret，不绕过 GitHub 的登录、2FA 或人机验证；暂停的账号不会被操作；后台无人值守轨道一律拒绝（`mcp_confirm_always_unattended`），审计记录 `mcp_confirm_always` 且绝不 `Bypass`。`club_agent_start` / `club_agent_send` 的 `mcp_repos` / `mcp_server` 只在消息末尾附上仓库与唤醒说明，仍走常规写操作门禁。详见 [remote-mcp.md](remote-mcp.md)。
   - **反向 MCP 网关的工作移交（`club_mcp_handoff_resolve`）**：外部 Agent 通过 `ensemble_request_handoff` 只能写入一条待批准记录；扩展用 `assistant.event`（未授权时退回手机提醒）唤醒助手，批准或拒绝只能经由这个工具的手机确认卡。确认卡与 `actions.do` 都会校验 `handoff_fingerprint`（与记录、以及按记录字段重算的值都必须一致），请求在此期间被改动或已处理则拒绝；后台无人值守轨道一律拒绝（`mcp_handoff_confirm_always_unattended`），审计记录 `mcp_handoff_confirm_always` 且绝不 `Bypass`。详见 [mcp-gateway.md](mcp-gateway.md)。
-- **严格白名单免打扰放行（`club_agent_action_approve_safe`）**：不放入 `confirm_always`，仅在 Go 侧确定性只读安全白名单（`core.EvaluateSafePendingAction`）判定通过（单条只读无副作用命令，禁止任何 shell 注入、管道、重定向、提权、网络外发、删除或敏感凭据路径读取）且页面实时 `card_fingerprint` 校验完全一致时才允许放行；任何不符合白名单的命令都会被直接拒绝（`UNSAFE_ACTION`）并引导走 `club_agent_action_resolve` 手机确认卡。
+- **严格白名单免打扰放行（`club_agent_action_approve_safe`）**：不放入 `confirm_always`，仅在 Go 侧确定性安全白名单（`core.EvaluateSafePendingActionWith`；默认即严格只读白名单，主人打开 `action_dev_build_whitelist` 后额外接受本地离线构建/测试命令）判定通过（单条只读无副作用命令，禁止任何 shell 注入、管道、重定向、提权、网络外发、删除或敏感凭据路径读取）且页面实时 `card_fingerprint` 校验完全一致时才允许放行；任何不符合白名单的命令都会被直接拒绝（`UNSAFE_ACTION`）并引导走 `club_agent_action_resolve` 手机确认卡。
 
 ### 2. Guarded conditional auto-confirm（`connector_auto_confirm`）
 
@@ -152,8 +153,83 @@ Persona Hub 的 `connector_gate` 先按规则决定 `allow` / `confirm` / `deny`
 协议要点：
 
 1. Hub 只在自身策略、调用者身份、`ConfirmEach`/deny/confirm 规则、重复字段等条件都通过时，在 `actions.describe` 发送 `approval_protocol: "guarded-auto-confirm-v1"`。
-2. Ensemble 仅在以下情况返回 `auto_confirm: {token, expires_at}`：账号为 `auto`，或 `follow` 且该 `session_key` 有生效中的精确租约；额度、`LocalUnconfirmed`、突发限流等护栏已通过；写操作是 `club_agent_send` / `club_agent_start` / `club_agent_interrupt`。`confirm`、仓库工具、`club_agent_action_resolve`、Drive 工具、`club_agent_mcp_connect`、`club_mcp_handoff_resolve`、`OpManage` 永不签发。
+2. Ensemble 仅在以下情况返回 `auto_confirm: {token, expires_at}`：账号为 `auto`，或 `follow` 且该 `session_key` 有生效中的精确租约；额度、`LocalUnconfirmed`、突发限流等护栏已通过；写操作是 `club_agent_send` / `club_agent_start` / `club_agent_interrupt`，或（主人打开 `action_auto_confirm` 且卡片通过红线守门时）`club_agent_action_resolve` 的 `allow`。`confirm`、仓库工具、Drive 工具、`club_agent_mcp_connect`、`club_mcp_handoff_resolve`、`OpManage` 永不签发。
 3. token 只存在进程内存中，短时有效（本版本 60 秒），并与 `(action, 原始 args 字节, account, session, lease, control level, operation)` 绑定；单次使用，用完即删，不记日志、不落盘。
 4. `actions.do` 带 `approval_mode: "auto_confirm"` 与 `approval_token` 时，扩展重新校验绑定和当前权限；任何过期、重放、参数变化、会话不匹配、租约失效或等级降级都会直接报错，不会降级成卡片，也不会执行写入。
 5. `follow` 只在 auto-confirm 被接受时消耗一轮租约；普通手机确认的写入不消耗租约。后台 follow 也必须有有效 auto-confirm 凭证，否则拒绝。
-6. 仓库授权/绑定（`club_agent_repo_authorize`、`club_agent_repo_bind`）、页内卡片审批（`club_agent_action_resolve`）、Drive 写操作（`club_drive_*`）、远端 MCP 引导（`club_agent_mcp_connect`）与反向 MCP 网关的工作移交（`club_mcp_handoff_resolve`）继续每次强制手机确认，不参与 auto-confirm；`OpManage` 永远仅限主人。
+6. 仓库授权/绑定（`club_agent_repo_authorize`、`club_agent_repo_bind`）、Drive 写操作（`club_drive_*`）、远端 MCP 引导（`club_agent_mcp_connect`）与反向 MCP 网关的工作移交（`club_mcp_handoff_resolve`）继续每次强制手机确认，不参与 auto-confirm；`OpManage` 永远仅限主人。
+
+## 五、页内确认卡（Run Command 等）：事件唤醒、A 档白名单与 B 档受控自动审批
+
+Gemini 任务、Muse 等页面弹出「Run Command / Allow · Don't allow」卡片时，会话进入 `waiting`，扩展用 `ensemble.waiting`（`assistant.event`）唤醒派活的那个 Persona 对话（未授权事件时改为手机提醒）。
+
+### 1. 唤醒去重：按「等待轮次」
+
+`gcf1_` 卡片指纹只哈希会话、卡片类型与命令正文（命令为空时才含标题与提示），与浏览器端 `__cardFingerprint` 逐位一致，继续用作点击前的防 TOCTOU 校验。唤醒去重不再跨轮次记忆该指纹：
+
+- 同一轮 `waiting` 中同一张未处理卡片只报一次（重启后读持久化状态，仍不重复）。
+- 会话离开 `waiting` 后再次进入，只要出现新一轮的迹象（期间有 `club_agent_send` / `club_agent_start` / 卡片被处理，会话活动时间前进，或离开 `waiting` 超过 2 分钟），即便是同一条命令（例如在另一个仓库里再次请求 `./gradlew check assembleDebug --offline --no-daemon`）也会重新唤醒。
+- 仅仅是状态同步抖动（同一张卡离开又回来，其间无任何活动）视为同一轮，不刷屏。
+- 每轮首次都会实时读卡；卡片的提示文字（prompt）、标题或选项变了而命令相同（指纹相同）时，按内容摘要判为新卡片，也会重新唤醒。
+
+### 2. 谁能处理卡片
+
+| 调用来源 | `club_agent_action_resolve`（手机确认） | `club_agent_action_approve_safe`（确定性白名单） | 受控自动审批（B 档令牌） |
+|---|---|---|---|
+| 有在线设备来源（`origin_device_id`） | 按档位：`confirm`/`follow`/`auto` 可发起 | 按档位 | `auto`，或该会话生效中的 `follow` 租约 |
+| 事件唤醒的对话轮次（无设备来源，有 `conversation_id`，非后台 track） | **可以发起手机确认卡**，主人确认后执行；`off`/`read`、暂停账号、租约不符照旧拒绝 | 按档位（同在线） | `auto`，或开启了后台跟进（`allow_background`）的 `follow` 租约 |
+| 后台 track（cron / scheduled / job / subtask…）或不在任何对话里 | 拒绝（无人能确认手机卡） | 仅 `follow` + 后台租约 | 仅 `follow` + 后台租约 |
+
+`actions.do` 在没有令牌时，只会在 Hub 已让主人在手机上确认之后被调用（该动作在 `confirm_always` 里），所以事件唤醒轮次发起手机卡不会绕过确认。
+
+### 3. A 档：本地离线构建/测试确定性白名单（`action_dev_build_whitelist`，默认关）
+
+关闭时，`EvaluateSafeCommand` / `EvaluateSafePendingAction` 与原严格只读白名单逐位一致（有单测对比）。打开后 `core.EvaluateDevBuildCommand` 只额外接受下面这一种形态：
+
+```
+[cd <安全本地目录> && ][白名单环境变量=值 ...] <构建/测试命令>
+```
+
+- 环境变量白名单：`JAVA_HOME`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、`GRADLE_USER_HOME`、`GOPATH`、`GOCACHE`、`GOMODCACHE`、`RUSTUP_HOME`、`CARGO_HOME`（必须是绝对路径、无 `..`、无敏感路径），`NODE_ENV`、`CI`、`LANG`、`LC_ALL`、`TZ`、`NO_COLOR`（短纯文本），`GOPROXY=off`、`GOTOOLCHAIN=local`。`LD_*`、`DYLD_*`、`PATH`、`GIT_*`、`BASH_ENV`、`ENV`、`IFS`、`PYTHONPATH`、`NODE_OPTIONS`、`JAVA_TOOL_OPTIONS`、`_JAVA_OPTIONS`、`GRADLE_OPTS`、`RUBYOPT`、`PERL5OPT`、各类 `*_PROXY`、`GOFLAGS`、`CC` 等一律硬拒绝，其他未列名变量也拒绝。
+- 最多一个 `cd <dir> &&`：目录无元字符、无 `..`、无 `~`、非敏感路径、非系统目录（`/`、`/etc`、`/usr/bin` …）。第二个 `&&`、`||`、`;`、`|`、`>`、`<`、反引号、`$()`、括号、通配符、换行一律拒绝。
+- 命令：`./gradlew`（必须带 `--offline`；任务只限 `check`、`test`、`test*UnitTest`、`assemble`、`assembleDebug`、`lint`、`lintDebug`、`compile*`、`ktlintCheck`、`detekt`、`spotlessCheck`、`build` 等及 `:module:` 前缀；`publish*`、`upload*`、`release*`、`install*`、`clean` 等拒绝；`--init-script`、`-I`、`-P`、`-D`、`--project-prop`、`--scan`、`-b` 等拒绝，未知参数拒绝），`go test` / `go vet` / `go build`（`-toolexec`、`-exec`、`-overlay`、`-o`、`-ldflags` 等拒绝，`-mod` 只允许 `readonly`/`vendor`），`npm`/`pnpm`/`yarn test`（不带其他参数），`pytest` / `python -m pytest`（`-p`、`-c`、`--rootdir` 等拒绝），`cargo test` / `cargo check`（`--config`、`-Z`、`--manifest-path` 等拒绝）；`cd`/环境变量前缀后面也可以是原有的严格只读命令（如 `git status`）。
+- 依然拒绝 URL、远端推送、删除、改权限与凭据路径。**风险**：构建和测试会运行该项目自己的代码（Go/Cargo 缺依赖时可能按锁文件拉取），只对你信任的仓库开启。
+
+### 4. B 档：`club_agent_action_resolve` 接入 `guarded-auto-confirm-v1`（`action_auto_confirm`，默认关）
+
+`actions.describe` 只有在以下条件**全部**满足时才返回 `auto_confirm`（`ac1_` 一次性令牌，60 秒，绑定动作与原始参数字节、账号、会话、档位、操作与租约）：
+
+1. 主人打开了扩展设置 `action_auto_confirm`；
+2. Hub 传入 `approval_protocol: "guarded-auto-confirm-v1"`（即 `manager.json` 的 `connector_auto_confirm` 覆盖 `club_agent_action_resolve`）；
+3. `decision` 为 `allow`，并且是页面卡片（不是回复文本里的选项）；
+4. 实时读到的卡片 `card_fingerprint` 与参数一致；
+5. 通过 `core.EvaluateActionAutoConfirmRedline` 不可绕过红线：只限 `run_command`；`confirm_action`（登录、Google OAuth、权限授权）和 `choice` 卡永远人工；命令为空、超长、多行、控制字符、除单个 `cd … &&` 外的任何 shell 结构一律拒绝；`sudo`/`su`/`doas`、`rm`/`rmdir`/`dd`/`mkfs`/`diskutil`/`chmod`/`chown`/`kill`/`killall`/`pkill`/`launchctl`/`systemctl`/`iptables`/`pfctl`、`curl`/`wget`/`ssh`/`scp`/`sftp`/`rsync`/`nc`/`ncat`/`telnet`/`ftp`、`git push`/`reset`/`clean`/`checkout --`、`gh`、`docker run`、`kubectl apply`/`delete`、`env`/`printenv`/`security`/`keychain`、内联代码解释器（`bash -c`、`python -c`、`node -e`、`xargs`…）、publish/upload/deploy、URL、敏感路径（`.ssh`、`.aws`、`.kube`、`.gnupg`、`.env`、`token`、`secret`、`key`、`persona/manager.json`…）以及白名单外的任何环境变量（`LD_*`、`DYLD_*`、`PATH`、`GIT_SSH_COMMAND`…）；
+6. 档位：见上表（`auto`，或该会话生效中的 `follow` 租约；无设备来源时 `follow` 需要 `allow_background`）。
+
+任一条件不满足都不签发令牌，回落为手机确认卡（审计 `action_confirm_always`，原因里带 `auto_confirm_withheld:<原因>`）；后台 track 拿不到令牌则直接拒绝。
+
+`actions.do` 带令牌时：原子消费令牌（过期、重放、参数改变一律报错，不降级成卡片），再次校验账号/会话/档位/租约、开关仍开启、`decision=allow`，实时重读卡片并核对指纹与红线，`follow` 消耗一轮租约，然后才点击（浏览器内点击前还会再核一次 DOM 指纹）。成功时审计 `Guard=action_auto_confirm`、`Verdict=allow`、`Bypass=true`、`Reason=guarded_auto_confirm_redline_clear`（含租约 ID/轮次）；被拒时审计 `action_auto_confirm_rechecked` / `action_auto_confirm_redline`。令牌从不写入日志或审计。
+
+Persona Hub `manager.json` 配置样例（**风险提示**：打开后，通过红线的命令卡由助手自行判断放行，不再经你过目；红线挡不住项目自身构建/测试代码里的行为。只给你信任的账号设为 `auto` 或开跟进租约）：
+
+```json
+{
+  "connector_auto_confirm": [
+    {
+      "name": "Ensemble guarded writes and command cards",
+      "extension": "personal-agent-club",
+      "connector": "club",
+      "actions": [
+        "club_agent_send",
+        "club_agent_start",
+        "club_agent_interrupt",
+        "club_agent_action_resolve"
+      ],
+      "min_version": "0.7.54",
+      "max_ttl_seconds": 120
+    }
+  ]
+}
+```
+
+English summary: card wake-ups are now de-duplicated per waiting round (the same command asked again in a later round wakes the conversation again; a prompt change under the same `gcf1_` fingerprint counts as a new card). Event-woken assistant turns may raise the phone card for `club_agent_action_resolve`; explicit background tracks may not. Two owner opt-ins, both off by default: `action_dev_build_whitelist` (tier A: deterministic local offline build/test whitelist for `club_agent_action_approve_safe`) and `action_auto_confirm` (tier B: `club_agent_action_resolve` joins `guarded-auto-confirm-v1`, gated by the Go red-line filter `EvaluateActionAutoConfirmRedline`, one-use tokens re-checked against the live card in `actions.do`, and audited without the token). Add `club_agent_action_resolve` to the hub's `connector_auto_confirm.actions` as shown above to let the hub accept those tokens.
