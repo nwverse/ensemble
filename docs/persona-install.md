@@ -25,6 +25,23 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.55 adds
+
+- **Cheaper code reads through the reverse MCP gateway (#132).** `ensemble_gh_file_read` answers carry an `etag`;
+  sent back as `if_none_match` (or `if_none_match_by_path` in a batch), an unchanged file comes back
+  `not_modified: true` without its content and without using the batch's byte budget. Text can also be read by line
+  range (`start_line`/`end_line`, with `total_lines` and `next_start_line`), as a symbol outline (`outline: true`:
+  names, kinds, line ranges and signatures) or one declaration (`symbol`), for Go, TypeScript, JavaScript, Python,
+  Kotlin and Swift. Allowlist, read rate, `untrusted_agent_output` and credential redaction are unchanged.
+- **A forced read-only MCP endpoint (#132).** `<issuer>/mcp/ro` takes the same tokens as `/mcp` but lists and runs only
+  the read-only tools (inbox, context, GitHub reads), whatever the pairing's tier; every write is refused and recorded
+  in the call audit as `read_only_endpoint`. Point a client you never want writing at `/mcp/ro`.
+- **A compact tool list (#132).** `?profile=compact` on `/mcp` or `/mcp/ro` lists the same tools with the same input
+  schemas and one-line descriptions, about 39% fewer bytes in the client's context.
+- `doctor` reports the endpoints, and with `-probe` also checks `/mcp/ro`'s metadata. Details in
+  `docs/mcp-gateway.md`. No new permissions or configuration fields; restart `mcp-gateway` with the new binary to
+  offer `/mcp/ro`.
+
 ## What 0.7.54 adds
 
 - **A card is told again in a new waiting round (#130).** The `ensemble.waiting` wake-up no longer remembers a told
