@@ -25,6 +25,22 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.56 adds
+
+- **Zero-resident browser tabs (#134, closes #102).** Default tab idle recycle tightens from 90s to 30s with
+  `MaxResident` lowered to 1 (configurable via `browser_tab_idle` — `0s`, `30s`, `90s` — or
+  `PERSONAL_AGENT_CLUB_TAB_IDLE`). Tabs are closed with `task.finish({ keep: [] })` so cookies and login state
+  stay intact, while `busy` streaming replies and `userOpen` Live Screen tabs remain protected (including
+  fixing Live Screen tabs previously being reclaimed after 15 minutes).
+- **Browser polling off by default (#134).** `browser_poll_interval` defaults to `off` (configurable across
+  `off`, `1m`, `5m`, `15m`, `30m`, `60m` with hot reload) while keeping pure API accounts on their 60s poll
+  and running a lightweight 10s reaper loop so on-demand tabs are still reclaimed when polling is off.
+- **On-demand SWR session refresh (#134).** `lazy_session_sync` defaults to `on`: opening a conversation
+  serves SQLite cache immediately and triggers a single-session refresh in the background (45s cooldown,
+  extended to 5m for reverse-MCP-paired accounts) only on explicit user-facing opens (`cursor == ""`,
+  Web Hub `X-Ensemble-View: open`, inbox details, or manual `club.sessions.refresh`) — internal scans never
+  open browser tabs.
+
 ## What 0.7.55 adds
 
 - **Cheaper code reads through the reverse MCP gateway (#132).** `ensemble_gh_file_read` answers carry an `etag`;
