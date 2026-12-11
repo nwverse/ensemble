@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -55,14 +57,33 @@ func TestServeDemoModeEndToEnd(t *testing.T) {
 	}
 
 	baseURL := "http://" + boundAddr
-	resp, err := http.Get(baseURL + "/")
+	// The startup log prints the URL with this start's local key (#128); a browser opening it keeps the key in a cookie.
+	mu.Lock()
+	logs := errOut.String()
+	mu.Unlock()
+	m := regexp.MustCompile(`url="?(http://[^"\s]+)`).FindStringSubmatch(logs)
+	if m == nil || !strings.HasPrefix(m[1], baseURL+"/?key=") || strings.Count(logs, m[1][len(baseURL+"/?key="):]) != 1 {
+		t.Fatalf("startup log has no URL with a local key: %s", logs)
+	}
+	jar, _ := cookiejar.New(nil)
+	browser := &http.Client{Jar: jar}
+	resp, err := browser.Get(m[1])
 	if err != nil {
 		t.Fatal(err)
 	}
 	htmlBytes, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "Ensemble") {
-		t.Fatalf("GET /: HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "Ensemble") || resp.Request.URL.RawQuery != "" {
+		t.Fatalf("GET %s: HTTP %d, landed on %s", m[1], resp.StatusCode, resp.Request.URL)
+	}
+
+	// Without the key, even a direct loopback request with the Web header gets nothing.
+	noKey, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/spaces/default/rpc", strings.NewReader(`{"method":"agentsrc.status"}`))
+	noKey.Header.Set("X-Ensemble-Web", "1")
+	if r, err := http.DefaultClient.Do(noKey); err != nil {
+		t.Fatal(err)
+	} else if r.Body.Close(); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("RPC without the local key: HTTP %d, want 403", r.StatusCode)
 	}
 
 	callRPC := func(method string, params any, out any) {
@@ -71,7 +92,7 @@ func TestServeDemoModeEndToEnd(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/spaces/default/rpc", bytes.NewReader(rawBody))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Ensemble-Web", "1")
-		r, err := http.DefaultClient.Do(req)
+		r, err := browser.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

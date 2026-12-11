@@ -109,7 +109,7 @@ bin/personal-agent-club serve --demo
 bin/personal-agent-club serve --demo --listen 127.0.0.1:7680
 ```
 
-Open `http://127.0.0.1:7655` in your browser to explore unified threads across Gemini Tasks, Claude Duet, Grok Bot, ChatGPT Dots, Muse, and Groq, test `A / B / C` decision chips, launch new tasks with model selection, and inspect quota buckets and `FollowLease` controls.
+Open the `url=http://127.0.0.1:7655/?key=…` address that `serve` prints at startup (it carries this start's one-time local key, see below) in your browser to explore unified threads across Gemini Tasks, Claude Duet, Grok Bot, ChatGPT Dots, Muse, and Groq, test `A / B / C` decision chips, launch new tasks with model selection, and inspect quota buckets and `FollowLease` controls.
 
 **Persistent local Standalone Web Hub (`--web`):**
 
@@ -123,6 +123,12 @@ bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
 # Behind Tailscale Serve, cloudflared, nginx or any other reverse proxy, -tokens is required too, even on loopback:
 bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
+
+Without `-tokens`, `serve` makes a random **local key** at every start and logs the Web Hub's URL with it, e.g.
+`url="http://127.0.0.1:7655/?key=3q2-…"`. Open that URL: the Hub keeps the key in an `HttpOnly`, `SameSite=Strict`
+session cookie and redirects the key out of the address bar. The key is never written to disk and changes on every
+restart (open the new URL then); a script can send it as `X-Ensemble-Local-Key: <key>`. Anyone who can read the
+startup log can open the Hub, so keep that log private.
 
 ### 3. Install as a Persona Extension
 
@@ -187,7 +193,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `-socket PATH` | Unix socket path (default `<data>/club.sock`; `none` for TCP only; omitted by default in `-demo`) |
 | `-listen ADDR` | TCP listen address (requires `-tokens` unless `-web`/`-demo` is bound strictly to loopback) |
 | `-tokens F` | JSON file `{"read": [...], "write": [...], "admin": [...]}` (each token `>= 32` chars, SHA-256 hashed in memory) |
-| `-web` | Serve the embedded Standalone Conversational Web Hub on `/` (with strict CSP + loopback `Host`/`Origin`/`X-Ensemble-Web` CSRF protection; without `-tokens` only direct loopback connections are trusted — use `-tokens` behind Tailscale Serve or any reverse proxy) |
+| `-web` | Serve the embedded Standalone Conversational Web Hub on `/` (with strict CSP + loopback `Host`/`Origin`/`X-Ensemble-Web` CSRF protection; without `-tokens` only direct loopback connections carrying this start's one-time local key, from the `?key=` URL in the startup log, are trusted — use `-tokens` behind Tailscale Serve or any reverse proxy) |
 | `-demo` | Start zero-config in-memory demo mode with synthetic personal agent fixtures (implies `-web`) |
 | `-space NAME` | Default space opened by the standalone Web UI (default `default`) |
 | `-poll D` | Background sync interval (default `60s`; `0` disables polling; minimum `15s`) |
@@ -236,8 +242,9 @@ Over HTTP (`serve`):
 - `POST /v1/spaces/{space}/rpc` with `{"method", "params"}` → `{"result"}` or `{"error": {"code", "message", "reason"?}}`
 - `GET /v1/spaces/{space}/events` → Server-Sent Events (`event: agentsrc.updated`, `data: {"session_keys"?: [...]}`)
 - `GET /health` → `200 ok` liveness probe
-- When `-web` or `-demo` is enabled: `GET /`, `GET /assets/*`, `GET /v1/web/meta`, and `GET /v1/tiles/{name}` serve the embedded Web Hub and bundled brand PNGs; tokenless loopback RPC/SSE requests must carry a loopback `Host`/`Origin` and `X-Ensemble-Web: 1`.
+- When `-web` or `-demo` is enabled: `GET /`, `GET /assets/*`, `GET /v1/web/meta`, and `GET /v1/tiles/{name}` serve the embedded Web Hub and bundled brand PNGs; tokenless loopback RPC/SSE requests must carry a loopback `Host`/`Origin`, `X-Ensemble-Web: 1` and the local key (its cookie, or `X-Ensemble-Local-Key`); without the key they answer `403` (`local_key_required`) and `/v1/web/meta` says nothing about the club.
 - Without `-tokens`, the Web Hub trusts only **direct** loopback connections: the TCP peer must be a loopback IP and the request must carry no reverse-proxy header (`X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `Via`, `CF-*`, `Tailscale-*`, `True-Client-IP`, …). Otherwise its pages, assets, meta and tiles answer `404` and RPC/SSE answer `403`. To reach the Web Hub through Tailscale Serve, cloudflared, nginx or any other proxy, start `serve` with `-tokens`.
+- **Security warning:** the proxy-header check only catches proxies that add such a header. A same-host proxy or port forwarder that adds none — nginx's bare `proxy_pass http://127.0.0.1:PORT;`, Go's `httputil.ReverseProxy` with `Rewrite`/`SetURL`, `socat`, nginx `stream`, `ssh -R` — makes a remote caller look exactly like a local browser. What keeps such a caller out is the local key (#128): without it, nothing behind such a proxy gets past `403`. Whoever has the key is the owner, proxied or not, so never paste the startup URL anywhere others can read it; for shared or remote access use `-tokens`. The unix socket (trusted as its owner) and `-tokens` mode do not use the local key.
 
 | Namespace / Methods | Token Level | Highlights |
 | --- | --- | --- |

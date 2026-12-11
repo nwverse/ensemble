@@ -28,6 +28,8 @@
       authTitle: '输入访问令牌（Bearer Token）',
       authDesc: '当前 Standalone 服务启用了令牌鉴权（-tokens）。请输入 read / write / admin 令牌以连接本地工作台。',
       btnConnect: '连接工作台',
+      localKeyTitle: '需要本次启动的本地密钥',
+      localKeyDesc: '未配置 -tokens 的 Web 工作台只接受本次启动的一次性本地密钥。请打开 serve 启动日志里 url= 后带 ?key= 的地址，或把其中的密钥粘贴到这里。',
       kpiAgents: '账号',
       kpiUnread: '未读',
       kpiNeeds: '等你决定',
@@ -90,6 +92,8 @@
       authTitle: 'Enter Bearer Token',
       authDesc: 'This standalone server requires a Bearer token (-tokens). Enter a read, write, or admin token.',
       btnConnect: 'Connect Hub',
+      localKeyTitle: 'Local key required',
+      localKeyDesc: 'Without -tokens, this Web Hub only accepts the one-time local key of the current start. Open the url=…?key=… address from serve\'s startup log, or paste its key here.',
       kpiAgents: 'Agents',
       kpiUnread: 'Unread',
       kpiNeeds: 'Needs You',
@@ -135,6 +139,8 @@
     demo: false,
     version: '',
     token: sessionStorage.getItem('ensemble_token') || '',
+    // localKey: the tokenless Hub needs the local key of serve's startup URL (#128); it lives in an HttpOnly cookie.
+    localKey: false,
     accounts: [],
     providers: [],
     sessions: [],
@@ -182,7 +188,8 @@
       body: JSON.stringify({ method, params: params || {} })
     });
     const data = await resp.json().catch(() => ({}));
-    if (resp.status === 401) {
+    if (resp.status === 401 || (data.error && data.error.code === 'local_key_required')) {
+      state.localKey = state.localKey || resp.status !== 401;
       showAuthModal();
       const err = new Error((data.error && data.error.message) || 'Unauthorized');
       err.code = 'unauthorized';
@@ -1000,7 +1007,11 @@
   }
 
   function showAuthModal() {
-    document.getElementById('modal-auth').classList.remove('hidden');
+    const modal = document.getElementById('modal-auth');
+    modal.querySelector('h3').setAttribute('data-i18n', state.localKey ? 'localKeyTitle' : 'authTitle');
+    modal.querySelector('p.muted-note').setAttribute('data-i18n', state.localKey ? 'localKeyDesc' : 'authDesc');
+    renderI18nStatic();
+    modal.classList.remove('hidden');
   }
 
   async function connectEventStream() {
@@ -1144,6 +1155,13 @@
 
     document.getElementById('auth-submit').addEventListener('click', async () => {
       const tok = document.getElementById('auth-token-input').value.trim();
+      if (state.localKey) {
+        // The server checks the key, keeps it in an HttpOnly cookie and redirects back here without it.
+        const qs = new URLSearchParams(window.location.search);
+        qs.set('key', tok);
+        window.location.assign('/?' + qs.toString());
+        return;
+      }
       state.token = tok;
       sessionStorage.setItem('ensemble_token', tok);
       try {
@@ -1172,6 +1190,11 @@
           document.getElementById('version-label').textContent = 'v' + state.version.replace(/^v/, '');
         }
         document.getElementById('demo-badge').classList.toggle('hidden', !state.demo);
+        state.localKey = Boolean(meta.localKeyRequired);
+        if (state.localKey && !meta.localKeyOK) {
+          showAuthModal();
+          return;
+        }
       }
       const qs = new URLSearchParams(window.location.search);
       if (qs.get('filter')) {

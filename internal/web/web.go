@@ -17,10 +17,14 @@ var rawAssets embed.FS
 
 // Meta describes the standalone instance state handed to the browser shell at startup.
 type Meta struct {
-	Version      string `json:"version"`
-	Space        string `json:"space"`
+	Version      string `json:"version,omitempty"`
+	Space        string `json:"space,omitempty"`
 	Demo         bool   `json:"demo"`
 	AuthRequired bool   `json:"authRequired"`
+	// LocalKeyRequired says the tokenless Web Hub needs the local key from serve's startup log URL (#128);
+	// LocalKeyOK says this request carried it. Without it, Version and Space are left out.
+	LocalKeyRequired bool `json:"localKeyRequired,omitempty"`
+	LocalKeyOK       bool `json:"localKeyOK,omitempty"`
 }
 
 const cspHeader = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
@@ -31,17 +35,17 @@ type Router interface {
 }
 
 // Register attaches the standalone Web UI routes (`/`, `/assets/*`, `/v1/web/meta`, `/v1/tiles/*`) onto mux.
-func Register(mux Router, meta func() Meta) {
+func Register(mux Router, meta func(*http.Request) Meta) {
 	sub, err := fs.Sub(rawAssets, "assets")
 	if err != nil {
 		panic(err)
 	}
 	fileServer := http.FileServer(http.FS(sub))
 
-	mux.HandleFunc("GET /v1/web/meta", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/web/meta", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(meta())
+		_ = json.NewEncoder(w).Encode(meta(r))
 	})
 
 	mux.HandleFunc("GET /v1/tiles/{name}", func(w http.ResponseWriter, r *http.Request) {

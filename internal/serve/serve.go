@@ -9,8 +9,11 @@
 // loopback address (`127.0.0.1`, `::1`, `localhost`), where same-origin requests carrying `X-Ensemble-Web: 1` and a
 // loopback Host header are permitted without a tokens file — but only on a direct loopback connection: the peer
 // (RemoteAddr) must be a loopback IP and the request must carry no reverse-proxy header (X-Forwarded-*, Forwarded,
-// X-Real-IP, Via, CF-*, Tailscale-*, ...). Otherwise the tokenless Web Hub answers 404 and its RPC/SSE 403; reaching it
-// through Tailscale Serve, cloudflared, nginx or any other proxy needs -tokens.
+// X-Real-IP, Via, CF-*, Tailscale-*, ...), and it must carry the local key — a random secret made at every start and
+// printed in the startup log's URL (see localkey.go). A same-host proxy or port forwarder that adds no header cannot
+// be told from a local browser, so the key, not the connection, is what proves the caller is the owner (#128).
+// Otherwise the tokenless Web Hub answers 404 and its RPC/SSE 403; reaching it through Tailscale Serve, cloudflared,
+// nginx or any other proxy needs -tokens.
 package serve
 
 import (
@@ -47,6 +50,9 @@ type Options struct {
 	Web    bool
 	Demo   bool
 	Space  string
+	// LocalKey is the tokenless Web Hub's local key (see NewLocalKey); a random one is made when it is empty. It is
+	// not used with Tokens or without Web.
+	LocalKey string
 }
 
 // Server answers club's protocol over HTTP (and optionally serves the standalone Web Hub).
@@ -58,6 +64,8 @@ type Server struct {
 	demo      bool
 	space     string
 	heartbeat time.Duration
+	// localKey, set when web is on without tokens, must be carried by every tokenless Web request over TCP (#128).
+	localKey *localKey
 }
 
 // New is a server for club. tokens nil trusts every caller with admin: use it only on the unix socket.
@@ -67,7 +75,7 @@ func New(club *core.Club, tokens *Tokens) *Server {
 
 // NewWithOptions constructs a Server with optional standalone Web UI support.
 func NewWithOptions(club *core.Club, opts Options) *Server {
-	return &Server{
+	s := &Server{
 		club:      club,
 		tokens:    opts.Tokens,
 		web:       opts.Web || opts.Demo,
@@ -75,6 +83,10 @@ func NewWithOptions(club *core.Club, opts Options) *Server {
 		space:     cmp.Or(strings.TrimSpace(opts.Space), core.DefaultSpace),
 		heartbeat: 25 * time.Second,
 	}
+	if s.tokens == nil && s.web {
+		s.localKey = newLocalKey(cmp.Or(strings.TrimSpace(opts.LocalKey), NewLocalKey()))
+	}
+	return s
 }
 
 // Handler is the HTTP handler.
@@ -87,15 +99,21 @@ func (s *Server) Handler() http.Handler {
 		var routes web.Router = mux
 		if s.tokens == nil {
 			// Without tokens the Web Hub exists only for direct loopback callers: a proxied or remote one gets 404.
-			routes = localOnly{mux}
+			// Its page also takes the local key from the startup URL (see localOnly).
+			routes = localOnly{mux: mux, key: s.localKey}
 		}
-		web.Register(routes, func() web.Meta {
-			return web.Meta{
-				Version:      s.club.Info().Version,
-				Space:        s.space,
-				Demo:         s.demo,
-				AuthRequired: s.tokens != nil,
+		web.Register(routes, func(r *http.Request) web.Meta {
+			m := web.Meta{Demo: s.demo, AuthRequired: s.tokens != nil}
+			if s.localKey != nil && r.Context().Value(unixConnKey{}) == nil {
+				m.LocalKeyRequired = true
+				m.LocalKeyOK = s.localKey.carried(r)
+				if !m.LocalKeyOK {
+					// Nothing about the club to a caller without the key: it may be a remote one behind a proxy.
+					return m
+				}
 			}
+			m.Version, m.Space = s.club.Info().Version, s.space
+			return m
 		})
 	}
 	return mux
@@ -119,7 +137,7 @@ func (s *Server) level(r *http.Request) Level {
 		if r.Context().Value(unixConnKey{}) != nil {
 			return LevelAdmin
 		}
-		if !isDirectLoopback(r) {
+		if !isDirectLoopback(r) || !s.localKey.carried(r) {
 			return LevelNone
 		}
 		if !isLoopbackHost(r.Host) || r.Header.Get(webCSRFHeader) != "1" {
@@ -148,6 +166,9 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need Level) b
 		} else if !isDirectLoopback(r) {
 			writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden",
 				Message: "the tokenless Web Hub only trusts direct loopback connections; serve with -tokens to reach it through a proxy"}})
+		} else if !s.localKey.carried(r) {
+			writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "local_key_required",
+				Message: "the tokenless Web Hub needs its local key: open the URL with ?key= that serve printed at startup"}})
 		} else {
 			writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden",
 				Message: "loopback Host and X-Ensemble-Web: 1 header are required"}})
@@ -283,6 +304,9 @@ type Config struct {
 	Demo bool
 	// Space is the default space the Web UI opens ("default" when empty).
 	Space string
+	// LocalKey is the tokenless Web Hub's local key (see NewLocalKey); Run makes a random one when it is empty, which
+	// no one can then open the Hub over TCP with, so a caller that prints the URL sets it.
+	LocalKey string
 }
 
 // Check refuses a config that would listen without protection: TCP without tokens (unless Web is bound strictly to
@@ -303,13 +327,37 @@ func (c Config) Check() error {
 }
 
 // localOnly registers handlers that answer 404 unless the request is local (see isLocal), so the tokenless Web Hub's
-// pages, assets, meta and tiles do not even show they exist to a proxied or remote caller.
-type localOnly struct{ mux *http.ServeMux }
+// pages, assets, meta and tiles do not even show they exist to a proxied or remote caller that a proxy header gives
+// away. The page and its static assets hold nothing of the club; what does (meta, RPC, SSE) also needs the local key.
+// The page itself takes the key from the startup URL: GET /?key=<the key> sets its cookie and redirects to the same
+// page without the key, so it stays out of the address bar, history and Referer.
+type localOnly struct {
+	mux *http.ServeMux
+	key *localKey
+}
 
 func (l localOnly) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	page := pattern == "GET /{$}"
 	l.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if !isLocal(r) {
 			http.NotFound(w, r)
+			return
+		}
+		if page && l.key != nil && r.URL.Query().Has(LocalKeyParam) {
+			q := r.URL.Query()
+			key := strings.TrimSpace(q.Get(LocalKeyParam))
+			q.Del(LocalKeyParam)
+			if l.key.match(key) {
+				l.key.setCookie(w, key)
+			}
+			// A wrong key is dropped all the same: the page then asks for the right one.
+			to := "/"
+			if len(q) > 0 {
+				to += "?" + q.Encode()
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 		h(w, r)
@@ -475,10 +523,11 @@ func Run(ctx context.Context, club *core.Club, c Config) ([]net.Addr, <-chan err
 	// Requests' contexts end with ctx, so event streams close on shutdown instead of holding it up.
 	base, cancelBase := context.WithCancel(context.WithoutCancel(ctx))
 	handler := NewWithOptions(club, Options{
-		Tokens: c.Tokens,
-		Web:    c.Web,
-		Demo:   c.Demo,
-		Space:  c.Space,
+		Tokens:   c.Tokens,
+		Web:      c.Web,
+		Demo:     c.Demo,
+		Space:    c.Space,
+		LocalKey: c.LocalKey,
 	}).Handler()
 	srv := &http.Server{
 		Handler:           handler,
