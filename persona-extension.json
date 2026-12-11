@@ -74,6 +74,7 @@
           "club_agent_repo_authorize",
           "club_agent_repo_bind",
           "club_agent_action_resolve",
+          "club_agent_always_allow_grant",
           "club_drive_bind",
           "club_drive_sync_in",
           "club_drive_pull_out",
@@ -191,6 +192,12 @@
         "type": "boolean",
         "title": "页内命令卡：允许 Persona 助手受控自动审批（高级，有风险）",
         "description": "打开后，账号为「直接放行」或会话持有跟进租约时，助手审过一张命令确认卡并决定「允许」，可以不弹手机确认——前提是你还在 Persona 的 manager.json 里为 club_agent_action_resolve 配了 connector_auto_confirm（guarded-auto-confirm-v1），并且这张卡通过扩展自己的红线守门：只限 Run Command 命令卡；登录/授权卡、选择卡、sudo、rm、chmod、kill、curl、ssh、git push/reset/clean、gh、docker run、kubectl apply/delete、env/printenv、读 .ssh/.aws/.env/token/secret/key 等敏感路径、危险环境变量、管道和多段命令，永远要你在手机上确认。每次放行都会在点击前再核对页面卡片和红线，并记审计日志。默认关；关着时一律弹手机确认。",
+        "default": false
+      },
+      "action_always_allow": {
+        "type": "boolean",
+        "title": "页内命令卡：会话一直允许（高级，有风险）",
+        "description": "打开后，你可以在手机确认卡上为某个 Gemini 任务 / Muse 会话（或整个账号）开启「一直允许」：当前会话（最长 24 小时）、指定时长、指定次数，或一直有效直到你撤销。开启后，这个会话里的研发类命令卡——adb、构建/测试命令、带管道（| grep 等）和常规环境变量（如 ADB=…）的本地只读/测试命令，以及带反引号命令的研发类确认卡——助手审过后可以不再逐张弹手机确认（还需要你在 Persona 的 manager.json 里为 club_agent_action_resolve 配好 connector_auto_confirm）。登录/OAuth/账号授权、sudo 提权、rm 等删除、git push（含 --force）、curl/ssh 等联网外发或上传、读 .ssh/.env/token 等凭据路径、危险环境变量，永远要你在手机上确认。每次放行前都会实时核对卡片指纹，并在审计日志里记下租约 ID、模式和卡片摘要。随时可以让助手撤销，或在电脑上运行 personal-agent-club always-allow revoke，撤销不需要确认、立即生效。默认关；关着时已有的「一直允许」都不起作用。",
         "default": false
       },
       "browser_poll_interval": {

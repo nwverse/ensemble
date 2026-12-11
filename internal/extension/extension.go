@@ -70,6 +70,10 @@ type Config struct {
 	// ActionAutoConfirm (off unless switched on) lets club_agent_action_resolve offer the hub a guarded-auto-confirm-v1
 	// credential for a run_command card clear of the Go red lines (core.EvaluateActionAutoConfirmRedline).
 	ActionAutoConfirm bool `json:"action_auto_confirm"`
+	// ActionAlwaysAllow (off unless switched on) is the master switch of session always-allow leases
+	// (club_agent_always_allow_grant, club_agent_action_resolve's always_allow): with an active lease, a development
+	// card clear of core.EvaluateAlwaysAllowCard may be offered a guarded-auto-confirm-v1 credential bound to it.
+	ActionAlwaysAllow bool `json:"action_always_allow"`
 	// BrowserPollInterval is how often browser-backed accounts are synced in the background (core.BrowserPollChoices;
 	// "" or "off", the default: read on demand only). Pure-API accounts keep core.DefaultPollInterval.
 	BrowserPollInterval string `json:"browser_poll_interval"`
@@ -106,7 +110,7 @@ func (c Config) syncPolicy(club *core.Club) {
 
 // actionPolicy is the owner's opt-ins for in-page confirmation cards.
 func (c Config) actionPolicy() core.ActionPolicy {
-	return core.ActionPolicy{DevBuild: c.ActionDevBuildWhitelist, AutoConfirm: c.ActionAutoConfirm}
+	return core.ActionPolicy{DevBuild: c.ActionDevBuildWhitelist, AutoConfirm: c.ActionAutoConfirm, AlwaysAllow: c.ActionAlwaysAllow}
 }
 
 // unreadSync is the unread sync mode the settings ask for.

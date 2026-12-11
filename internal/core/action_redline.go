@@ -149,13 +149,25 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			}
 		}
 	}
+	if reason := redlineArgv(argv); reason != "" {
+		return deny(reason)
+	}
+	return RedlineVerdict{Pass: true, Reason: "redline_clear"}
+}
+
+// redlineArgv is "" when the program and arguments of one simple command (env prefix already split off) cross no
+// program-level red line, else why they do. It is shared by every guarded path (B tier and always-allow).
+func redlineArgv(argv []string) string {
+	if len(argv) == 0 {
+		return "missing_program"
+	}
 	prog := path.Base(argv[0])
 	args := argv[1:]
 	if reason, bad := redlinePrograms[prog]; bad {
-		return deny(reason)
+		return reason
 	}
 	if strings.HasPrefix(prog, "mkfs") || strings.HasPrefix(prog, "newfs") {
-		return deny("destructive_command_forbidden")
+		return "destructive_command_forbidden"
 	}
 	if strings.HasPrefix(prog, "python") || strings.HasPrefix(prog, "node") || strings.HasPrefix(prog, "deno") || strings.HasPrefix(prog, "bun") {
 		base := prog
@@ -165,7 +177,7 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 		for _, a := range args {
 			name, _, _ := strings.Cut(a, "=")
 			if redlineInlineFlags[base][name] || redlineInlineFlags[prog][name] || base == "python" && strings.HasPrefix(a, "-c") {
-				return deny("inline_code_forbidden")
+				return "inline_code_forbidden"
 			}
 		}
 	}
@@ -178,7 +190,7 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			}
 			for _, w := range redlinePublishWords {
 				if low == w || gradle && strings.HasPrefix(low, w) {
-					return deny("remote_publish_forbidden")
+					return "remote_publish_forbidden"
 				}
 			}
 			continue
@@ -187,22 +199,47 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 		switch name {
 		case "-exec", "-execdir", "-ok", "-okdir", "-delete", "--exec", "--upload-pack", "--receive-pack", "-toolexec",
 			"--toolexec", "-overlay", "--overlay", "--init-script":
-			return deny("code_injection_flag_forbidden")
+			return "code_injection_flag_forbidden"
 		}
 		if gradle && (strings.HasPrefix(a, "-I") || strings.HasPrefix(a, "--init-script")) {
-			return deny("code_injection_flag_forbidden")
+			return "code_injection_flag_forbidden"
 		}
 	}
 	switch prog {
 	case "git":
 		if reason := redlineGit(args); reason != "" {
-			return deny(reason)
+			return reason
+		}
+	case "rg", "sort", "uniq", "find":
+		// Read-only tools with a way to run a program or write a file.
+		positional := 0
+		for _, a := range args {
+			name, _, _ := strings.Cut(a, "=")
+			switch {
+			case prog == "rg" && (name == "--pre" || name == "--pre-glob"):
+				return "code_injection_flag_forbidden"
+			case prog == "sort" && (a == "-o" || strings.HasPrefix(a, "-o") && !strings.HasPrefix(a, "--") || name == "--output"):
+				return "file_write_flag_forbidden"
+			case prog == "find" && (name == "-fprint" || name == "-fprint0" || name == "-fprintf" || name == "-fls"):
+				return "file_write_flag_forbidden"
+			case !strings.HasPrefix(a, "-"):
+				positional++
+			}
+		}
+		if prog == "uniq" && positional > 1 {
+			return "file_write_flag_forbidden"
+		}
+	case "adb":
+		// adb's own subcommands and what it hands the device's shell (adb shell su …, adb shell rm …, adb uninstall …)
+		// are red lines like any local command.
+		if reason := alwaysAllowADB(args); reason != "" {
+			return reason
 		}
 	case "docker", "podman", "nerdctl":
 		for _, a := range args {
 			switch a {
 			case "run", "exec", "push", "login", "rm", "rmi", "kill", "stop", "system", "volume", "network", "cp", "build", "compose", "start", "create":
-				return deny("container_command_forbidden")
+				return "container_command_forbidden"
 			}
 		}
 	case "kubectl", "helm", "oc":
@@ -210,7 +247,7 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			switch a {
 			case "apply", "delete", "create", "replace", "patch", "edit", "exec", "cp", "scale", "rollout", "drain",
 				"cordon", "taint", "label", "annotate", "port-forward", "proxy", "install", "uninstall", "upgrade", "rollback", "secret", "secrets":
-				return deny("cluster_command_forbidden")
+				return "cluster_command_forbidden"
 			}
 		}
 	case "npm", "pnpm", "yarn", "npx", "pip", "pip3", "cargo", "go", "gem", "bundle", "mvn", "twine", "poetry":
@@ -218,14 +255,14 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			switch a {
 			case "publish", "unpublish", "login", "adduser", "token", "owner", "deprecate", "dist-tag", "exec", "dlx", "x",
 				"upload", "install", "add", "i", "get", "uninstall", "remove", "link", "yank", "deploy", "run-script", "-toolexec", "-exec":
-				return deny("package_manager_command_forbidden")
+				return "package_manager_command_forbidden"
 			}
 		}
 		if prog == "npx" {
-			return deny("package_manager_command_forbidden")
+			return "package_manager_command_forbidden"
 		}
 	}
-	return RedlineVerdict{Pass: true, Reason: "redline_clear"}
+	return ""
 }
 
 // redlineGit is "" for a git command that crosses no red line, else why it does.

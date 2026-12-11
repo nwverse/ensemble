@@ -332,6 +332,24 @@ type Store interface {
 	// RevokeAccountFollowLeases revokes all unrevoked leases for accountID at now with reason, returning the count revoked.
 	RevokeAccountFollowLeases(ctx context.Context, accountID, reason string, now int64) (int, error)
 
+	// PutAlwaysAllowLease stores an always-allow lease, revoking with reason "replaced" any prior unrevoked lease of the
+	// same account and session_key ("" for account-wide) at l.CreatedAt.
+	PutAlwaysAllowLease(ctx context.Context, l AlwaysAllowLease) error
+	// AlwaysAllowLease looks up one always-allow lease by id.
+	AlwaysAllowLease(ctx context.Context, leaseID string) (AlwaysAllowLease, bool, error)
+	// AlwaysAllowLeases lists always-allow leases of accountID ("" for every account), newest first.
+	AlwaysAllowLeases(ctx context.Context, accountID string) ([]AlwaysAllowLease, error)
+	// ActiveAlwaysAllowLease is the active lease covering sessionKey of accountID at now: the session's own before an
+	// account-wide one.
+	ActiveAlwaysAllowLease(ctx context.Context, accountID, sessionKey string, now int64) (AlwaysAllowLease, bool, error)
+	// ConsumeAlwaysAllowLease atomically counts one turn on leaseID if and only if it is active at now; ok is false
+	// otherwise.
+	ConsumeAlwaysAllowLease(ctx context.Context, leaseID string, now int64) (AlwaysAllowLease, bool, error)
+	// RevokeAlwaysAllowLease revokes leaseID at now; ok is false when not found or already revoked.
+	RevokeAlwaysAllowLease(ctx context.Context, leaseID, reason string, now int64) (AlwaysAllowLease, bool, error)
+	// RevokeAlwaysAllowLeases revokes every unrevoked lease matching accountID and sessionKey ("" matches any).
+	RevokeAlwaysAllowLeases(ctx context.Context, accountID, sessionKey, reason string, now int64) (int, error)
+
 	// Setting is a space setting's JSON, ok false when unset.
 	Setting(ctx context.Context, key string) (value string, ok bool, err error)
 	PutSetting(ctx context.Context, key, value string) error

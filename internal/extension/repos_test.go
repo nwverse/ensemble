@@ -242,7 +242,7 @@ func TestRepoToolsAreGated(t *testing.T) {
 		t.Fatalf("the manifest has %d %q connectors", found, Connector)
 	}
 	wantConfirm := []string{"club_agent_send", "club_agent_start", "club_agent_interrupt", "club_agent_repo_authorize",
-		"club_agent_repo_bind", "club_agent_action_resolve", "club_drive_bind", "club_drive_sync_in", "club_drive_pull_out",
+		"club_agent_repo_bind", "club_agent_action_resolve", "club_agent_always_allow_grant", "club_drive_bind", "club_drive_sync_in", "club_drive_pull_out",
 		"club_agent_mcp_connect", toolHandoffResolve, toolGHResolve}
 	if !slices.Equal(confirmAlways, wantConfirm) {
 		t.Fatalf("club confirm_always = %q, want %q", confirmAlways, wantConfirm)

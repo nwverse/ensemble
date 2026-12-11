@@ -53,6 +53,11 @@ type cardEnv struct {
 
 func newCardEnv(t *testing.T, card *provider.PendingAction) *cardEnv {
 	h, club, fg, acct, _, kWait, _ := startGeminiActionEnv(t, card)
+	// A conversation that handled a card is told about the session's next one (waitWatch): the host takes it, so a
+	// card still on the page after a click cannot fail the test on the host's schema check.
+	h.Answer("assistant.event", func(json.RawMessage) (any, error) {
+		return wire.AssistantEventResult{Delivery: wire.AssistantEventDeliveryDelivered}, nil
+	})
 	space, _ := club.Space(context.Background(), core.DefaultSpace)
 	return &cardEnv{t: t, h: h, club: club, fg: fg, acct: acct, key: kWait, space: space}
 }

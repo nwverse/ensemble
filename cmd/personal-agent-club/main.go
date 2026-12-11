@@ -34,6 +34,7 @@ Usage:
   personal-agent-club runtime [flags]       bridge club accounts into Persona's runtime.sock as an assistant runtime
   personal-agent-club import [flags] FILE   import a bundle exported from the Lark gateway into a data directory
   personal-agent-club accounts [flags]      list a space's accounts, read-only (works while serve runs)
+  personal-agent-club always-allow <cmd>    session "always allow" leases of command cards: list, revoke
   personal-agent-club drive <command>       the Drive bridge on this computer: bind, list, sync-in, pull-out
   personal-agent-club mcp-gateway [flags]   the reverse MCP gateway: cloud agents connect to Ensemble (OAuth 2.1)
   personal-agent-club mcp-pair [flags]      issue a one-time, 10-minute pairing code for one account and tier
@@ -109,6 +110,8 @@ func runWith(args []string, d deps) int {
 		return runImport(args[1:], d)
 	case "accounts":
 		return runAccounts(args[1:], d)
+	case "always-allow":
+		return runAlwaysAllow(args[1:], d)
 	case "drive":
 		return runDrive(args[1:], d)
 	case "mcp-gateway":

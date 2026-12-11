@@ -199,7 +199,8 @@ func TestManifestConfirmFloorCoversEveryClubWrite(t *testing.T) {
 			}
 			// club_agent_action_approve_safe is intentionally excluded from confirm_always because Go's deterministic
 			// read-only command whitelist and live DOM fingerprint guard it directly (see action_tools_test.go).
-			if tool.Name == toolActionApproveSafe {
+			// club_agent_always_allow_revoke only takes a permission back: it needs no card, by design.
+			if tool.Name == toolActionApproveSafe || tool.Name == toolAlwaysAllowRevoke {
 				continue
 			}
 			if !always(tool.Name) {

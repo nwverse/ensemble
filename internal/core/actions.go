@@ -33,6 +33,29 @@ type PendingActionSnapshot struct {
 	// AutoConfirmRedline is the red-line filter's verdict (EvaluateActionAutoConfirmRedline), only while the owner
 	// switched on guarded auto-confirm for cards (ActionPolicy.AutoConfirm).
 	AutoConfirmRedline *RedlineVerdict `json:"auto_confirm_redline,omitempty"`
+	// AlwaysAllow is the always-allow state of the card, only while the owner switched on action_always_allow and an
+	// always-allow lease covers the session.
+	AlwaysAllow *AlwaysAllowState `json:"always_allow,omitempty"`
+}
+
+// AlwaysAllowState is a card's standing under the session's always-allow lease.
+type AlwaysAllowState struct {
+	LeaseID string `json:"lease_id"`
+	Scope   string `json:"scope"`
+	AlwaysAllowVerdict
+}
+
+// AlwaysAllowCardDigest is a short, single-line digest of a card for the audit: kind and command(s), truncated.
+func AlwaysAllowCardDigest(kind, command, prompt string) string {
+	body := strings.TrimSpace(command)
+	if body == "" {
+		body = strings.Join(ConfirmActionCommands(prompt), " ; ")
+	}
+	body = strings.Join(strings.Fields(body), " ")
+	if r := []rune(body); len(r) > 160 {
+		body = string(r[:160]) + "…"
+	}
+	return kind + ": " + body
 }
 
 // SupportsPendingActions reports whether providerName supports inspecting and resolving in-page confirmation cards.
@@ -105,6 +128,13 @@ func (s *Space) ReadPendingAction(ctx context.Context, sessionKey string) (*Pend
 		r := EvaluateActionAutoConfirmRedline(card.Kind, card.Command)
 		redline = &r
 	}
+	var always *AlwaysAllowState
+	if policy.AlwaysAllow {
+		if l, ok, _ := s.ActiveAlwaysAllow(ctx, sess.AccountID, sess.SessionKey); ok {
+			always = &AlwaysAllowState{LeaseID: l.LeaseID, Scope: l.Scope,
+				AlwaysAllowVerdict: EvaluateAlwaysAllowCard(card.Kind, card.Title, card.Command, card.Prompt, card.Summary)}
+		}
+	}
 	return &PendingActionSnapshot{
 		SessionKey:         sess.SessionKey,
 		SessionTitle:       sess.Title,
@@ -121,6 +151,7 @@ func (s *Space) ReadPendingAction(ctx context.Context, sessionKey string) (*Pend
 		SafeEligible:       verdict.Eligible,
 		SafeReason:         verdict.Reason,
 		AutoConfirmRedline: redline,
+		AlwaysAllow:        always,
 	}, nil
 }
 

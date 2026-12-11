@@ -19,6 +19,7 @@ type Memory struct {
 	messages map[string]map[string]Message // by session key, then external id
 	outbox   map[string]Outbox
 	leases   map[string]FollowLease
+	aals     map[string]AlwaysAllowLease
 	settings map[string]string
 }
 
@@ -130,6 +131,12 @@ func (m *Memory) RemoveAccount(_ context.Context, id string, deleteData bool, no
 				m.leases[lid] = l
 			}
 		}
+		for lid, l := range m.aals {
+			if l.AccountID == id && l.RevokedAt == 0 {
+				l.RevokedAt, l.RevokeReason, l.UpdatedAt = now, "account_removed", now
+				m.aals[lid] = l
+			}
+		}
 		return nil
 	}
 	delete(m.accounts, id)
@@ -147,6 +154,11 @@ func (m *Memory) RemoveAccount(_ context.Context, id string, deleteData bool, no
 	for lid, l := range m.leases {
 		if l.AccountID == id {
 			delete(m.leases, lid)
+		}
+	}
+	for lid, l := range m.aals {
+		if l.AccountID == id {
+			delete(m.aals, lid)
 		}
 	}
 	return nil

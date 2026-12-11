@@ -109,6 +109,13 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 				return protocol.Account{}, revErr
 			}
 		}
+		// Off or read takes every write away: no always-allow lease survives it (confirm keeps them, they never
+		// lifted the phone card for anything but development command cards).
+		if nextControl == ControlOff || nextControl == ControlRead {
+			if _, err := s.store.RevokeAlwaysAllowLeases(ctx, a.AccountID, "", "control_"+string(nextControl), now); err != nil {
+				return protocol.Account{}, err
+			}
+		}
 		s.RecordAudit(AuditEntry{
 			TimeMs:    now,
 			AccountID: a.AccountID,

@@ -368,6 +368,8 @@ func (t *tools) call(ctx context.Context, p wire.ConnectorCallParams) (wire.Conn
 		return t.repoList(ctx, p.Args)
 	case toolActionInspect:
 		return t.actionInspect(ctx, p.Args)
+	case toolAlwaysAllowList:
+		return t.alwaysAllowList(ctx, p.Args)
 	case toolDriveList:
 		return t.driveList(ctx, p.Args)
 	case toolMCPList:
@@ -968,6 +970,10 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		return t.actionResolveDescribe(ctx, p)
 	case toolActionApproveSafe:
 		return t.actionApproveSafeDescribe(ctx, p)
+	case toolAlwaysAllowGrant:
+		return t.alwaysAllowGrantDescribe(ctx, p)
+	case toolAlwaysAllowRevoke:
+		return t.alwaysAllowRevokeDescribe(ctx, p)
 	case toolDriveBind, toolDriveIn, toolDriveOut:
 		return t.driveDescribe(ctx, p)
 	case toolMCPConnect:
@@ -1375,6 +1381,10 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		return t.actionResolveDo(ctx, p, approved)
 	case toolActionApproveSafe:
 		return t.actionApproveSafeDo(ctx, p)
+	case toolAlwaysAllowGrant:
+		return t.alwaysAllowGrantDo(ctx, p, approved)
+	case toolAlwaysAllowRevoke:
+		return t.alwaysAllowRevokeDo(ctx, p)
 	case toolDriveBind, toolDriveIn, toolDriveOut:
 		return t.driveDo(ctx, p)
 	case toolMCPConnect:
