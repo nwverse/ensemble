@@ -411,6 +411,17 @@ func (a *Adapter) noteAuthUser(cred Credential, idx *int) {
 // SetTabRecycle changes when the space's tab is closed and reopened (DefaultTabRecycle unless set).
 func (a *Adapter) SetTabRecycle(p TabRecycle) { a.tabs.setPolicy(p) }
 
+// TabRecycle is the tab policy in force (SetTabRecycle).
+func (a *Adapter) TabRecycle() TabRecycle { return a.tabs.currentPolicy() }
+
+// SetTabIdle changes only the idle limit of the policy in force (TabRecycle.WithIdle): live, for the next read and
+// the next idle-tab pass; tabs already open keep their state.
+func (a *Adapter) SetTabIdle(d time.Duration) {
+	a.tabs.mu.Lock()
+	a.tabs.policy = a.tabs.policy.WithIdle(d)
+	a.tabs.mu.Unlock()
+}
+
 // clock is the Adapter's clock (time.Now unless SetClock).
 func (a *Adapter) clock() time.Time {
 	a.tabs.mu.Lock()

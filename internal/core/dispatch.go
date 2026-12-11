@@ -55,7 +55,13 @@ func (s *Space) call(ctx context.Context, method, name string, params json.RawMe
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return s.Messages(ctx, p)
+		page, err := s.Messages(ctx, p)
+		if err == nil && p.Cursor == "" && UserFacing(ctx) {
+			// The owner opened the session (its newest page): refresh it in the background (stale-while-revalidate).
+			// Only here, never in Messages itself, which the club's own scans call too.
+			_, _ = s.RefreshSession(ctx, p.SessionKey, false)
+		}
+		return page, err
 	case protocol.MethodSend:
 		var p protocol.SendParams
 		if err := decode(params, &p); err != nil {
@@ -103,6 +109,14 @@ func (s *Space) callClub(ctx context.Context, method string, params json.RawMess
 		})
 	case protocol.MethodClubAccountsModels:
 		return call(params, func(p protocol.AccountParams) (any, error) { return s.RefreshAccountModels(ctx, p) })
+	case protocol.MethodClubSessionsRefresh:
+		return call(params, func(p protocol.SessionParams) (any, error) {
+			started, err := s.RefreshSession(ctx, p.SessionKey, true)
+			if err != nil {
+				return nil, err
+			}
+			return protocol.RefreshResult{Started: started}, nil
+		})
 	case protocol.MethodClubLive:
 		return call(params, func(p protocol.SessionParams) (any, error) { return s.Live(ctx, p) })
 	case protocol.MethodClubSettingsGet:

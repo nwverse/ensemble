@@ -22,33 +22,70 @@ const (
 	authRetryMs     = 15 * 60_000
 )
 
-// poll syncs every account of the space at each interval until ctx ends, and periodically reclaims idle browser tabs
-// between polls so heavy SPA renderers do not remain resident in memory when quiet.
-func (s *Space) poll(ctx context.Context, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	reapEvery := min(every/2, 15*time.Second)
-	if reapEvery < 5*time.Second {
-		reapEvery = 5 * time.Second
+// poll runs a space's background schedule until ctx ends:
+//   - every apiEvery (PollInterval, 0 off) the pure-API accounts are synced;
+//   - every BrowserPollInterval in force (0 off, the default; re-read at each tick, so a change applies live) the
+//     browser-backed accounts are, except those paired with the reverse MCP gateway, whose agents report through
+//     their callbacks instead;
+//   - every ReapInterval idle browser tabs are reclaimed, polling off included, so tabs opened on demand (a lazy
+//     session refresh, a send, a manual sync) do not stay resident.
+func (s *Space) poll(ctx context.Context, apiEvery time.Duration) {
+	var apiTick <-chan time.Time
+	if apiEvery > 0 {
+		t := time.NewTicker(apiEvery)
+		defer t.Stop()
+		apiTick = t.C
+		s.pollRound(ctx, pollAPI)
 	}
-	reapTicker := time.NewTicker(reapEvery)
-	defer reapTicker.Stop()
-	s.SyncAll(ctx)
+	tickEvery := s.club.opts.ReapInterval
+	if tickEvery <= 0 {
+		// No reaper, but a browser poll switched on later must still be noticed.
+		tickEvery = DefaultReapInterval
+	}
+	tick := time.NewTicker(tickEvery)
+	defer tick.Stop()
+	var lastBrowser time.Time
+	browserDue := func() bool {
+		every := s.club.BrowserPollInterval()
+		return every > 0 && (lastBrowser.IsZero() || s.club.Now().Sub(lastBrowser) >= every)
+	}
+	if browserDue() {
+		lastBrowser = s.club.Now()
+		s.pollRound(ctx, pollBrowser)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-reapTicker.C:
-			s.reapBrowserTabs(ctx, true)
-		case <-t.C:
-			s.SyncAll(ctx)
+		case <-tick.C:
+			if s.club.opts.ReapInterval > 0 {
+				s.reapBrowserTabs(ctx, true)
+			}
+			if browserDue() {
+				lastBrowser = s.club.Now()
+				s.pollRound(ctx, pollBrowser)
+			}
+		case <-apiTick:
+			s.pollRound(ctx, pollAPI)
 		}
 	}
 }
 
-// SyncAll is one poll round: every active account, and every account in error whose last attempt is more than 15
-// minutes old (a refused credential is not retried at every poll; club.accounts.sync still retries at once).
-func (s *Space) SyncAll(ctx context.Context) {
+// SyncAll is one sync round of every account: every active account, and every account in error whose last attempt
+// is more than 15 minutes old (a refused credential is not retried at every poll; club.accounts.sync still retries at
+// once). The background schedule (poll) runs it split by kind (pollRound).
+func (s *Space) SyncAll(ctx context.Context) { s.pollRound(ctx, pollAll) }
+
+// pollKind picks the accounts of a round.
+type pollKind int
+
+const (
+	pollAll     pollKind = iota // every account (SyncAll)
+	pollAPI                     // pure-API accounts only (PollInterval)
+	pollBrowser                 // browser-backed accounts not paired with the reverse MCP gateway (BrowserPollInterval)
+)
+
+func (s *Space) pollRound(ctx context.Context, kind pollKind) {
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		s.log().Warn("list accounts failed", "space", s.name, "err", err)
@@ -64,10 +101,25 @@ func (s *Space) SyncAll(ctx context.Context) {
 		if a.Status == protocol.AccountError && a.LastSyncedAt > s.now()-authRetryMs {
 			continue
 		}
+		if kind != pollAll {
+			browserAcct := s.providerIsBrowser(a.Provider)
+			if (kind == pollAPI) == browserAcct {
+				continue
+			}
+			if kind == pollBrowser && s.club.mcpPairedAccount(ctx, a.AccountID) {
+				continue
+			}
+		}
 		s.sync(ctx, a.AccountID, "")
 		s.reapBrowserTabs(ctx, false)
 	}
 	s.pruneSessionWatermarks(ctx)
+}
+
+// providerIsBrowser says whether a provider reaches its service through a computer's browser.
+func (s *Space) providerIsBrowser(name string) bool {
+	ad, ok := s.club.opts.Registry.Get(name)
+	return ok && ad.Connection() == protocol.ConnectionBrowser
 }
 
 // ReapIdleBrowserTabs closes browser tabs that have exceeded their idle TTL or per-machine resident tab budget,
@@ -134,7 +186,7 @@ func (s *Space) reapBrowserTabs(ctx context.Context, idleOnly bool) int {
 
 func (s *Space) pruneSessionWatermarks(ctx context.Context) {
 	s.mu.Lock()
-	need := len(s.fetchedAt) > 256 || len(s.readAt) > 256
+	need := len(s.fetchedAt) > 256 || len(s.readAt) > 256 || len(s.lazyAt) > 256
 	s.mu.Unlock()
 	if !need {
 		return
@@ -156,6 +208,11 @@ func (s *Space) pruneSessionWatermarks(ctx context.Context) {
 	for k := range s.readAt {
 		if _, ok := valid[k]; !ok {
 			delete(s.readAt, k)
+		}
+	}
+	for k := range s.lazyAt {
+		if _, ok := valid[k]; !ok {
+			delete(s.lazyAt, k)
 		}
 	}
 	s.mu.Unlock()

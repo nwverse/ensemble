@@ -50,6 +50,18 @@ type Options struct {
 	// AsyncInitialSyncDelay is the quiet delay before asynchronous post-pairing background syncs start; 0 uses
 	// DefaultAsyncInitialSyncDelay, negative starts immediately.
 	AsyncInitialSyncDelay time.Duration
+	// BrowserPollInterval is how often browser-backed accounts are synced in the background, apart from PollInterval
+	// (which then covers the pure-API accounts only); 0 is off (#102's default): a browser account is then read only
+	// on demand (pairing, club.accounts.sync, after sends, lazy session refresh) and its reverse-MCP callbacks.
+	// SetBrowserPollInterval changes it live.
+	BrowserPollInterval time.Duration
+	// LazySyncCooldown is how long after a session was read that opening it again does not trigger another
+	// background refresh (RefreshSession); 0 is DefaultLazySyncCooldown, negative turns lazy session sync off
+	// (SetLazySessionSync changes that live).
+	LazySyncCooldown time.Duration
+	// ReapInterval is how often idle browser tabs are reclaimed, whatever the poll intervals (polling off included);
+	// 0 is DefaultReapInterval, negative turns the background reaper off.
+	ReapInterval time.Duration
 	// OnClose runs once, at the end of the first Close, when nothing the club runs is left: a shell releases there
 	// what OpenSpace opened (a data directory). A later or concurrent Close returns after it.
 	OnClose func()
@@ -75,6 +87,11 @@ type Club struct {
 	unreadSync atomic.Value
 	// sendFailed is SetSendFailed's function, nil for none.
 	sendFailed atomic.Pointer[func(space string, row store.Outbox)]
+	// browserPoll is the browser poll interval in force (nanoseconds, 0 off); lazyOff turns lazy session sync off;
+	// mcpPaired is SetMCPPaired's function, nil for none (sync_policy.go).
+	browserPoll atomic.Int64
+	lazyOff     atomic.Bool
+	mcpPaired   atomic.Pointer[func(ctx context.Context, accountID string) bool]
 	// actionPolicy is SetActionPolicy's owner opt-ins for in-page confirmation cards, nil for the default (all off).
 	actionPolicy atomic.Pointer[ActionPolicy]
 
@@ -115,8 +132,14 @@ func New(opts Options) *Club {
 	if opts.AsyncInitialSyncDelay == 0 {
 		opts.AsyncInitialSyncDelay = DefaultAsyncInitialSyncDelay
 	}
+	if opts.LazySyncCooldown == 0 {
+		opts.LazySyncCooldown = DefaultLazySyncCooldown
+	}
+	if opts.ReapInterval == 0 {
+		opts.ReapInterval = DefaultReapInterval
+	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Club{
+	c := &Club{
 		opts:         opts,
 		browserGates: newBrowserGates(stagger, nil),
 		ctx:          ctx,
@@ -124,6 +147,9 @@ func New(opts Options) *Club {
 		spaces:       map[string]*Space{},
 		timers:       map[*time.Timer]struct{}{},
 	}
+	c.SetBrowserPollInterval(opts.BrowserPollInterval)
+	c.lazyOff.Store(opts.LazySyncCooldown < 0)
+	return c
 }
 
 func (c *Club) asyncInitialSyncDelay() time.Duration {
@@ -175,9 +201,8 @@ func (c *Club) Space(ctx context.Context, name string) (*Space, error) {
 			c.opts.Log.Warn("outbox recovery failed", "space", name, "err", err)
 		}
 	}
-	if c.opts.PollInterval > 0 {
-		c.goTracked(func() { s.poll(c.ctx, c.opts.PollInterval) })
-	}
+	// Always: with every poll off the loop still reclaims idle browser tabs opened on demand (#102).
+	c.goTracked(func() { s.poll(c.ctx, c.opts.PollInterval) })
 	return s, nil
 }
 

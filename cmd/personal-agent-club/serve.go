@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/datadir"
@@ -27,12 +29,23 @@ func runServe(args []string, d deps) int {
 	spaceName := fs.String("space", core.DefaultSpace, "default space opened by the standalone Web UI")
 	demoEcho := fs.Bool("demo-echo", false, "register the in-memory echo provider (for demos and tests only)")
 	poll := fs.Duration("poll", core.DefaultPollInterval, fmt.Sprintf("how often every account is synced; 0 turns polling off (at least %v)", core.MinPollInterval))
+	browserPoll := fs.String("browser-poll", "off", "how often browser-backed accounts are synced in the background, apart from -poll: "+strings.Join(core.BrowserPollChoices, ", "))
+	lazySync := fs.Bool("lazy-sync", true, "refresh a session in the background when it is opened (stale-while-revalidate, with a cooldown)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(d.stderr, "serve: unexpected argument %q\n", fs.Arg(0))
 		return 2
+	}
+	browserEvery, err := core.ParseBrowserPollInterval(*browserPoll)
+	if err != nil {
+		fmt.Fprintln(d.stderr, "serve: -browser-poll:", err)
+		return 2
+	}
+	lazyCooldown := time.Duration(0)
+	if !*lazySync {
+		lazyCooldown = -1
 	}
 	if *poll < 0 || (*poll > 0 && *poll < core.MinPollInterval) {
 		fmt.Fprintf(d.stderr, "serve: -poll must be 0 (off) or at least %v\n", core.MinPollInterval)
@@ -88,8 +101,10 @@ func runServe(args []string, d deps) int {
 		dataLabel = "(in-memory demo)"
 		var err error
 		club, err = demo.NewClub(ctx, version, core.Options{
-			PollInterval: *poll,
-			Log:          log,
+			PollInterval:        *poll,
+			BrowserPollInterval: browserEvery,
+			LazySyncCooldown:    lazyCooldown,
+			Log:                 log,
 		})
 		if err != nil {
 			fmt.Fprintln(d.stderr, "serve:", err)
@@ -116,7 +131,8 @@ func runServe(args []string, d deps) int {
 			return 1
 		}
 		defer dir.Close()
-		club = core.New(core.Options{Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll, Log: log})
+		club = core.New(core.Options{Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll,
+			BrowserPollInterval: browserEvery, LazySyncCooldown: lazyCooldown, Log: log})
 		// Deferred after dir.Close, so it runs first: the club stops using the stores before they close.
 		defer club.Close()
 		// Open the spaces there are now: their outboxes recover, their polling starts, and a key that does not open

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 
@@ -69,6 +70,38 @@ type Config struct {
 	// ActionAutoConfirm (off unless switched on) lets club_agent_action_resolve offer the hub a guarded-auto-confirm-v1
 	// credential for a run_command card clear of the Go red lines (core.EvaluateActionAutoConfirmRedline).
 	ActionAutoConfirm bool `json:"action_auto_confirm"`
+	// BrowserPollInterval is how often browser-backed accounts are synced in the background (core.BrowserPollChoices;
+	// "" or "off", the default: read on demand only). Pure-API accounts keep core.DefaultPollInterval.
+	BrowserPollInterval string `json:"browser_poll_interval"`
+	// LazySessionSync (on unless switched off) refreshes a session in the background when the owner opens it.
+	LazySessionSync *bool `json:"lazy_session_sync"`
+	// BrowserTabIdle is how long a browser tab may sit unused before it is closed: "0s" right after each read, "30s"
+	// (the default), "90s" the warm reuse of before. PERSONAL_AGENT_CLUB_TAB_IDLE, when set, wins.
+	BrowserTabIdle string `json:"browser_tab_idle"`
+}
+
+// syncPolicy applies the background sync settings to club (live: the poll loops read them at their next tick) and
+// the tab idle setting to every browser provider registered.
+func (c Config) syncPolicy(club *core.Club) {
+	d, err := core.ParseBrowserPollInterval(c.BrowserPollInterval)
+	if err != nil {
+		slog.Warn("browser_poll_interval ignored", "err", err)
+	}
+	club.SetBrowserPollInterval(d)
+	club.SetLazySessionSync(c.LazySessionSync == nil || *c.LazySessionSync)
+	if _, env := browser.TabIdleFromEnv(); env {
+		return
+	}
+	idle, err := browser.ParseTabIdle(c.BrowserTabIdle)
+	if err != nil {
+		slog.Warn("browser_tab_idle ignored", "err", err)
+		idle = browser.DefaultTabIdle
+	}
+	for _, ad := range club.Registry().Adapters() {
+		if b, ok := ad.(interface{ SetTabIdle(time.Duration) }); ok {
+			b.SetTabIdle(idle)
+		}
+	}
 }
 
 // actionPolicy is the owner's opt-ins for in-page confirmation cards.
@@ -202,6 +235,8 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 					club.Registry().Register(echo.New())
 				}
 			}
+			cfg.syncPolicy(club)
+			club.SetMCPPaired(newPairedAccounts(handoffs).paired)
 			if _, err := club.Space(ctx, core.DefaultSpace); err != nil {
 				return nil, err
 			}
@@ -257,6 +292,11 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 				// The hub tells "no such method" (unknown_method) from "this source cannot" (unsupported).
 				if !slices.Contains(protocol.AgentSourceMethods, method) {
 					return nil, ext.UnknownMethod(protocol.AgentSourceNamespace + "." + method)
+				}
+				if method == protocol.MethodMessages {
+					// The hub asks for a session's messages for the screen the owner opened: its newest page refreshes
+					// the session in the background (core.RefreshSession, #102). The club's own reads never pass here.
+					ctx = core.WithUserFacing(ctx)
 				}
 				res, err := club.Call(ctx, core.DefaultSpace, protocol.AgentSourceNamespace+"."+method, params)
 				if err == nil && method == protocol.MethodStatus {

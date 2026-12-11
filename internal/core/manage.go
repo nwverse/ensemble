@@ -1,6 +1,8 @@
 package core
 
 import (
+	"time"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -426,16 +428,36 @@ func (s *Space) Settings(ctx context.Context) (protocol.Settings, error) {
 	if err != nil {
 		clean = protocol.BrowserIdentity{ExtraArgs: []string{}}
 	}
-	return protocol.Settings{BrowserIdentity: clean}, nil
+	lazy := s.club.LazySessionSync()
+	return protocol.Settings{BrowserIdentity: clean, Sync: &protocol.SyncSettings{
+		BrowserPollInterval: FormatBrowserPollInterval(s.club.BrowserPollInterval()), LazySessionSync: &lazy}}, nil
 }
 
 // SetSettings is club.settings.set.
 func (s *Space) SetSettings(ctx context.Context, p protocol.SettingsParams) (protocol.Settings, error) {
-	if p.BrowserIdentity == nil {
+	if p.BrowserIdentity == nil && p.Sync == nil {
 		return protocol.Settings{}, badInput("browser_identity is required")
 	}
-	if err := s.putIdentity(ctx, *p.BrowserIdentity); err != nil {
-		return protocol.Settings{}, err
+	var poll time.Duration
+	if p.Sync != nil && p.Sync.BrowserPollInterval != "" {
+		d, err := ParseBrowserPollInterval(p.Sync.BrowserPollInterval)
+		if err != nil {
+			return protocol.Settings{}, badInput(err.Error())
+		}
+		poll = d
+	}
+	if p.BrowserIdentity != nil {
+		if err := s.putIdentity(ctx, *p.BrowserIdentity); err != nil {
+			return protocol.Settings{}, err
+		}
+	}
+	if p.Sync != nil {
+		if p.Sync.BrowserPollInterval != "" {
+			s.club.SetBrowserPollInterval(poll)
+		}
+		if p.Sync.LazySessionSync != nil {
+			s.club.SetLazySessionSync(*p.Sync.LazySessionSync)
+		}
 	}
 	s.notify(nil)
 	return s.Settings(ctx)

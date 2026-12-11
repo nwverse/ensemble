@@ -18,33 +18,85 @@ import (
 //   - Runs: after Runs reads in the tab;
 //   - Age: once the tab has been open for Age;
 //   - Idle: once the tab has sat unused for Idle (reclaimed either proactively by IdleTabCloser or on the next read);
+//   - CloseAfterRead: the zero-resident mode (an idle setting of 0s): a healthy read closes the tab as soon as it has
+//     its answer, and a tab a send left open is reclaimed by the next IdleTabCloser pass;
 //   - MaxResident: maximum warm open tabs kept concurrently on the same (machine, backend) across sync waves.
 //
-// Zero turns each individual limit off.
+// Zero turns each individual limit off. Closing a tab is always task.finish({ keep: [] }): the task space's tabs go,
+// the browser profile's cookies and localStorage (the owner's sign-in) stay. A tab whose page is still writing an
+// answer (busy) or that the owner brought up on Live Screen (userOpen) is never closed by Idle or CloseAfterRead.
 type TabRecycle struct {
-	Runs        int
-	Age         time.Duration
-	Idle        time.Duration
-	MaxResident int
+	Runs           int
+	Age            time.Duration
+	Idle           time.Duration
+	CloseAfterRead bool
+	MaxResident    int
 }
 
-// DefaultTabRecycle bounds long-lived renderer heap growth (60 reads or 15 minutes), reclaims idle SPA tabs after 90s
-// of inactivity, and keeps at most 2 warm tabs per browser host across multi-account sync waves.
+// DefaultTabIdle is how long a tab may sit unused before it is closed (#102: zero resident tabs between uses).
+const DefaultTabIdle = 30 * time.Second
+
+// LegacyTabIdle is the warm-reuse idle time before #102, still selectable.
+const LegacyTabIdle = 90 * time.Second
+
+// DefaultTabRecycle bounds long-lived renderer heap growth (60 reads or 15 minutes), reclaims idle SPA tabs after 30s
+// of inactivity, and keeps at most 1 warm tab per browser host across multi-account sync waves.
 var DefaultTabRecycle = TabRecycle{
 	Runs:        60,
 	Age:         15 * time.Minute,
-	Idle:        90 * time.Second,
-	MaxResident: 2,
+	Idle:        DefaultTabIdle,
+	MaxResident: 1,
+}
+
+// EnvTabIdle and EnvTabMaxResident override the tab policy for every browser provider (ops / tests); set, they win
+// over the extension's browser_tab_idle setting.
+const (
+	EnvTabIdle        = "PERSONAL_AGENT_CLUB_TAB_IDLE"
+	EnvTabMaxResident = "PERSONAL_AGENT_CLUB_TAB_MAX_RESIDENT"
+)
+
+// WithIdle is p with its idle limit set to d: 0 is the zero-resident mode (CloseAfterRead), a positive d closes a tab
+// once it sat unused for d (30s by default, 90s for the legacy warm reuse). A negative d leaves p as it is.
+func (p TabRecycle) WithIdle(d time.Duration) TabRecycle {
+	switch {
+	case d < 0:
+	case d == 0:
+		p.Idle, p.CloseAfterRead = 0, true
+	default:
+		p.Idle, p.CloseAfterRead = d, false
+	}
+	return p
+}
+
+// ParseTabIdle reads an idle setting: a Go duration ("0s", "30s", "90s", "2m"); "" is DefaultTabIdle.
+func ParseTabIdle(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultTabIdle, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid tab idle %q: want a non-negative duration such as 0s, 30s or 90s", raw)
+	}
+	return d, nil
+}
+
+// TabIdleFromEnv is the idle time EnvTabIdle asks for; ok is false when it is unset or invalid.
+func TabIdleFromEnv() (time.Duration, bool) {
+	raw := strings.TrimSpace(os.Getenv(EnvTabIdle))
+	if raw == "" {
+		return 0, false
+	}
+	d, err := ParseTabIdle(raw)
+	return d, err == nil
 }
 
 func tabRecycleFromEnv() TabRecycle {
 	p := DefaultTabRecycle
-	if raw := strings.TrimSpace(os.Getenv("PERSONAL_AGENT_CLUB_TAB_IDLE")); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
-			p.Idle = d
-		}
+	if d, ok := TabIdleFromEnv(); ok {
+		p = p.WithIdle(d)
 	}
-	if raw := strings.TrimSpace(os.Getenv("PERSONAL_AGENT_CLUB_TAB_MAX_RESIDENT")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv(EnvTabMaxResident)); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
 			p.MaxResident = n
 		}
@@ -222,7 +274,7 @@ func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, erro
 		if read {
 			u.runs++
 			l.reload = u.reload && u.inflight == 1
-			if u.inflight == 1 && t.dueLocked(u, now) {
+			if u.inflight == 1 && (t.dueLocked(u, now) || t.closeAfterReadLocked(u)) {
 				l.recycle = true
 				u.closing = make(chan struct{})
 			}
@@ -233,6 +285,11 @@ func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, erro
 }
 
 func (t *tabs) dueLocked(u *tabUse, now time.Time) bool {
+	if u.busy || u.userOpen {
+		// Never recycle under an answer still being written, nor a tab the owner brought up on Live Screen (#102):
+		// the next healthy read clears userOpen, and busy is read again from the page by every read.
+		return false
+	}
 	if t.policy.Runs > 0 && u.runs >= t.policy.Runs {
 		return true
 	}
@@ -243,6 +300,13 @@ func (t *tabs) dueLocked(u *tabUse, now time.Time) bool {
 		return true
 	}
 	return false
+}
+
+// closeAfterReadLocked says whether a read starting now closes the tab once it has its answer (CloseAfterRead): never
+// under an answer still being written (busy) nor a tab the owner brought up on Live Screen (userOpen). The read's own
+// script checks busy again in the page before closing (recycleScript).
+func (t *tabs) closeAfterReadLocked(u *tabUse) bool {
+	return t.policy.CloseAfterRead && !u.busy && !u.userOpen
 }
 
 // endUntouched ends a run that did not use the space's tab (it read in a temporary page, or did nothing): what is
@@ -335,6 +399,9 @@ func (t *tabs) idleSnapshots(now time.Time) []idleSlotSnapshot {
 		}
 		if t.policy.Idle > 0 && !u.lastUsed.IsZero() {
 			snap.idleExpiry = u.lastUsed.Add(t.policy.Idle)
+		} else if t.policy.CloseAfterRead && !u.lastUsed.IsZero() {
+			// Zero-resident: a tab left open (by a send, a busy answer that has since finished) is due at once.
+			snap.idleExpiry = u.lastUsed
 		}
 		out = append(out, snap)
 	}
@@ -375,4 +442,10 @@ func (t *tabs) endIdleClose(key string, closed bool) {
 		u.since = now
 		u.lastUsed = now
 	}
+}
+
+func (t *tabs) currentPolicy() TabRecycle {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.policy
 }

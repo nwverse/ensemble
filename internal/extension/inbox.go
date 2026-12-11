@@ -588,6 +588,9 @@ func (h *inbox) itemView(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 	if err != nil {
 		return nil, err
 	}
+	// The owner opened this Inbox item: refresh its chat in the background (stale-while-revalidate, with a cooldown);
+	// what is new arrives as agentsrc.updated and redraws the item. Only here: the Inbox scan (rows) never refreshes.
+	_, _ = space.RefreshSession(ctx, c.sess.SessionKey, false)
 	l := lang(r.Locale)
 	cfg := h.cfg()
 	row, err := h.row(ctx, space, c, space.InboxSince(ctx), cfg)
