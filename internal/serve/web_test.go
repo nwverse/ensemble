@@ -33,7 +33,7 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 	ctx := context.Background()
 	_, _ = club.Space(ctx, core.DefaultSpace)
 
-	srv := httptest.NewServer(NewWithOptions(club, Options{Web: true, Demo: true, Space: core.DefaultSpace}).Handler())
+	srv := httptest.NewServer(NewWithOptions(club, Options{Web: true, Demo: true, Space: core.DefaultSpace, LocalKey: testLocalKey}).Handler())
 	defer srv.Close()
 
 	// Root HTML and embedded assets load with strict CSP.
@@ -52,8 +52,10 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 		}
 	}
 
-	// Meta endpoint reports standalone demo configuration.
-	resp, err := http.Get(srv.URL + "/v1/web/meta")
+	// Meta endpoint reports standalone demo configuration (to a caller with the local key).
+	metaReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/web/meta", nil)
+	metaReq.Header.Set(LocalKeyHeader, testLocalKey)
+	resp, err := http.DefaultClient.Do(metaReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if !meta.Demo || meta.AuthRequired || meta.Space != "default" {
+	if !meta.Demo || meta.AuthRequired || meta.Space != "default" || !meta.LocalKeyRequired || !meta.LocalKeyOK {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
 
@@ -88,7 +90,10 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 	}
 
 	// RPC without X-Ensemble-Web header is blocked (anti-CSRF).
-	noHeaderResp, err := http.Post(srv.URL+"/v1/spaces/default/rpc", "application/json", strings.NewReader(`{"method":"agentsrc.status"}`))
+	noHeaderReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/spaces/default/rpc", strings.NewReader(`{"method":"agentsrc.status"}`))
+	noHeaderReq.Header.Set("Content-Type", "application/json")
+	noHeaderReq.Header.Set(LocalKeyHeader, testLocalKey)
+	noHeaderResp, err := http.DefaultClient.Do(noHeaderReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +107,7 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 	rebindReq.Host = "evil.rebind.example:7655"
 	rebindReq.Header.Set("Content-Type", "application/json")
 	rebindReq.Header.Set(webCSRFHeader, "1")
+	rebindReq.Header.Set(LocalKeyHeader, testLocalKey)
 	rebindResp, err := http.DefaultClient.Do(rebindReq)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +121,7 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 	originReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/spaces/default/rpc", bytes.NewBufferString(`{"method":"agentsrc.status"}`))
 	originReq.Header.Set("Content-Type", "application/json")
 	originReq.Header.Set(webCSRFHeader, "1")
+	originReq.Header.Set(LocalKeyHeader, testLocalKey)
 	originReq.Header.Set("Origin", "https://attacker.example")
 	originResp, err := http.DefaultClient.Do(originReq)
 	if err != nil {
@@ -129,6 +136,7 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 	validReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/spaces/default/rpc", bytes.NewBufferString(`{"method":"agentsrc.status"}`))
 	validReq.Header.Set("Content-Type", "application/json")
 	validReq.Header.Set(webCSRFHeader, "1")
+	validReq.Header.Set(LocalKeyHeader, testLocalKey)
 	validResp, err := http.DefaultClient.Do(validReq)
 	if err != nil {
 		t.Fatal(err)

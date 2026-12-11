@@ -24,7 +24,7 @@ func runServe(args []string, d deps) int {
 	socket := fs.String("socket", "", "unix socket path (default <data>/club.sock; \"none\" to listen on TCP only)")
 	listen := fs.String("listen", "", "TCP address to listen on as well, e.g. 127.0.0.1:7655 (needs -tokens unless -web/-demo is on loopback)")
 	tokensFile := fs.String("tokens", "", `tokens file: {"read": [...], "write": [...], "admin": [...]}; required on non-loopback TCP`)
-	webUI := fs.Bool("web", false, "serve the standalone Conversational Web Hub on / (loopback TCP allowed without -tokens, direct connections only; behind a proxy it needs -tokens)")
+	webUI := fs.Bool("web", false, "serve the standalone Conversational Web Hub on / (loopback TCP allowed without -tokens: direct connections only, opened with the one-time ?key= URL printed at startup; behind a proxy it needs -tokens)")
 	demoMode := fs.Bool("demo", false, "run zero-config in-memory standalone Web Hub with synthetic personal agent fixtures (never touches real data)")
 	spaceName := fs.String("space", core.DefaultSpace, "default space opened by the standalone Web UI")
 	demoEcho := fs.Bool("demo-echo", false, "register the in-memory echo provider (for demos and tests only)")
@@ -83,6 +83,10 @@ func runServe(args []string, d deps) int {
 			return 1
 		}
 		cfg.Tokens = t
+	}
+	if cfg.Web && cfg.Tokens == nil {
+		// Without tokens the Web Hub over TCP needs this start's local key, which only the startup log shows (#128).
+		cfg.LocalKey = serve.NewLocalKey()
 	}
 	if err := cfg.Check(); err != nil {
 		fmt.Fprintln(d.stderr, "serve:", err)
@@ -177,10 +181,13 @@ func runServe(args []string, d deps) int {
 			"poll", poll.String(),
 		}
 		if cfg.Web && a.Network() == "tcp" {
-			attrs = append(attrs, "url", "http://"+a.String())
 			if cfg.Tokens == nil {
-				// The tokenless Web Hub answers only direct loopback callers; anything forwarded is refused.
-				attrs = append(attrs, "trust", "direct loopback only (pass -tokens to reach it through tailscale serve, cloudflared or a reverse proxy)")
+				// The tokenless Web Hub answers only direct loopback callers that carry this start's local key: open
+				// this URL (it keeps the key in a cookie). Anyone who can read this log line can open the Hub.
+				attrs = append(attrs, "url", serve.LocalURL(a.String(), cfg.LocalKey),
+					"trust", "direct loopback + this start's local key only (pass -tokens to reach it through tailscale serve, cloudflared or a reverse proxy)")
+			} else {
+				attrs = append(attrs, "url", "http://"+a.String())
 			}
 		}
 		log.Info("listening", attrs...)

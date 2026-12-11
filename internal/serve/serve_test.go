@@ -308,7 +308,11 @@ func TestRPCShapes(t *testing.T) {
 	}
 }
 
-// webRequest is a tokenless Web Hub request as a local browser sends it, from remoteAddr.
+// testLocalKey is the tokenless Web Hub's local key in tests (serve makes a random one at every start).
+const testLocalKey = "test-local-key-0123456789abcdefghijklmnopqrstuv"
+
+// webRequest is a tokenless Web Hub request as a local browser that opened the startup URL sends it (so with the
+// local key's cookie), from remoteAddr.
 func webRequest(method, path, body, remoteAddr string) *http.Request {
 	var r *http.Request
 	if body != "" {
@@ -320,6 +324,7 @@ func webRequest(method, path, body, remoteAddr string) *http.Request {
 	r.Host = "127.0.0.1:7655"
 	r.RemoteAddr = remoteAddr
 	r.Header.Set(webCSRFHeader, "1")
+	r.AddCookie(&http.Cookie{Name: newLocalKey(testLocalKey).cookie, Value: testLocalKey})
 	return r
 }
 
@@ -341,7 +346,7 @@ var proxyHeaderCases = []struct{ name, value string }{
 
 func TestWebLoopbackTrustLevel(t *testing.T) {
 	club, _ := conformance.NewClub(t)
-	s := NewWithOptions(club, Options{Web: true})
+	s := NewWithOptions(club, Options{Web: true, LocalKey: testLocalKey})
 
 	for _, addr := range []string{"127.0.0.1:52000", "[::1]:52000", "127.0.0.9:1", "[::ffff:127.0.0.1]:52000"} {
 		if got := s.level(webRequest(http.MethodPost, "/v1/spaces/default/rpc", "{}", addr)); got != LevelAdmin {
@@ -365,7 +370,7 @@ func TestWebLoopbackTrustLevel(t *testing.T) {
 func TestWebProxiedOrRemoteIsHidden(t *testing.T) {
 	club, _ := conformance.NewClub(t)
 	_, _ = club.Space(context.Background(), core.DefaultSpace)
-	h := NewWithOptions(club, Options{Web: true, Space: core.DefaultSpace}).Handler()
+	h := NewWithOptions(club, Options{Web: true, Space: core.DefaultSpace, LocalKey: testLocalKey}).Handler()
 	do := func(r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)

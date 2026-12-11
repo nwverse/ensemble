@@ -114,7 +114,7 @@ bin/personal-agent-club serve --demo
 bin/personal-agent-club serve --demo --listen 127.0.0.1:7680
 ```
 
-浏览器打开 `http://127.0.0.1:7655` 即可体验：左侧切换个人 Agent 与查看细线额度条、中间浏览跨 Agent 统一会话流与全文检索、右侧查看工具调用轨迹、点击 `A / B / C` 决策按钮直接回复、切换 `Gemini 2.5 Pro / Flash` 发起新任务，以及在「账号、额度与门禁」页管理 5 级权限和 `FollowLease`。
+浏览器打开 `serve` 启动日志中打印的 `url=http://127.0.0.1:7655/?key=…` 地址（携带本次启动的一次性本地密钥，见下文）即可体验：左侧切换个人 Agent 与查看细线额度条、中间浏览跨 Agent 统一会话流与全文检索、右侧查看工具调用轨迹、点击 `A / B / C` 决策按钮直接回复、切换 `Gemini 2.5 Pro / Flash` 发起新任务，以及在「账号、额度与门禁」页管理 5 级权限和 `FollowLease`。
 
 **本地持久化 Standalone Web 服务（`--web`）：**
 
@@ -128,6 +128,11 @@ bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
 # 经 Tailscale Serve、cloudflared、nginx 等反向代理访问时，即使监听回环地址也必须提供 -tokens：
 bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
+
+未配置 `-tokens` 时，`serve` 每次启动都会生成一个随机的**本地密钥**，并在日志中打印带密钥的 Web 工作台地址，例如
+`url="http://127.0.0.1:7655/?key=3q2-…"`。打开该地址后，工作台会把密钥写入 `HttpOnly`、`SameSite=Strict` 的会话 Cookie，
+并重定向去掉地址栏中的密钥。密钥从不落盘，每次重启都会更换（届时请打开新地址）；脚本可通过 `X-Ensemble-Local-Key: <key>`
+请求头携带。能读到启动日志的人即可打开工作台，请妥善保管该日志。
 
 ### 3. 作为 Persona 扩展安装使用
 
@@ -191,7 +196,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `-socket PATH` | Unix Socket 路径（默认 `<data>/club.sock`；传 `none` 仅监听 TCP；`-demo` 默认不创建 Socket） |
 | `-listen ADDR` | TCP 监听地址（非 `-web` 模式或非回环网卡绑定时强制要求 `-tokens`） |
 | `-tokens F` | JSON 令牌文件 `{"read": [...], "write": [...], "admin": [...]}`（每条至少 32 字符，内存仅存 SHA-256） |
-| `-web` | 在 `/` 提供内嵌 Standalone 统一对话 Web 工作台（启用严格 CSP，无 Token 回环模式强制校验回环 `Host`、`Origin` 与 `X-Ensemble-Web: 1` 头防止 DNS 重绑定与跨站请求伪造；无 `-tokens` 时仅信任直连回环连接，经 Tailscale Serve 或反向代理访问须配置 `-tokens`） |
+| `-web` | 在 `/` 提供内嵌 Standalone 统一对话 Web 工作台（启用严格 CSP，无 Token 回环模式强制校验回环 `Host`、`Origin` 与 `X-Ensemble-Web: 1` 头防止 DNS 重绑定与跨站请求伪造；无 `-tokens` 时仅信任携带本次启动一次性本地密钥（启动日志中 `?key=` 地址）的直连回环连接，经 Tailscale Serve 或反向代理访问须配置 `-tokens`） |
 | `-demo` | 启动零配置纯内存演示工作台并预置 6 类个人 Agent 模拟数据（自动开启 `-web`） |
 | `-space NAME` | Standalone Web 工作台默认打开的 Space 名称（默认 `default`） |
 | `-poll D` | 后台自动同步间隔（默认 `60s`；`0` 关闭轮询；最小 `15s`） |
@@ -231,8 +236,9 @@ HTTP 接口（`serve`）：
 - `POST /v1/spaces/{space}/rpc`：请求体 `{"method", "params"}` → 返回 `{"result"}` 或 `{"error": {"code", "message", "reason"?}}`
 - `GET /v1/spaces/{space}/events`：Server-Sent Events 实时事件流（`event: agentsrc.updated`，`data: {"session_keys"?: [...]}`）
 - `GET /health`：`200 ok` 存活探针
-- 开启 `-web` / `-demo` 时：`GET /`、`GET /assets/*`、`GET /v1/web/meta` 与 `GET /v1/tiles/{name}` 提供内嵌 Web 工作台与品牌 PNG 图标；无令牌本地回环模式的 RPC/SSE 请求须携带回环 `Host`/`Origin` 与 `X-Ensemble-Web: 1` 请求头。
+- 开启 `-web` / `-demo` 时：`GET /`、`GET /assets/*`、`GET /v1/web/meta` 与 `GET /v1/tiles/{name}` 提供内嵌 Web 工作台与品牌 PNG 图标；无令牌本地回环模式的 RPC/SSE 请求须携带回环 `Host`/`Origin`、`X-Ensemble-Web: 1` 请求头以及本地密钥（Cookie 或 `X-Ensemble-Local-Key`）；缺少密钥时返回 `403`（`local_key_required`），且 `/v1/web/meta` 不透露任何 club 信息。
 - 未配置 `-tokens` 时，Web 工作台只信任**直连**的回环连接：TCP 对端必须是回环 IP，且请求不得携带任何反向代理头（`X-Forwarded-*`、`Forwarded`、`X-Real-IP`、`Via`、`CF-*`、`Tailscale-*`、`True-Client-IP` 等）；否则页面、静态资源、meta 与 tiles 一律返回 `404`，RPC/SSE 返回 `403`。如需经 Tailscale Serve、cloudflared、nginx 等代理访问 Web 工作台，请以 `-tokens` 启动 `serve`。
+- **安全警告：** 代理头检测只能识别会添加此类请求头的代理。同机上不添加任何转发头的反代或端口转发——nginx 裸写 `proxy_pass http://127.0.0.1:PORT;`、Go `httputil.ReverseProxy` 搭配 `Rewrite`/`SetURL`、`socat`、nginx `stream`、`ssh -R`——会让远端调用方与本机浏览器完全无法区分。真正把这类调用方挡在外面的是本地密钥（#128）：没有密钥，经此类代理的请求一律 `403`。持有密钥者即被视为所有者（无论是否经过代理），切勿把启动地址贴到他人可见之处；共享或远程访问请使用 `-tokens`。Unix socket（信任其所有者）与 `-tokens` 模式不使用本地密钥。
 
 | 方法组 | 所需令牌级别 | 能力摘要 |
 | --- | --- | --- |
