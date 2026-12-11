@@ -192,6 +192,37 @@
         "title": "页内命令卡：允许 Persona 助手受控自动审批（高级，有风险）",
         "description": "打开后，账号为「直接放行」或会话持有跟进租约时，助手审过一张命令确认卡并决定「允许」，可以不弹手机确认——前提是你还在 Persona 的 manager.json 里为 club_agent_action_resolve 配了 connector_auto_confirm（guarded-auto-confirm-v1），并且这张卡通过扩展自己的红线守门：只限 Run Command 命令卡；登录/授权卡、选择卡、sudo、rm、chmod、kill、curl、ssh、git push/reset/clean、gh、docker run、kubectl apply/delete、env/printenv、读 .ssh/.aws/.env/token/secret/key 等敏感路径、危险环境变量、管道和多段命令，永远要你在手机上确认。每次放行都会在点击前再核对页面卡片和红线，并记审计日志。默认关；关着时一律弹手机确认。",
         "default": false
+      },
+      "browser_poll_interval": {
+        "type": "string",
+        "title": "后台定时用浏览器检查网页版助手",
+        "description": "网页版助手（Muse 网页版、Claude Duet、Gemini、ChatGPT Dots 等）每次检查都要在那台电脑的浏览器里开一个标签页。默认「关」：不再定时去开，改成你打开某个对话、点开收件箱里的一条或手动刷新时才去取新消息，取完很快自动关掉标签页（登录状态保留）；已连上 Ensemble 反向 MCP 的账号由助手主动回报，更少去读网页。想让它们在你没看的时候也自动更新，就选一个间隔。纯 API 账号（Cue、Grok Bot、Groq 等）不受影响，照常每分钟同步。",
+        "default": "off",
+        "oneOf": [
+          {"const": "off", "title": "关（默认，按需读取）"},
+          {"const": "1m", "title": "每 1 分钟"},
+          {"const": "5m", "title": "每 5 分钟"},
+          {"const": "15m", "title": "每 15 分钟"},
+          {"const": "30m", "title": "每 30 分钟"},
+          {"const": "60m", "title": "每 60 分钟"}
+        ]
+      },
+      "lazy_session_sync": {
+        "type": "boolean",
+        "title": "打开对话时在后台刷新",
+        "description": "打开时，你打开一个对话（或收件箱里的一条）会先立刻显示已存的消息，同时在后台只取这一个对话的新消息，取到就自动刷新出来；同一个对话 45 秒内（已连反向 MCP 的账号 5 分钟内）不重复去取。Ensemble 自己在后台扫描时不会触发。关掉后只有定时检查和手动同步会取新消息。默认打开。",
+        "default": true
+      },
+      "browser_tab_idle": {
+        "type": "string",
+        "title": "浏览器标签页空闲多久自动关闭",
+        "description": "Ensemble 在电脑浏览器里开的标签页用完后多久关掉，以免一直占内存。只关标签页，不会退出登录（Cookie 和本地存储都保留）；还在生成回答的页面、你在 Live Screen 里手动打开的页面不会被关。默认 30 秒。",
+        "default": "30s",
+        "oneOf": [
+          {"const": "0s", "title": "用完立刻关（最省内存）"},
+          {"const": "30s", "title": "空闲 30 秒后关（默认）"},
+          {"const": "90s", "title": "空闲 90 秒后关（多留一会儿，连续操作更快）"}
+        ]
       }
     }
   },

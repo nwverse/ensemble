@@ -175,10 +175,10 @@
     return h;
   }
 
-  async function rpc(method, params) {
+  async function rpc(method, params, extraHeaders) {
     const resp = await fetch(`/v1/spaces/${encodeURIComponent(state.space)}/rpc`, {
       method: 'POST',
-      headers: headers(),
+      headers: Object.assign(headers(), extraHeaders || {}),
       body: JSON.stringify({ method, params: params || {} })
     });
     const data = await resp.json().catch(() => ({}));
@@ -342,7 +342,8 @@
   }
 
   async function loadMessages(sessionKey, markReadIfUnread) {
-    const page = await rpc('agentsrc.messages', { session_key: sessionKey, limit: 60 });
+    // X-Ensemble-View: open — the owner is looking at this session, so the club refreshes it in the background.
+    const page = await rpc('agentsrc.messages', { session_key: sessionKey, limit: 60 }, { 'X-Ensemble-View': 'open' });
     if (state.selectedSessionKey !== sessionKey) return;
     state.messages = page.messages || [];
 

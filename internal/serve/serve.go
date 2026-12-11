@@ -161,6 +161,12 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need Level) b
 	return true
 }
 
+// HeaderView, set to ViewOpen on an agentsrc.messages call, says the owner opened the session on screen.
+const (
+	HeaderView = "X-Ensemble-View"
+	ViewOpen   = "open"
+)
+
 func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	if s.level(r) == LevelNone {
 		s.authorize(w, r, LevelRead)
@@ -175,7 +181,13 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, Required(req.Method)) {
 		return
 	}
-	res, err := s.club.Call(r.Context(), r.PathValue("space"), req.Method, req.Params)
+	ctx := r.Context()
+	if req.Method == protocol.AgentSourceNamespace+"."+protocol.MethodMessages && r.Header.Get(HeaderView) == ViewOpen {
+		// The Web Hub opened this session on screen: its newest page refreshes it in the background (#102). Other
+		// readers (the assistant runtime's ServeClient) never send the header, so their scans open no browser tab.
+		ctx = core.WithUserFacing(ctx)
+	}
+	res, err := s.club.Call(ctx, r.PathValue("space"), req.Method, req.Params)
 	if err != nil {
 		var pe *protocol.Error
 		if !errors.As(err, &pe) {

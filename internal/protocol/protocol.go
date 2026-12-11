@@ -55,6 +55,7 @@ const (
 	MethodClubSettingsGet          = "club.settings.get"
 	MethodClubSettingsSet          = "club.settings.set"
 	MethodClubSessionsStart        = "club.sessions.start"
+	MethodClubSessionsRefresh      = "club.sessions.refresh"
 	MethodClubSessionsInterrupt    = "club.sessions.interrupt"
 	MethodClubImport               = "club.import"
 	MethodClubExport               = "club.export"
@@ -83,7 +84,7 @@ var ClubMethods = []string{MethodClubInfo, MethodClubAccountsAdd, MethodClubAcco
 	MethodClubImport, MethodClubLoginsGrokBotStart, MethodClubLoginsGrokBotPoll, MethodClubLoginsGrokBotCancel,
 	MethodClubOutboxDismiss, MethodClubAssistantSessionsSet, MethodClubLeasesList, MethodClubLeasesGrant, MethodClubLeasesRevoke,
 	MethodClubSessionsStart, MethodClubBrowserMachines, MethodClubAccountsOpenBrowser, MethodClubActionsRead,
-	MethodClubActionsResolve}
+	MethodClubActionsResolve, MethodClubSessionsRefresh}
 
 // ClubStubMethods are the club.* methods the design names that this version answers with unsupported.
 var ClubStubMethods = []string{MethodClubSessionsInterrupt, MethodClubExport,
@@ -739,6 +740,12 @@ type SessionParams struct {
 	SessionKey string `json:"session_key"`
 }
 
+// RefreshResult is club.sessions.refresh's answer: Started is false when a refresh of the session ran moments ago
+// (or the account is paused); what a refresh finds comes as agentsrc.updated.
+type RefreshResult struct {
+	Started bool `json:"started"`
+}
+
 // LiveState is club.live's answer (the gateway's AgentLiveState); Supported is false when the provider cannot say.
 type LiveState struct {
 	Supported      bool   `json:"supported"`
@@ -760,11 +767,22 @@ type BrowserIdentity struct {
 // Settings is club.settings.get's and set's answer.
 type Settings struct {
 	BrowserIdentity BrowserIdentity `json:"browserIdentity"`
+	// Sync is the background sync policy in force (club's own addition, #102).
+	Sync *SyncSettings `json:"sync,omitempty"`
 }
 
-// SettingsParams are club.settings.set's.
+// SyncSettings is the background sync policy: BrowserPollInterval is how often browser-backed accounts are synced
+// ("off", "1m", "5m", "15m", "30m", "60m"); LazySessionSync whether opening a session refreshes it in the background.
+// In club.settings.set either may be left out to keep it; a change applies live, until the shell restarts.
+type SyncSettings struct {
+	BrowserPollInterval string `json:"browser_poll_interval,omitempty"`
+	LazySessionSync     *bool  `json:"lazy_session_sync,omitempty"`
+}
+
+// SettingsParams are club.settings.set's: at least one of BrowserIdentity and Sync.
 type SettingsParams struct {
 	BrowserIdentity *BrowserIdentity `json:"browser_identity"`
+	Sync            *SyncSettings    `json:"sync,omitempty"`
 }
 
 // OutboxParams address one send (club.outbox.dismiss).
