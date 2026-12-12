@@ -298,6 +298,7 @@ func NewChatGPTGroup(driver Driver, sites ...Site) []*Adapter {
 		if i > 0 {
 			a.tabs = out[0].tabs
 			a.slots = out[0].slots
+			a.health = out[0].health
 			a.pictures = out[0].pictures
 			a.lists = out[0].lists
 			a.tabsShared = true
@@ -323,6 +324,8 @@ type Adapter struct {
 	// slots are the per-(machine, backend, baseSlot) recovery generations (slotTable), shared by the Adapters of one
 	// tab (NewChatGPTGroup).
 	slots *slotTable
+	// health tracks per-slot latency sliding windows, timeout streaks, and safe idle self-heal cooldowns (health.go).
+	health *slotHealthTracker
 	// lists keeps ChatGPT's entries' last conversation lists and their backoff (chatgpt.go).
 	lists *chatgptListGate
 	// tabsShared says another Adapter of the group owns the tab and reports it (IdleTabs); grouped says the tab is a
@@ -341,7 +344,8 @@ type slotTable struct {
 // New creates a browser-backed provider.Adapter for site using driver.
 func New(site Site, driver Driver) *Adapter {
 	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(tabRecycleFromEnv()),
-		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slots: &slotTable{gens: map[string]int{}}, lists: newChatGPTListGate()}
+		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slots: &slotTable{gens: map[string]int{}},
+		health: newSlotHealthTracker(DefaultHealthPolicy, time.Now), lists: newChatGPTListGate()}
 }
 
 // slotFor is the ego-lite task space slot for cred. Legacy single-account credentials stay on a.site.Slot; a
@@ -430,12 +434,43 @@ func (a *Adapter) clock() time.Time {
 	return now()
 }
 
+// SetHealthPolicy overrides the slot degradation / self-heal policy (DefaultHealthPolicy unless set).
+func (a *Adapter) SetHealthPolicy(p HealthPolicy) {
+	if a.health != nil {
+		a.health.setPolicy(p)
+	}
+}
+
+// HealthPolicy returns the active slot degradation / self-heal policy.
+func (a *Adapter) HealthPolicy() HealthPolicy {
+	if a.health == nil {
+		return DefaultHealthPolicy
+	}
+	return a.health.currentPolicy()
+}
+
+// HealthSnapshot returns the current sliding-window health evaluation for credential's browser slot.
+func (a *Adapter) HealthSnapshot(credential string) HealthStatus {
+	if a.health == nil {
+		return HealthStatus{}
+	}
+	cred, err := ParseCredential(credential)
+	if err != nil {
+		return HealthStatus{}
+	}
+	_, leaseKey := a.slotLeaseKey(cred)
+	return a.health.evaluate(leaseKey, a.clock())
+}
+
 // SetClock overrides the Adapter's tab lifecycle clock (used in deterministic tests).
 func (a *Adapter) SetClock(now func() time.Time) {
 	if now != nil {
 		a.tabs.mu.Lock()
 		a.tabs.now = now
 		a.tabs.mu.Unlock()
+		if a.health != nil {
+			a.health.setClock(now)
+		}
 	}
 }
 
@@ -596,8 +631,37 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		if lease, ok = a.tabs.beginMainProbe(leaseKey); !ok {
 			return errMainTabInUse
 		}
-	} else if lease, err = a.tabs.begin(ctx, leaseKey, read); err != nil {
-		return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
+	} else {
+		wantHeal := false
+		if read && a.health != nil {
+			wantHeal, _ = a.health.needsSelfHeal(leaseKey, a.clock())
+		}
+		if lease, err = a.tabs.beginWithHeal(ctx, leaseKey, read, wantHeal); err != nil {
+			return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
+		}
+	}
+	if lease.safeToHeal && a.health != nil {
+		now := a.clock()
+		if degraded, reason := a.health.needsSelfHeal(leaseKey, now); degraded {
+			prevSlot := slot
+			nextSlot := a.rotateSlot(cred, baseSlot, prevSlot)
+			if nextSlot != prevSlot {
+				if lease.wasOpen && ctx.Err() == nil {
+					closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					_, _ = a.driver.Run(closeCtx, RunRequest{
+						MachineID: cred.MachineID,
+						Backend:   cred.Backend,
+						ProfileID: cred.ProfileID,
+						Slot:      prevSlot,
+						Script:    closeIdleTabScript,
+						TimeoutMS: 5_000,
+					})
+					cancel()
+				}
+				slot = nextSlot
+				a.health.markHealed(leaseKey, a.clock(), reason)
+			}
+		}
 	}
 	if lease.reload {
 		script = reloadScript(script)
@@ -634,15 +698,26 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 			TimeoutMS: int(timeout / time.Millisecond),
 		})
 	}
+	runStart := a.clock()
 	res, err := runWithSlot(slot)
+	runEnd := a.clock()
 	if err != nil && isBrowserNoResultError(err.Error()) {
 		nextSlot := a.rotateSlot(cred, baseSlot, slot)
+		if nextSlot != slot && a.health != nil {
+			a.health.markHealed(leaseKey, runEnd, HealthReasonNoResult)
+		}
 		// For read operations, immediately retry once on the fresh task space so a wedged ego-browser space
 		// self-heals transparently without losing cookies or origin-wide localStorage. For sends/writes we rotate
 		// the slot for subsequent calls without risking an automatic double-send.
 		if read && ctx.Err() == nil && nextSlot != slot {
+			runStart = a.clock()
 			res, err = runWithSlot(nextSlot)
+			runEnd = a.clock()
 		}
+	}
+	if a.health != nil {
+		timedOut := isRunTimedOut(ctx, err, res.Error)
+		a.health.record(leaseKey, read, runEnd.Sub(runStart), timedOut, runEnd)
 	}
 	if err != nil {
 		return classifyDriverError(ctx, err)
@@ -1002,13 +1077,19 @@ func (a *Adapter) IdleTabs(now time.Time) []provider.ResidentTab {
 	snaps := a.tabs.idleSnapshots(now)
 	out := make([]provider.ResidentTab, 0, len(snaps))
 	for _, s := range snaps {
+		expiry := s.idleExpiry
+		if a.health != nil {
+			if degraded, _ := a.health.needsSelfHeal(s.key, now); degraded && (expiry.IsZero() || now.Before(expiry)) {
+				expiry = now
+			}
+		}
 		out = append(out, provider.ResidentTab{
 			Closer:     a,
 			MachineID:  s.cred.MachineID,
 			Backend:    s.cred.Backend,
 			Key:        s.key,
 			LastUsed:   s.lastUsed,
-			IdleExpiry: s.idleExpiry,
+			IdleExpiry: expiry,
 			MaxKeep:    s.maxKeep,
 		})
 	}
@@ -1037,6 +1118,13 @@ func (a *Adapter) CloseIdleTab(ctx context.Context, key string) bool {
 	})
 	cancel()
 	closed := err == nil && strings.TrimSpace(res.Error) == ""
+	if closed && a.health != nil {
+		now := a.clock()
+		if degraded, reason := a.health.needsSelfHeal(key, now); degraded {
+			a.rotateSlot(cred, baseSlot, slot)
+			a.health.markHealed(key, now, reason)
+		}
+	}
 	a.tabs.endIdleClose(key, closed)
 	return closed
 }
@@ -1051,6 +1139,9 @@ func (a *Adapter) ForgetCredential(credential string) {
 	baseSlot, leaseKey := a.slotLeaseKey(cred)
 	if !a.grouped {
 		a.tabs.forget(leaseKey)
+		if a.health != nil {
+			a.health.forget(leaseKey)
+		}
 	}
 	if ak := a.authUserKey(cred); ak != "" {
 		a.authUserMu.Lock()
@@ -1216,6 +1307,24 @@ func isBrowserOfflineOrNetworkError(msg string) bool {
 		if strings.Contains(s, off) {
 			return true
 		}
+	}
+	return false
+}
+
+func isRunTimedOut(ctx context.Context, err error, resErr string) bool {
+	if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return true
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return true
+		}
+		if isBrowserTimeoutOrBusy(err.Error()) {
+			return true
+		}
+	}
+	if strings.TrimSpace(resErr) != "" && isBrowserTimeoutOrBusy(resErr) {
+		return true
 	}
 	return false
 }

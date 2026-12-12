@@ -219,6 +219,11 @@ type tabLease struct {
 	// mainProbe is a read that may navigate the space's own tab (a browser without temporary pages): it holds the
 	// tab like a recycling read, so no send starts in it meanwhile.
 	mainProbe bool
+	// safeToHeal is true when this read acquired exclusive ownership of an otherwise idle tab (inflight == 1,
+	// not busy, not userOpen) with closing held so a degraded slot can be safely closed and rotated without
+	// racing with concurrent reads or sends.
+	safeToHeal bool
+	wasOpen    bool
 }
 
 // beginMainProbe leases the space's tab for a read that navigates it and closes it afterwards, only when nothing is
@@ -243,6 +248,10 @@ func (t *tabs) beginMainProbe(key string) (tabLease, bool) {
 }
 
 func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, error) {
+	return t.beginWithHeal(ctx, key, read, false)
+}
+
+func (t *tabs) beginWithHeal(ctx context.Context, key string, read, wantHeal bool) (tabLease, error) {
 	for {
 		t.mu.Lock()
 		now := t.now()
@@ -274,9 +283,16 @@ func (t *tabs) begin(ctx context.Context, key string, read bool) (tabLease, erro
 		if read {
 			u.runs++
 			l.reload = u.reload && u.inflight == 1
+			if wantHeal && u.inflight == 1 && !u.busy && !u.userOpen {
+				l.safeToHeal = true
+				l.wasOpen = u.open
+				u.closing = make(chan struct{})
+			}
 			if u.inflight == 1 && (t.dueLocked(u, now) || t.closeAfterReadLocked(u)) {
 				l.recycle = true
-				u.closing = make(chan struct{})
+				if u.closing == nil {
+					u.closing = make(chan struct{})
+				}
 			}
 		}
 		t.mu.Unlock()
@@ -323,7 +339,7 @@ func (t *tabs) endUntouched(l tabLease) {
 		close(u.sending)
 		u.sending = nil
 	}
-	if (l.recycle || l.mainProbe) && u.closing != nil {
+	if (l.recycle || l.mainProbe || l.safeToHeal) && u.closing != nil {
 		close(u.closing)
 		u.closing = nil
 	}
@@ -347,7 +363,7 @@ func (t *tabs) endWithState(l tabLease, failed, recycled, busy, userOpened bool)
 		close(u.sending)
 		u.sending = nil
 	}
-	if (l.recycle || l.mainProbe) && u.closing != nil {
+	if (l.recycle || l.mainProbe || l.safeToHeal) && u.closing != nil {
 		close(u.closing)
 		u.closing = nil
 	}
