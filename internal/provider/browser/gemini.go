@@ -737,6 +737,10 @@ func (geminiSite) send(ctx context.Context, a *Adapter, credential string, sessi
 	case "human check", "http 429":
 		// Refused before anything was typed: nothing went out.
 		return provider.SendResult{}, geminiError(r.Error)
+	case "needs attention":
+		// The conversation is paused on an in-page confirmation card (e.g. Run Command Allow / Don't allow):
+		// nothing was typed, so the owner or an active AlwaysAllowLease can resolve the card safely.
+		return provider.SendResult{}, &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
 	case "busy", "not sent":
 		// Gemini still writing an answer in the conversation, or the message still in the composer after the wait
 		// (cleared from it): it did not go, and can be sent again.
@@ -890,8 +894,38 @@ if (isNew) {
   // A new conversation is a chat, not a task.
   await page.click("loc=css:" + CHAT_MODE, { timeout: 3000 }).catch(() => {});
 }
-// 3. Not while Gemini still writes an answer in the conversation.
+// 3. Not while Gemini still writes an answer in the conversation (live DOM stop button).
 if (!(await waitIdle(20000))) return { error: "busy" };
+// 3.2. Busy / needs-attention double-check via Gemini's sidebar task status RPC (MaZiqc): even if the DOM stop
+// button momentarily flickers between tool steps or disappears while paused on an in-page confirmation card, never
+// interrupt a running remote task or type over a pending approval card (preserving AlwaysAllowLease / pending_action).
+const checkSidebarStatus = async (convID) => page.evaluate(async (cid) => {
+%s
+  try {
+    const waitList = await __tasks([3, 5], 30);
+    if (waitList.some(t => t.id === cid)) return { status: "waiting" };
+    const runList = await __tasks([2], 30);
+    if (runList.some(t => t.id === cid)) return { status: "running" };
+    return { status: "idle" };
+  } catch (e) {
+    // Minimal DOM-only test harnesses or transient RPC hiccups fall back to the DOM stop-button check above.
+    return { status: "unknown" };
+  }
+}, convID).catch(() => ({ status: "unknown" }));
+if (!isNew && target) {
+  let sb = await checkSidebarStatus(target);
+  if (sb.status === "waiting") return { error: "needs attention" };
+  if (sb.status === "running") {
+    const sbEnd = Date.now() + Math.min(10000, left());
+    while (sb.status === "running" && Date.now() < sbEnd) {
+      await sleep(1000);
+      if (await busy()) continue;
+      sb = await checkSidebarStatus(target);
+    }
+    if (sb.status === "waiting") return { error: "needs attention" };
+    if (sb.status === "running") return { error: "busy" };
+  }
+}
 // 3.5. Switch to the target model (if requested) before typing anything; never silently send with the wrong model.
 let selectedModel = "";
 if (ARGS0.model) {
@@ -947,6 +981,14 @@ if (ARGS0.model) {
 }
 const want = norm(ARGS0.text);
 before = { ...(await look()), fresh: before.fresh };
+// 4.5. Pre-send route identity guard: confirm the tab is still on target (never send into a drifted /app or another chat).
+if (!isNew && target) {
+  const curMatch = String(before.path || "").match(/\/(?:u\/\d+\/)?app\/([^/?#]+)/);
+  if (!curMatch || curMatch[1].replace(/^c_/, "") !== String(target).replace(/^c_/, "")) {
+    await setDraft("");
+    return { error: "not sent", cause: "conversation drift" };
+  }
+}
 const went = (now) => (now.turns > before.turns || (isNew && now.turns > 0)) && norm(now.last) === want;
 const clicked = await page.click("loc=css:" + SEND, { timeout: 3000 }).then(() => true).catch(() => false);
 if (!clicked) await page.press("loc=css:" + SEL, "Enter");
@@ -1011,7 +1053,7 @@ if (selectedModel) out.model = selectedModel;
 if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
 return out;
 `, args, target.mainKey, geminiMainKey, geminiComposerSel, geminiSendSel, geminiStopSel, geminiQuerySel, geminiQueryTextSel, geminiChatModeSel,
-		geminiEnsureAccountHelpersJS(), geminiModelPickerHelpersJS(), geminiAccountInfoJS, geminiStorageJS, geminiHumanCheckJS, geminiAccountInfoJS, geminiPrelude)
+		geminiEnsureAccountHelpersJS(), geminiModelPickerHelpersJS(), geminiAccountInfoJS, geminiStorageJS, geminiHumanCheckJS, geminiAccountInfoJS, geminiPrelude, geminiPrelude)
 }
 
 // readQuota reads Gemini's real usage windows (Current usage + Weekly limit and their reset times) from
