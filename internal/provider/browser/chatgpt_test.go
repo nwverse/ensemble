@@ -219,7 +219,8 @@ func TestChatGPTSend(t *testing.T) {
 func TestChatGPTGroupSharesOneTab(t *testing.T) {
 	fd := &fakeDriver{name: "ego", answer: func(RunRequest) (RunResult, error) { return hubOutput(t, map[string]any{"items": []any{}}), nil }}
 	ads := NewChatGPTGroup(fd)
-	if len(ads) != 3 || ads[0].Name() != "dots" || ads[1].Name() != "chatgpt_work" || ads[2].Name() != "chatgpt_chat" {
+	if len(ads) != 4 || ads[0].Name() != "dots" || ads[1].Name() != "chatgpt_work" || ads[2].Name() != "chatgpt_chat" ||
+		ads[3].Name() != "chatgpt_codex" {
 		t.Fatalf("group = %v", ads)
 	}
 	for _, a := range ads[1:] {
@@ -275,7 +276,7 @@ func TestChatGPTGroupSharesOneTab(t *testing.T) {
 
 func TestChatGPTSiblings(t *testing.T) {
 	ads := NewChatGPTGroup(&fakeDriver{})
-	if got := strings.Join(ads[0].Siblings(), ","); got != "chatgpt_work,chatgpt_chat" {
+	if got := strings.Join(ads[0].Siblings(), ","); got != "chatgpt_work,chatgpt_chat,chatgpt_codex" {
 		t.Fatalf("dots siblings = %q", got)
 	}
 	if len(ads[1].Siblings()) != 0 || len(New(SiteGeminiTasks, nil).Siblings()) != 0 {
@@ -549,7 +550,11 @@ func TestChatGPTEntriesKeepNoPlatformUnread(t *testing.T) {
 	if !provider.ReportsUnread(ads[0]) || !provider.CanClearUnread(ads[0]) {
 		t.Fatal("Dots lost its unread support")
 	}
-	for _, a := range ads[1:] {
+	// Codex's tasks keep no unread mark either; its list is read over another protocol (chatgpt_codex_test.go).
+	if c := ads[3]; provider.ReportsUnread(c) || provider.CanClearUnread(c) || provider.ReadingClearsUnread(c) {
+		t.Fatalf("%s claims ChatGPT unread support", c.Name())
+	}
+	for _, a := range ads[1:3] {
 		if provider.ReportsUnread(a) || provider.CanClearUnread(a) || provider.ReadingClearsUnread(a) {
 			t.Fatalf("%s claims ChatGPT unread support", a.Name())
 		}

@@ -24,6 +24,10 @@ func TestSitesUnreadCapabilities(t *testing.T) {
 		{SiteClaudeDuet, true, false, true},
 		{SiteGeminiTasks, true, false, true},
 		{SiteMuse, true, true, true},
+		{SiteClaudeWork, true, false, true},
+		{SiteClaudeCode, true, false, true},
+		{SiteClaudeChat, false, false, false},
+		{SiteChatGPTCodex, false, false, false},
 		{genericSite, false, false, false},
 	} {
 		a := New(c.site, &fakeDriver{name: "ego"})
