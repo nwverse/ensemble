@@ -535,7 +535,8 @@ func quotaSourceLabel(l lang, prov string, q *protocol.Quota) string {
 
 func quotaEstimateSourceShort(l lang, prov string) string {
 	switch prov {
-	case grokBot, "claude_duet", "dots", "chatgpt_work", "chatgpt_chat", providerMuse, "gemini_tasks", groq.Name:
+	case grokBot, "claude_duet", "claude_chat", "claude_work", "claude_code", "dots", "chatgpt_work", "chatgpt_chat",
+		"chatgpt_codex", providerMuse, "gemini_tasks", groq.Name:
 		return l.t("等待读取真实额度（暂按本地记录估算）", "Waiting for first real allowance reading (local estimate meanwhile)")
 	default:
 		return l.t("本地发送记录估算（服务未公开实时额度）", "Local send-count estimate (service does not expose real-time allowance)")
@@ -562,10 +563,13 @@ func quotaEstimateMethod(l lang, prov string) string {
 	case "claude_duet":
 		return l.t("支持从已登录的 claude.ai 读取 5 小时、每周与 Duet 专属实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live 5-hour, weekly, and Duet credit usage from signed-in claude.ai; tap Sync now above to fetch.")
+	case "claude_chat", "claude_work", "claude_code":
+		return l.t("支持从已登录的 claude.ai 读取套餐的 5 小时与每周实时额度（同一 Claude 账号的各入口共用）；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
+			"Supports live 5-hour and weekly plan usage from signed-in claude.ai (shared by the login's entries); tap Sync now above to fetch.")
 	case providerAIStudio:
 		return l.t("Google AI Studio 网页版没有公开实时额度；这里按本机记录的 5 小时/24 小时发送条数估算，遇到限流时会自动显示真实限流状态。",
 			"Google AI Studio's web app exposes no live allowance; estimated from local 5h/24h sends, switching to the live cooldown when rate limited.")
-	case "dots", "chatgpt_work", "chatgpt_chat":
+	case "dots", "chatgpt_work", "chatgpt_chat", "chatgpt_codex":
 		return l.t("支持从已登录的 chatgpt.com 读取当前时段实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live rate-limit windows from signed-in chatgpt.com; tap Sync now above to fetch.")
 	case groq.Name:

@@ -1,6 +1,7 @@
 // Package providers builds the registry of the API providers club ships: cue, grok_bot and groq, and muse2api when
 // its server's address is configured, all through one HTTP client and its proxy. In standalone serve the browser
-// providers (muse, claude_duet, gemini_tasks, aistudio, dots, chatgpt_work, chatgpt_chat) are registered when a local browser
+// providers (muse, claude_duet, gemini_tasks, aistudio, dots, chatgpt_work, chatgpt_chat, chatgpt_codex,
+// claude_chat, claude_work, claude_code) are registered when a local browser
 // is configured: Orca's built-in browser (PERSONAL_AGENT_CLUB_ORCA_BROWSER) and/or ego-browser
 // (PERSONAL_AGENT_CLUB_LOCAL_EGO). After every built-in provider come the out-of-process plugins found in
 // Config.PluginPaths (PERSONAL_AGENT_CLUB_PLUGINS, and the Persona shell's own plugins directory): each is started and
@@ -167,6 +168,9 @@ func Registry(c Config) (*provider.Registry, error) {
 			r.Register(browser.New(site, drv))
 		}
 		for _, a := range browser.NewChatGPTGroup(drv) {
+			r.Register(a)
+		}
+		for _, a := range browser.NewClaudeGroup(drv) {
 			r.Register(a)
 		}
 	}

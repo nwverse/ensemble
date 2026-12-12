@@ -54,18 +54,22 @@ type brand struct {
 // translated. A label carries no brackets: "Muse（网页版） · Ada" leaves a wider gap before the dot than any other
 // title, so the bracketed labels 0.6.1 and 0.6.2 showed are legacy spellings, read back as club's and shown anew.
 var brands = map[string]brand{
-	"grok_bot":     {zh: "Grok Bot", en: "Grok Bot", letters: "GB", color: "#191919", mark: "grokbot"},
-	"muse":         {zh: "Muse 网页版", en: "Muse (web)", legacy: []string{"Muse", "Muse（网页版）"}, site: []string{"Muse", "Chat", "聊天"}, letters: "Mu", color: "#7C3AED"},
-	"claude_duet":  {zh: "Claude Duet", en: "Claude Duet", site: []string{"Claude", "Duet", "Claude.ai", "Anthropic"}, letters: "Cl", color: "#C2410C"},
-	"gemini_tasks": {zh: "Gemini", en: "Gemini", legacy: []string{"Gemini Tasks", "Gemini 任务"}, site: []string{"Gemini", "Google", "Google Gemini", "Tasks", "任务"}, letters: "Ge", color: "#1D4ED8"},
-	"aistudio":     {zh: "Google AI Studio", en: "Google AI Studio", legacy: []string{"AI Studio"}, site: []string{"Google AI Studio", "AI Studio", "Google", "Studio"}, letters: "AS", color: "#3C4043"},
-	"dots":         {zh: "ChatGPT Dots", en: "ChatGPT Dots", legacy: []string{"Dots"}, site: []string{"ChatGPT", "Dots", "Dot", "OpenAI"}, letters: "Ch", color: "#0D0D0D", mark: "chatgpt"},
-	"chatgpt_work": {zh: "ChatGPT 工作", en: "ChatGPT Work", site: []string{"ChatGPT", "Work", "工作", "OpenAI"}, letters: "Wk", lettersZh: "工", color: "#0D0D0D", mark: "chatgpt_work"},
-	"chatgpt_chat": {zh: "ChatGPT 聊天", en: "ChatGPT Chat", site: []string{"ChatGPT", "Chat", "聊天", "OpenAI"}, letters: "Cg", lettersZh: "聊", color: "#0D0D0D", mark: "chatgpt_chat"},
-	"cue":          {zh: "Cue", en: "Cue", letters: "Cu", color: "#BE123C"},
-	"groq":         {zh: "Groq", en: "Groq", letters: "Gr", color: "#A21CAF"},
-	"muse2api":     {zh: "Muse 自建转接", en: "Muse (own relay)", legacy: []string{"Muse (muse2api)", "Muse（自建转接）"}, letters: "Re", lettersZh: "转", color: "#0E7490"},
-	"echo":         {zh: "演示账号", en: "Demo account", legacy: []string{"Echo", "Echo（演示）", "Echo (demo)"}, letters: "De", lettersZh: "演", color: "#4D7C0F"},
+	"grok_bot":      {zh: "Grok Bot", en: "Grok Bot", letters: "GB", color: "#191919", mark: "grokbot"},
+	"muse":          {zh: "Muse 网页版", en: "Muse (web)", legacy: []string{"Muse", "Muse（网页版）"}, site: []string{"Muse", "Chat", "聊天"}, letters: "Mu", color: "#7C3AED"},
+	"claude_duet":   {zh: "Claude Duet", en: "Claude Duet", site: []string{"Claude", "Duet", "Claude.ai", "Anthropic"}, letters: "Cl", color: "#C2410C"},
+	"gemini_tasks":  {zh: "Gemini", en: "Gemini", legacy: []string{"Gemini Tasks", "Gemini 任务"}, site: []string{"Gemini", "Google", "Google Gemini", "Tasks", "任务"}, letters: "Ge", color: "#1D4ED8"},
+	"aistudio":      {zh: "Google AI Studio", en: "Google AI Studio", legacy: []string{"AI Studio"}, site: []string{"Google AI Studio", "AI Studio", "Google", "Studio"}, letters: "AS", color: "#3C4043"},
+	"dots":          {zh: "ChatGPT Dots", en: "ChatGPT Dots", legacy: []string{"Dots"}, site: []string{"ChatGPT", "Dots", "Dot", "OpenAI"}, letters: "Ch", color: "#0D0D0D", mark: "chatgpt"},
+	"chatgpt_work":  {zh: "ChatGPT 工作", en: "ChatGPT Work", site: []string{"ChatGPT", "Work", "工作", "OpenAI"}, letters: "Wk", lettersZh: "工", color: "#0D0D0D", mark: "chatgpt_work"},
+	"chatgpt_chat":  {zh: "ChatGPT 聊天", en: "ChatGPT Chat", site: []string{"ChatGPT", "Chat", "聊天", "OpenAI"}, letters: "Cg", lettersZh: "聊", color: "#0D0D0D", mark: "chatgpt_chat"},
+	"chatgpt_codex": {zh: "ChatGPT Codex", en: "ChatGPT Codex", site: []string{"ChatGPT", "Codex", "OpenAI"}, letters: "Cx", color: "#1E3A8A"},
+	"claude_chat":   {zh: "Claude 聊天", en: "Claude Chat", site: []string{"Claude", "Chat", "聊天", "Claude.ai", "Anthropic"}, letters: "Cc", color: "#7C2D12"},
+	"claude_work":   {zh: "Claude 工作", en: "Claude Cowork", site: []string{"Claude", "Cowork", "Work", "工作", "Claude.ai", "Anthropic"}, letters: "Cw", color: "#A16207"},
+	"claude_code":   {zh: "Claude Code", en: "Claude Code", site: []string{"Claude Code", "Claude", "Code", "Claude.ai", "Anthropic"}, letters: "Cd", color: "#065F46"},
+	"cue":           {zh: "Cue", en: "Cue", letters: "Cu", color: "#BE123C"},
+	"groq":          {zh: "Groq", en: "Groq", letters: "Gr", color: "#A21CAF"},
+	"muse2api":      {zh: "Muse 自建转接", en: "Muse (own relay)", legacy: []string{"Muse (muse2api)", "Muse（自建转接）"}, letters: "Re", lettersZh: "转", color: "#0E7490"},
+	"echo":          {zh: "演示账号", en: "Demo account", legacy: []string{"Echo", "Echo（演示）", "Echo (demo)"}, letters: "De", lettersZh: "演", color: "#4D7C0F"},
 }
 
 // Letters is a provider's letter avatar in lang: what an account's or a service's row draws when the app shows no

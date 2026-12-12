@@ -72,9 +72,9 @@ func siteOf(l lang, p string) siteFacts {
 		return siteFacts{"Google", "gemini.google.com", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
 	case providerAIStudio:
 		return siteFacts{"Google", "aistudio.google.com", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
-	case "dots", "chatgpt_work", "chatgpt_chat":
+	case "dots", "chatgpt_work", "chatgpt_chat", "chatgpt_codex":
 		return siteFacts{"ChatGPT", "chatgpt.com", l.t("「确认你是真人」验证", "the \"Verify you are human\" check")}
-	case "claude_duet":
+	case "claude_duet", "claude_chat", "claude_work", "claude_code":
 		return siteFacts{"Claude", "claude.ai", l.t("「确认你是真人」验证", "the \"Verify you are human\" check")}
 	case "muse":
 		return siteFacts{"Muse", "muse.ai", l.t("人机验证", "the human check")}

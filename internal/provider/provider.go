@@ -328,6 +328,26 @@ type StartOptions struct {
 	Title string
 	// Model is the model to select before sending the first message; "" keeps the page's/provider's current model.
 	Model string
+	// Repo is the repository a cloud coding agent works in (owner/name or its GitHub URL) and Branch the branch it
+	// starts from; "" keeps the page's default. Only a provider that StartsWithRepo takes them: the core refuses
+	// them for any other, never starting the task somewhere else than asked.
+	Repo   string
+	Branch string
+}
+
+// StartRepoSupporter is a provider whose new sessions can be started in a chosen repository and branch
+// (StartOptions.Repo / Branch): a cloud coding agent such as Claude Code on the web.
+type StartRepoSupporter interface {
+	StartsWithRepo() bool
+}
+
+// SupportsStartRepo says whether a starts sessions in the repository and branch asked for.
+func SupportsStartRepo(a Adapter) bool {
+	if _, ok := As[SessionCreatorWithOptions](a, CapStartOptions); !ok {
+		return false
+	}
+	s, ok := a.(StartRepoSupporter)
+	return ok && s.StartsWithRepo()
 }
 
 // SessionCreatorWithOptions is an optional extension of SessionCreator that honors StartOptions (such as Model).

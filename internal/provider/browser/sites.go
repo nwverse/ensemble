@@ -496,6 +496,12 @@ func (duetSite) readQuota(ctx context.Context, a *Adapter, credential string) ([
     }
     return { unavailable: true };
 `)
+	return claudeQuota(ctx, a, credential, script)
+}
+
+// claudeQuota runs script, which reads a claude.ai organization's /usage ({usage} or {unavailable}), and turns the
+// answer into readings: the 5-hour and weekly windows and the weekly promotional credit (maple_sundial).
+func claudeQuota(ctx context.Context, a *Adapter, credential, script string) ([]provider.QuotaReading, error) {
 	var r struct {
 		Error       string `json:"error"`
 		Unavailable bool   `json:"unavailable"`

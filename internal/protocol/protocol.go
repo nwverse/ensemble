@@ -638,6 +638,10 @@ type StartSessionParams struct {
 	Text      string `json:"text"`
 	// Model requests switching to a specific model before sending the first message (empty uses account default / page current).
 	Model string `json:"model,omitempty"`
+	// Repo and Branch are where a cloud coding agent (Claude Code on the web) starts the task: owner/name and the
+	// branch to start from. Refused by a provider that cannot start in a chosen repository.
+	Repo   string `json:"repo,omitempty"`
+	Branch string `json:"branch,omitempty"`
 }
 
 // AssistantSessionsParams are club.assistant_sessions.set's: active Persona main-assistant backing sessions.

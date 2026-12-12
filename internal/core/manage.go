@@ -611,6 +611,14 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		return protocol.Session{}, protocol.Unsupported("this provider does not support selecting a model").
 			Because(provider.CodeModelUnavailable)
 	}
+	repo, branch := strings.TrimSpace(p.Repo), strings.TrimSpace(p.Branch)
+	if branch != "" && repo == "" {
+		return protocol.Session{}, badInput("branch needs repo")
+	}
+	if repo != "" && !provider.SupportsStartRepo(adapter) {
+		return protocol.Session{}, protocol.Unsupported("this provider does not support starting in a chosen repository").
+			Because(provider.CodeUnavailable)
+	}
 	cred, found, err := s.vault.Get(ctx, acct.AccountID)
 	if err != nil {
 		return protocol.Session{}, err
@@ -626,7 +634,7 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		var co createOut
 		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
 			if hasOpts {
-				rs, sr, e := scOpts.CreateSessionWithOptions(ctx, c, text, provider.StartOptions{Title: title, Model: effectiveModel})
+				rs, sr, e := scOpts.CreateSessionWithOptions(ctx, c, text, provider.StartOptions{Title: title, Model: effectiveModel, Repo: repo, Branch: branch})
 				co = createOut{rs, sr}
 				return e
 			}

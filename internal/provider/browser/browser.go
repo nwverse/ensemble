@@ -263,6 +263,84 @@ var (
 	}
 )
 
+// SiteChatGPTCodex is ChatGPT's Codex mode (the header's ChatGPT / Codex switch on chatgpt.com): its cloud Codex
+// tasks, read through the Codex app-server protocol the page itself speaks over wss://codex-cloud-backend.chatgpt.com/
+// and started or continued through the Codex composer on the model asked for (chatgpt_codex.go). The same login and
+// tab as SiteDots (NewChatGPTGroup).
+var SiteChatGPTCodex = Site{
+	Provider:       "chatgpt_codex",
+	Label:          "ChatGPT Codex",
+	AppURL:         "https://chatgpt.com/",
+	Slot:           "pac-dots",
+	ComposerSel:    `div.ProseMirror[contenteditable="true"]`,
+	MessageLogSel:  `[data-message-author-role]`,
+	SignedOutHosts: []string{"auth/login"},
+	SendTimeout:    codexSendTimeout,
+	impl:           codexSite{},
+}
+
+// The entries of one claude.ai login besides Claude Duet: its plain chats, its work-mode (Cowork) tasks and its Claude
+// Code on the web sessions. They share one tab (NewClaudeGroup), apart from Duet's, which reloads claude.ai/duet for
+// its own reads; Claude Duet adds them as its siblings.
+var (
+	// SiteClaudeChat is claude.ai's plain conversations, read through the page's own /api/organizations/<org>/
+	// chat_conversations and sent through the composer, new ones started on the model asked for (claude_chat.go).
+	SiteClaudeChat = Site{
+		Provider:       "claude_chat",
+		Label:          "Claude Chat",
+		AppURL:         "https://claude.ai/new",
+		Slot:           "pac-claude",
+		ComposerSel:    claudeComposerSel,
+		SendButtonSel:  claudeSendSel,
+		MessageLogSel:  `[data-testid="user-message"], .font-claude-response`,
+		SignedOutHosts: []string{"login"},
+		SendTimeout:    claudeSendTimeout,
+		impl:           claudeChatSite{},
+	}
+	// SiteClaudeWork is claude.ai's work mode (Cowork): its tasks, which claude.ai runs as cloud sessions tagged
+	// cowork-remote, read through /v1/code/sessions and their events and started from claude.ai's New task composer
+	// (claude_sessions.go).
+	SiteClaudeWork = Site{
+		Provider:       "claude_work",
+		Label:          "Claude Cowork",
+		AppURL:         "https://claude.ai/task/new",
+		Slot:           "pac-claude",
+		ComposerSel:    claudeComposerSel,
+		SendButtonSel:  claudeSendSel,
+		MessageLogSel:  `[data-testid="user-message"], .font-claude-response`,
+		SignedOutHosts: []string{"login"},
+		SendTimeout:    claudeSendTimeout,
+		impl:           claudeSessionsSite{work: true},
+	}
+	// SiteClaudeCode is Claude Code on the web (claude.ai/code): its cloud sessions (environment anthropic_cloud),
+	// read through /v1/code/sessions and their events, started in the repository and branch asked for and continued
+	// through the session's composer (claude_sessions.go).
+	SiteClaudeCode = Site{
+		Provider:       "claude_code",
+		Label:          "Claude Code",
+		AppURL:         "https://claude.ai/code",
+		Slot:           "pac-claude",
+		ComposerSel:    claudeCodeComposerSel,
+		SendButtonSel:  claudeSendSel,
+		MessageLogSel:  `[data-testid="user-message"]`,
+		SignedOutHosts: []string{"login"},
+		SendTimeout:    claudeSendTimeout,
+		impl:           claudeSessionsSite{},
+	}
+)
+
+// ClaudeSites are the claude.ai entries NewClaudeGroup builds sharing one tab: chat, Cowork and Claude Code.
+var ClaudeSites = []Site{SiteClaudeChat, SiteClaudeWork, SiteClaudeCode}
+
+// NewClaudeGroup builds the Adapters of sites (ClaudeSites) sharing one tab per computer, as NewChatGPTGroup does for
+// ChatGPT's entries.
+func NewClaudeGroup(driver Driver, sites ...Site) []*Adapter {
+	if len(sites) == 0 {
+		sites = ClaudeSites
+	}
+	return newSiteGroup(driver, sites)
+}
+
 // SiteAIStudio is Google AI Studio (aistudio.google.com): the account's chat prompts, which AI Studio keeps in its
 // Google Drive, read through the page's own MakerSuiteService RPCs and sent through the prompt's composer; new chats
 // start on the model asked for (aistudio.go). Each Google account (/u/<n>) keeps a tab of its own, apart from Gemini's.
@@ -280,7 +358,7 @@ var SiteAIStudio = Site{
 }
 
 // ChatGPTSites are the entries of one ChatGPT login: Dots, Work and chat. NewChatGPTGroup builds them sharing one tab.
-var ChatGPTSites = []Site{SiteDots, SiteChatGPTWork, SiteChatGPTChat}
+var ChatGPTSites = []Site{SiteDots, SiteChatGPTWork, SiteChatGPTChat, SiteChatGPTCodex}
 
 // NewChatGPTGroup builds the Adapters of sites (ChatGPTSites) so they share one tab per computer: one slot, one tab
 // lease (a send of one waits for a send of another, a read never recycles the tab under another's send) and one
@@ -291,6 +369,11 @@ func NewChatGPTGroup(driver Driver, sites ...Site) []*Adapter {
 	if len(sites) == 0 {
 		sites = ChatGPTSites
 	}
+	return newSiteGroup(driver, sites)
+}
+
+// newSiteGroup builds the Adapters of sites, entries of one login, sharing one tab per computer (NewChatGPTGroup).
+func newSiteGroup(driver Driver, sites []Site) []*Adapter {
 	var out []*Adapter
 	for i, s := range sites {
 		a := New(s, driver)
@@ -569,6 +652,20 @@ func (a *Adapter) CreateSessionWithOptions(ctx context.Context, credential, text
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeUnavailable}
 	}
 	return sc.createSession(ctx, a, credential, text, opts)
+}
+
+// siteRepoStarter is a siteImpl whose new sessions start in the repository and branch asked for
+// (provider.StartOptions.Repo / Branch): Claude Code on the web's.
+type siteRepoStarter interface {
+	startsWithRepo() bool
+}
+
+var _ provider.StartRepoSupporter = (*Adapter)(nil)
+
+// StartsWithRepo says whether this site starts sessions in a chosen repository and branch (provider.StartRepoSupporter).
+func (a *Adapter) StartsWithRepo() bool {
+	r, ok := a.site.impl.(siteRepoStarter)
+	return ok && r.startsWithRepo()
 }
 
 func (a *Adapter) Name() string       { return a.site.Provider }

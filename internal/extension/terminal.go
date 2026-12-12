@@ -806,6 +806,12 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 		switch acct.Provider {
 		case "claude_duet":
 			detail = l.t("Claude Duet 运行在 Anthropic 托管云端，不对外提供 SSH 或沙箱终端入口。", "Claude Duet runs on Anthropic's hosted service without an SSH or sandbox shell.")
+		case "claude_chat", "claude_work":
+			detail = l.t("claude.ai 网页版不对外提供 SSH 或持续终端会话入口。", "claude.ai on the web does not expose SSH or a persistent shell.")
+		case "claude_code":
+			detail = l.t("Claude Code 网页版在 Anthropic 托管的云端沙箱里运行，不对外提供 SSH；要它跑命令请直接派任务。", "Claude Code on the web runs in Anthropic's hosted cloud sandbox without SSH; dispatch a task to run commands.")
+		case "chatgpt_codex":
+			detail = l.t("Codex 云端任务在 OpenAI 托管的云端环境里运行，不对外提供 SSH；要它跑命令请直接派任务。", "Codex cloud tasks run in OpenAI's hosted environment without SSH; dispatch a task to run commands.")
 		case "dots", "chatgpt_work", "chatgpt_chat":
 			detail = l.t("ChatGPT 网页版不对外提供 SSH 或持续终端会话入口。", "ChatGPT web does not expose SSH or a persistent shell.")
 		case providerAIStudio:

@@ -11,15 +11,35 @@
     "mark": "chatgpt_chat"
   },
   {
+    "file": "chatgpt_codex",
+    "letters": "Cx",
+    "color": "#1E3A8A"
+  },
+  {
     "file": "chatgpt_work",
     "letters": "Wk",
     "color": "#0D0D0D",
     "mark": "chatgpt_work"
   },
   {
+    "file": "claude_chat",
+    "letters": "Cc",
+    "color": "#7C2D12"
+  },
+  {
+    "file": "claude_code",
+    "letters": "Cd",
+    "color": "#065F46"
+  },
+  {
     "file": "claude_duet",
     "letters": "Cl",
     "color": "#C2410C"
+  },
+  {
+    "file": "claude_work",
+    "letters": "Cw",
+    "color": "#A16207"
   },
   {
     "file": "cue",

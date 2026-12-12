@@ -219,6 +219,12 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 						club.Registry().Register(a)
 					}
 				}
+				// claude.ai's chat, Cowork and Claude Code entries share one tab (browser.NewClaudeGroup).
+				if _, ok := club.Registry().Get(browser.SiteClaudeChat.Provider); !ok {
+					for _, a := range browser.NewClaudeGroup(driver) {
+						club.Registry().Register(a)
+					}
+				}
 			}
 			if strings.TrimSpace(cfg.Muse2APIURL) != "" {
 				// Through the hub's egress proxy, like every provider (storage.go), but waiting as long for an answer's
