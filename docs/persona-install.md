@@ -25,6 +25,15 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.60 adds
+
+- **New sibling entries appear right after an upgrade (#142).** When a space opens (the extension starting, or a hot
+  upgrade), every account that synced successfully before gets the sibling entries its provider now offers at once.
+  For example, Claude Duet gets claude.ai chat, Cowork and Claude Code, and ChatGPT Dots gets Codex. Before, they
+  waited for the login's next sync, and a browser account is not polled by default (`browser_poll_interval` off), so
+  they could stay missing until the owner opened a conversation or tapped Sync now. No page is opened to add them; each
+  new entry then syncs once in the background, as a sibling added after a sync does.
+
 ## What 0.7.59 adds
 
 - **Four new browser entries.** One claude.ai login now gives, besides Claude Duet:

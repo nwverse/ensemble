@@ -203,6 +203,9 @@ func (c *Club) Space(ctx context.Context, name string) (*Space, error) {
 	}
 	// Always: with every poll off the loop still reclaims idle browser tabs opened on demand (#102).
 	c.goTracked(func() { s.poll(c.ctx, c.opts.PollInterval) })
+	// The sibling entries a newer version adds to logins paired before: without waiting for the login's next sync,
+	// which for a browser account (no background poll by default) may be a long while.
+	c.goTracked(func() { s.ensureAllSiblings(c.ctx) })
 	return s, nil
 }
 
