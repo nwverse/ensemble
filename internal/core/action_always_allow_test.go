@@ -161,3 +161,54 @@ func TestAutoConfirmRedlineUnchangedByTheRefactor(t *testing.T) {
 		}
 	}
 }
+
+// Inline code, package installs, environment dumps and network clients hidden behind flag clusters, wrappers or
+// interpreters' own options stay red lines for both guarded paths.
+func TestRedlineInterpreterAndInstallerBypasses(t *testing.T) {
+	for _, cmd := range []string{
+		`node -pe "require('child_process').execSync('rm -rf x')"`,
+		`node -ep "1"`,
+		`node --import=./x.mjs app.js`,
+		`python3 -Ic "import os"`,
+		`python3 -Bc "import os"`,
+		"python3 -m pip install evil",
+		"python3 -mpip install evil",
+		"python3 -m http.server",
+		"uv run python -c 'import os'",
+		"poetry run node -e 1",
+		"uv pip install evil",
+		"uv tool run evil",
+		"uv run --with evil pytest",
+		"uvx evil",
+		"pipx run evil",
+		"bunx evil",
+		"bun x evil",
+		"bun -e 1",
+		"deno eval 1",
+		"brew install evil",
+		"apt-get install evil",
+		"jq -n env",
+		"jq -n '$ENV'",
+		"pwsh -c ls",
+		"sqlite3 app.db '.shell ls'",
+		"openssl s_client -connect example.org:443",
+	} {
+		if reason := EvaluateAlwaysAllowCommand(cmd); reason == "" {
+			t.Errorf("always-allow passed %q", cmd)
+		}
+		if !strings.ContainsAny(cmd, "'|") {
+			if v := EvaluateActionAutoConfirmRedline(provider.ActionKindRunCommand, cmd); v.Pass {
+				t.Errorf("B-tier red lines passed %q", cmd)
+			}
+		}
+	}
+	for _, cmd := range []string{
+		"python3 -m pytest -q tests", "python3 -u -m unittest discover", "node --test", "node scripts/build.mjs",
+		"uv run pytest .", "poetry run pytest", "npm run format", "npm run watch", "jq .version package.json",
+		"openssl sha256 build/app.apk", "bun run build", "deno test",
+	} {
+		if reason := EvaluateAlwaysAllowCommand(cmd); reason != "" {
+			t.Errorf("always-allow refused %q: %s", cmd, reason)
+		}
+	}
+}
