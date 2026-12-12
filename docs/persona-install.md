@@ -25,6 +25,27 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.57 adds
+
+- **Session always-allow leases for in-page command cards (#137).** A new setting, `action_always_allow`
+  (**页内命令卡：会话一直允许**), is off by default; while it is off, existing leases do nothing. With it on, the owner
+  can grant an always-allow lease on a phone card, through `club_agent_always_allow_grant` or the `always_allow`
+  argument of `club_agent_action_resolve`. A lease covers one session or a whole account, for the current
+  session (24h at most), a ttl, a number of turns or until revoked. While it holds, development command cards that clear
+  the always-allow filter (adb, build/test commands, read-only pipes, ordinary env prefixes, backtick-quoted commands
+  on confirm_action cards) can be passed by the hub's guarded auto-confirm instead of the phone. Login/OAuth,
+  sudo, deletion, `git push` (incl. `--force`), network and upload commands, credential paths and dangerous env
+  never pass. Before each click the lease, the live card fingerprint and the filter are checked again, and the
+  lease, mode and card digest go to the audit log. To revoke, use `club_agent_always_allow_revoke` (no card) or
+  `personal-agent-club always-allow revoke`.
+- **Tighter shared red lines (#137).** Both guarded paths now also refuse inline code hidden in option clusters or
+  runners (`node -pe`, `python3 -Ic`, `uv run python -c`), `python -m pip` / `http.server`, more installers
+  (`uvx`, `pipx`, `bun x`, `brew`, `apt-get`…), `jq` reading the environment, `pwsh -c`, database shells and
+  `openssl s_client`.
+- **Tokenless Web Hub needs a per-start local key (#136, closes #128).** Without `-tokens`, `serve` makes a random
+  local key at each start and logs the Web Hub URL carrying it; a loopback request without that key is no longer
+  treated as the owner's browser.
+
 ## What 0.7.56 adds
 
 - **Zero-resident browser tabs (#134, closes #102).** Default tab idle recycle tightens from 90s to 30s with
