@@ -41,6 +41,11 @@ const (
 	// geminiSidebarTitleRunes is the longest sidebar title taken as a name: a longer one is the first message, not a
 	// name.
 	geminiSidebarTitleRunes = 80
+	// geminiTaskStartWaitMs bounds how long starting a new Gemini Task holds the browser gate and tab lease once
+	// the new conversation ID is confirmed in the URL. Tasks execute asynchronously on Google's remote computer,
+	// so releasing the UI lock promptly (5s instead of geminiAnswerWaitMs = 60s) lets concurrent tasks and reads
+	// proceed while still catching immediate replies.
+	geminiTaskStartWaitMs = 5000
 )
 
 // geminiStarted is one task Ensemble started, as the page keeps it.
@@ -220,16 +225,17 @@ func geminiStartTaskScriptFor(target geminiAccountTarget, title, text string, at
 // clicking stop, while remembering prior conversation IDs so the new task ID is never confused with an earlier one.
 func geminiStartTaskScriptWithModelFor(target geminiAccountTarget, title, text, model string, at int64) string {
 	args, _ := json.Marshal(map[string]any{
-		"text":         text,
-		"title":        title,
-		"model":        strings.TrimSpace(model),
-		"at":           at,
-		"max":          geminiStartedMax,
-		"answerWaitMs": geminiAnswerWaitMs,
-		"budgetMs":     int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
-		"targetEmail":  target.wantEmail(),
-		"authUser":     target.authUser,
-		"scoped":       target.hasExplicitAccount(),
+		"text":            text,
+		"title":           title,
+		"model":           strings.TrimSpace(model),
+		"at":              at,
+		"max":             geminiStartedMax,
+		"answerWaitMs":    geminiAnswerWaitMs,
+		"taskStartWaitMs": geminiTaskStartWaitMs,
+		"budgetMs":        int((geminiSendTimeout - 10*time.Second) / time.Millisecond),
+		"targetEmail":     target.wantEmail(),
+		"authUser":        target.authUser,
+		"scoped":          target.hasExplicitAccount(),
 	})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
@@ -466,7 +472,13 @@ for (let i = 0; i < 20 && !kept && left() > 0; i++) {
   if (!kept) await sleep(500);
 }
 if (kept) await keep(kept);
-const answered = await waitIdle(Math.min(ARGS0.answerWaitMs, Math.max(0, left() - 8000)));
+// Short-lock dispatch: once the new task's address is confirmed and recorded, bound the post-send wait to
+// taskStartWaitMs so long-running remote tasks release the machine browser gate and tab lease quickly. When the
+// address has not appeared yet (PR #71 late-address path), keep the full answerWaitMs before re-checking.
+const waitMs = kept
+  ? Math.min(ARGS0.taskStartWaitMs || ARGS0.answerWaitMs, Math.max(0, left() - 8000))
+  : Math.min(ARGS0.answerWaitMs, Math.max(0, left() - 8000));
+const answered = await waitIdle(waitMs);
 // The address can lag the send; re-check after the answer wait (PR #71 late-address path).
 if (!kept) {
   for (let i = 0; i < 10 && !kept && left() > 0; i++) {
