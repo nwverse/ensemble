@@ -19,7 +19,7 @@ Ensemble 用**单一 Go 静态二进制 + 同一套 `core.Club` 核心引擎**�
 1. **作为 Persona 扩展（Personal Agent Club 插件）**：
    - 由 Persona Hub 通过标准输入/输出（stdio 扩展协议）直接拉起，向 Persona「Agents」页贡献 `pac` 对话源（`pac:<sessionKey>`），完整解锁浏览器平面与原生 API 全部个人 Agent；
    - 可选开启 **Persona 收件箱联动**（`ensemble` 连接器）：AI 新回复像邮件一样浮出，末尾给出的 `A / B / C` 选项自动变成可点按的快捷按钮，需要你拍板或重新登录时通过 P0 级推送直达手机；
-   - 通过已配对电脑的 `ego lite` 浏览器（Persona `browser.run` 能力）驱动网页平面适配器（`gemini_tasks`、`aistudio`、`claude_duet`、`dots`、`muse`）；
+   - 通过已配对电脑的 `ego lite` 浏览器（Persona `browser.run` 能力）驱动网页平面适配器（`gemini_tasks`、`aistudio`、`claude_duet`、`claude_chat`、`claude_work`、`claude_code`、`dots`、`chatgpt_work`、`chatgpt_chat`、`chatgpt_codex`、`muse`）；
    - 向主助手暴露受 **5 级安全门禁** 与按会话 **`FollowLease` 持续跟进租约** 约束的 `club_agent_*` 工具集，并支持 `runtime.sock` 主助手桥接与接入 Persona Hub 的 [Orca 右侧栏插件](integrations/orca/README.md)。
 2. **作为 Standalone 独立本地聚合服务（`personal-agent-club serve`）**：
    - **完全不依赖 Persona Hub 也能独立运行**，零 Node/前端构建依赖、零外部 CDN 请求；
@@ -164,6 +164,10 @@ scripts/persona-test.sh        # 运行 Persona Hub 官方一致性校验（需�
 | **Gemini Tasks** | `gemini_tasks` | 浏览器 | 已配对电脑浏览器（支持 `/u/<n>` 多 Google 账号） | 独立临时标签读取 `/usage?hl=en` | 支持（`kind: "task"`，支持先切模型再发首句） | 实时生成态 + 独立 Task WebShell |
 | **Google AI Studio** | `aistudio` | 浏览器 | 已配对电脑浏览器（支持 `/u/<n>` 多 Google 账号；该账号须已允许 AI Studio 访问 Google Drive，否则报 `DRIVE_ACCESS_REQUIRED`） | 本地估算 + 429 | 支持（新开 Chat Prompt，`ListModels` + 页面模型选择器先切模型再发首句） | 生成态（Run / 生成中） |
 | **Claude Duet** | `claude_duet` | 浏览器 | 已配对电脑浏览器 | `/api/organizations/<id>/usage`（`5h`、`7d`、`maple_sundial`） | 浏览器会话 + GitHub 仓库挂载 | 浏览器串行门禁 + Live Screen |
+| **Claude 聊天** | `claude_chat` | 浏览器 | 已配对电脑浏览器（作为 Claude Duet 的同登录入口自动添加，或单独添加） | `/api/organizations/<id>/usage`（`5h`、`7d`） | 支持（claude.ai 新开对话，`model_selector` 模型目录 + 模型选择器，选不中就拒绝） | 浏览器串行门禁 + Live Screen |
+| **Claude 工作（Cowork）** | `claude_work` | 浏览器 | 已配对电脑浏览器（Claude Duet 的同登录入口） | `/api/organizations/<id>/usage` | 支持（claude.ai「New task」工作模式；`/v1/code/sessions` 中带 `cowork-remote` 标签的会话） | 会话状态、平台未读（`mark_read`）、工具权限确认卡 |
+| **Claude Code 网页版** | `claude_code` | 浏览器 | 已配对电脑浏览器（Claude Duet 的同登录入口） | `/api/organizations/<id>/usage` | 支持（claude.ai/code 云端会话，可选 `repo`、`branch` 与模型；读 `/v1/code/sessions` 事件流） | 会话状态、平台未读、工具权限确认卡 |
+| **ChatGPT Codex** | `chatgpt_codex` | 浏览器 | 已配对电脑浏览器（ChatGPT Dots 的同登录入口，共用标签页） | `/backend-api/wham/usage` | 支持（Codex 模式云端任务，Codex `model/list` + 模型选择器；经页面的 Codex app-server WebSocket 读取） | 轮次状态、批准卡片 |
 | **Grok Bot** | `grok_bot` | 原生接口 | 设备码登录（`club.logins.grok_bot.*`）或粘贴 Token（支持自动刷新） | `GetSandUsageStatus`、`GetCurrentPeriodUsage` + 429 | 发送后 `90 s` 实时流监听 | `club.live` + 云沙箱休眠无感探测 |
 | **ChatGPT Dots** | `dots` | 浏览器 | 已配对电脑浏览器 | `/backend-api/wham/usage` | 多角色 Dots 会话同步与回复 | 浏览器串行门禁 + Live Screen |
 | **Muse 网页版** | `muse` | 浏览器 | 已配对电脑浏览器 | Settings › General › Usage | 主会话与侧边会话同步 | SSH 探针 / 对话辅助沙箱命令 |
@@ -172,7 +176,7 @@ scripts/persona-test.sh        # 运行 Persona Hub 官方一致性校验（需�
 | **Muse 自建转接** | `muse2api` | 原生接口 | 自建 [muse2api](https://github.com/czg86389-hub/muse2api) 服务密钥 | 429（`Retry-After`）+ 本地统计 | 本地保存历史 | 同次请求返回（最长 `110 s`） |
 | **演示账号** | `echo` | 纯内存 | `echo-*` 合成令牌（`-demo-echo` / `-demo`） | 合成测试数据 | 支持 `CreateSession` | 纯内存即时回显 |
 
-*说明：浏览器驱动平面（`gemini_tasks`、`aistudio`、`claude_duet`、`dots`、`muse`）需通过 Persona Hub 的远端浏览器驱动（`ego lite` / `browser.run`）运行。在无 Persona Hub 的独立 `serve` 模式下，原生 API 适配器（`cue`、`grok_bot`、`groq` 及可选 `muse2api`）通过禁止重定向的专用 HTTP 客户端直连上游（防止认证头跨域名泄露）；开启 `--demo` 时则自动注入 6 类个人 Agent 的纯内存模拟适配器以便本地预览与交互体验。*
+*说明：浏览器驱动平面（`gemini_tasks`、`aistudio`、`claude_duet`、`claude_chat`、`claude_work`、`claude_code`、`dots`、`chatgpt_work`、`chatgpt_chat`、`chatgpt_codex`、`muse`）需通过 Persona Hub 的远端浏览器驱动（`ego lite` / `browser.run`）运行。在无 Persona Hub 的独立 `serve` 模式下，原生 API 适配器（`cue`、`grok_bot`、`groq` 及可选 `muse2api`）通过禁止重定向的专用 HTTP 客户端直连上游（防止认证头跨域名泄露）；开启 `--demo` 时则自动注入 6 类个人 Agent 的纯内存模拟适配器以便本地预览与交互体验。*
 
 ---
 
