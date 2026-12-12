@@ -429,6 +429,11 @@ type AuditEntry struct {
 	Reason     string
 	// TargetAccountID is the second account an operation involves (an MCP hand-off's receiving account), if any.
 	TargetAccountID string
+	// Mode is a guard's mode: for always-allow, the card mode (run_command / confirm_action_command) or lease scope.
+	Mode string
+	// Card is a short digest of the card a guard acted on (kind and command, truncated), recorded only for cards
+	// that cleared the red lines.
+	Card string
 }
 
 // RecordAudit logs and retains a structured permission decision or safety-guard event.
@@ -465,6 +470,12 @@ func (s *Space) RecordAudit(e AuditEntry) {
 	}
 	if e.TargetAccountID != "" {
 		attrs = append(attrs, "target_account", e.TargetAccountID)
+	}
+	if e.Mode != "" {
+		attrs = append(attrs, "mode", e.Mode)
+	}
+	if e.Card != "" {
+		attrs = append(attrs, "card", e.Card)
 	}
 	if e.Verdict == Deny || e.Guard != "" {
 		s.log().Warn("permission audit", attrs...)

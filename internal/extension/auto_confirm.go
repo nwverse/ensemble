@@ -33,10 +33,14 @@ type autoConfirmRecord struct {
 	accountID  string
 	sessionKey string
 	leaseID    string
-	level      core.Control
-	operation  core.Operation
-	issuedAt   time.Time
-	expiresAt  time.Time
+	// alwaysAllowID is the always-allow lease (aal_…) a club_agent_action_resolve credential was issued under; set,
+	// leaseID is empty and actions.do re-checks that lease, the live card and EvaluateAlwaysAllowCard instead of the
+	// level's own auto-confirm rules.
+	alwaysAllowID string
+	level         core.Control
+	operation     core.Operation
+	issuedAt      time.Time
+	expiresAt     time.Time
 }
 
 // autoConfirmVault holds only in-memory, single-use grants. Tokens are never logged or persisted.
@@ -121,19 +125,29 @@ func (t *tools) issueAutoConfirm(p wire.ConnectorCallParams, rec autoConfirmReco
 	if p.ApprovalProtocol != autoConfirmProtocolV1 || verdict != core.Allow || rec.accountID == "" {
 		return nil
 	}
-	switch rec.level {
-	case core.ControlAuto:
+	if rec.alwaysAllowID != "" {
+		// The owner's always-allow lease stands in for Auto / a follow lease: any level that lets the assistant ask to
+		// send, for one exact session, for the card's allow only.
+		if rec.operation != core.OpSend || rec.sessionKey == "" ||
+			(rec.level != core.ControlConfirm && rec.level != core.ControlFollow && rec.level != core.ControlAuto) {
+			return nil
+		}
 		rec.leaseID = ""
-		if rec.operation != core.OpSend && rec.operation != core.OpStart && rec.operation != core.OpInterrupt {
+	} else {
+		switch rec.level {
+		case core.ControlAuto:
+			rec.leaseID = ""
+			if rec.operation != core.OpSend && rec.operation != core.OpStart && rec.operation != core.OpInterrupt {
+				return nil
+			}
+		case core.ControlFollow:
+			if (rec.operation != core.OpSend && rec.operation != core.OpInterrupt) ||
+				rec.sessionKey == "" || rec.leaseID == "" {
+				return nil
+			}
+		default:
 			return nil
 		}
-	case core.ControlFollow:
-		if (rec.operation != core.OpSend && rec.operation != core.OpInterrupt) ||
-			rec.sessionKey == "" || rec.leaseID == "" {
-			return nil
-		}
-	default:
-		return nil
 	}
 	rec.action = p.Name
 	rec.argsHash = sha256.Sum256(p.Args)
@@ -167,6 +181,9 @@ func (r autoConfirmRecord) matches(accountID, sessionKey string, level core.Cont
 	lease *store.FollowLease, now int64) bool {
 	if r.accountID != accountID || r.sessionKey != sessionKey || r.level != level || r.operation != op {
 		return false
+	}
+	if r.alwaysAllowID != "" {
+		return r.leaseID == "" // the always-allow lease itself is re-checked on the live card in actions.do
 	}
 	switch level {
 	case core.ControlAuto:

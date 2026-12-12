@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS agent_follow_leases (
 );
 CREATE INDEX IF NOT EXISTS agent_follow_leases_account_idx ON agent_follow_leases (account_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS agent_follow_leases_session_idx ON agent_follow_leases (session_key, created_at DESC);
-`
+` + alwaysAllowSchema
 
 // SQLite is a Store in one SQLite file (WAL).
 type SQLite struct {
@@ -466,10 +466,16 @@ func (s *SQLite) RemoveAccount(ctx context.Context, id string, deleteData bool, 
 			if _, err := tx.ExecContext(ctx, `UPDATE agent_follow_leases SET revoked_at = ?1, revoke_reason = 'account_removed', updated_at = ?1 WHERE account_id = ?2 AND revoked_at = 0`, now, id); err != nil && !isNoFollowLeasesTable(err) {
 				return err
 			}
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_always_allow_leases SET revoked_at = ?1, revoke_reason = 'account_removed', updated_at = ?1 WHERE account_id = ?2 AND revoked_at = 0`, now, id); err != nil && !isNoAlwaysAllowTable(err) {
+				return err
+			}
 			_, err := tx.ExecContext(ctx, `UPDATE agent_accounts SET status = 'removed', updated_at = ? WHERE account_id = ?`, now, id)
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_follow_leases WHERE account_id = ?`, id); err != nil && !isNoFollowLeasesTable(err) {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_always_allow_leases WHERE account_id = ?`, id); err != nil && !isNoAlwaysAllowTable(err) {
 			return err
 		}
 		for _, q := range []string{

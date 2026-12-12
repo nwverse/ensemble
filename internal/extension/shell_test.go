@@ -43,7 +43,19 @@ const attendedOrigin = wire.ConnectorOriginDeviceID("dev_test_attended")
 // reads each account's takeover machine, and the host's own answer ({}) does not hold to the call's schema.
 func startHost(t *testing.T, manifest []byte, run exttest.Run, config json.RawMessage) *exttest.Host {
 	t.Helper()
-	h := exttest.Start(t, manifest, run, config)
+	// The program's data directory is ours, not the host's t.TempDir: the host removes its temp dirs before it stops
+	// the program, while background loops (the waiting-session watch) may still write their state there. Registered
+	// before the host's own cleanups, this removal runs after the host stops the program, and a late write is no
+	// test failure.
+	data, err := os.MkdirTemp("", "pac-ext-data-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(data) })
+	h := exttest.StartWith(t, manifest, run, func(p *wire.InitializeParams) {
+		p.Config = config
+		p.Extension.DataDir = data
+	})
 	h.Answer(methodMachinesStatus, func(raw json.RawMessage) (any, error) {
 		var p machineStatusParams
 		if err := json.Unmarshal(raw, &p); err != nil {

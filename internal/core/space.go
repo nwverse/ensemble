@@ -66,6 +66,7 @@ type Space struct {
 	burstWrites       map[string][]int64
 	burstReqSeen      map[string]int64
 	consumedReqLeases map[string]consumedLeaseEntry
+	consumedReqAAL    map[string]consumedLeaseEntry
 	audits            []AuditEntry
 
 	unread unreadClears // guarded by mu

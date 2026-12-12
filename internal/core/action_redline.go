@@ -50,7 +50,11 @@ func init() {
 			"gpg", "gpg2", "op", "bw", "vault", "ssh-add", "ssh-keygen", "secret-tool", "keyctl", "history"},
 		"inline_code_forbidden": {"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "eval", "exec", "source", ".",
 			"xargs", "nohup", "nice", "timeout", "time", "watch", "script", "expect", "busybox", "command", "builtin",
-			"alias", "trap", "sudoedit", "perl", "ruby", "php", "lua", "awk", "gawk", "sed", "tee", "install", "ln", "mv"},
+			"alias", "trap", "sudoedit", "perl", "ruby", "php", "lua", "awk", "gawk", "sed", "tee", "install", "ln", "mv",
+			"pwsh", "powershell", "Rscript", "julia", "sqlite3", "psql", "mysql", "mongo", "mongosh", "redis-cli"},
+		"package_manager_command_forbidden": {"uvx", "pipx", "bunx", "pnpx", "brew", "apt", "apt-get", "dpkg", "yum", "dnf",
+			"rpm", "pacman", "apk", "port", "snap", "flatpak", "choco", "winget", "scoop", "sdkmanager", "conda", "mamba",
+			"micromamba"},
 	} {
 		for _, p := range progs {
 			redlinePrograms[p] = reason
@@ -149,23 +153,39 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			}
 		}
 	}
+	if reason := redlineArgv(argv); reason != "" {
+		return deny(reason)
+	}
+	return RedlineVerdict{Pass: true, Reason: "redline_clear"}
+}
+
+// redlineArgv is "" when the program and arguments of one simple command (env prefix already split off) cross no
+// program-level red line, else why they do. It is shared by every guarded path (B tier and always-allow).
+func redlineArgv(argv []string) string {
+	if len(argv) == 0 {
+		return "missing_program"
+	}
 	prog := path.Base(argv[0])
 	args := argv[1:]
 	if reason, bad := redlinePrograms[prog]; bad {
-		return deny(reason)
+		return reason
 	}
 	if strings.HasPrefix(prog, "mkfs") || strings.HasPrefix(prog, "newfs") {
-		return deny("destructive_command_forbidden")
+		return "destructive_command_forbidden"
 	}
-	if strings.HasPrefix(prog, "python") || strings.HasPrefix(prog, "node") || strings.HasPrefix(prog, "deno") || strings.HasPrefix(prog, "bun") {
-		base := prog
-		if strings.HasPrefix(prog, "python") {
-			base = "python"
-		}
-		for _, a := range args {
-			name, _, _ := strings.Cut(a, "=")
-			if redlineInlineFlags[base][name] || redlineInlineFlags[prog][name] || base == "python" && strings.HasPrefix(a, "-c") {
-				return deny("inline_code_forbidden")
+	if reason := redlineInterpreter(prog, args); reason != "" {
+		return reason
+	}
+	if redlineWrappers[prog] {
+		// A runner that starts another program (uv run python -c …, poetry run node -e …): judge what it starts too.
+		for j, a := range args {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if b := path.Base(a); redlineWrapped[b] || isInterpreter(b) {
+				if reason := redlineArgv(args[j:]); reason != "" {
+					return reason
+				}
 			}
 		}
 	}
@@ -178,7 +198,7 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			}
 			for _, w := range redlinePublishWords {
 				if low == w || gradle && strings.HasPrefix(low, w) {
-					return deny("remote_publish_forbidden")
+					return "remote_publish_forbidden"
 				}
 			}
 			continue
@@ -187,22 +207,47 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 		switch name {
 		case "-exec", "-execdir", "-ok", "-okdir", "-delete", "--exec", "--upload-pack", "--receive-pack", "-toolexec",
 			"--toolexec", "-overlay", "--overlay", "--init-script":
-			return deny("code_injection_flag_forbidden")
+			return "code_injection_flag_forbidden"
 		}
 		if gradle && (strings.HasPrefix(a, "-I") || strings.HasPrefix(a, "--init-script")) {
-			return deny("code_injection_flag_forbidden")
+			return "code_injection_flag_forbidden"
 		}
 	}
 	switch prog {
 	case "git":
 		if reason := redlineGit(args); reason != "" {
-			return deny(reason)
+			return reason
+		}
+	case "rg", "sort", "uniq", "find":
+		// Read-only tools with a way to run a program or write a file.
+		positional := 0
+		for _, a := range args {
+			name, _, _ := strings.Cut(a, "=")
+			switch {
+			case prog == "rg" && (name == "--pre" || name == "--pre-glob"):
+				return "code_injection_flag_forbidden"
+			case prog == "sort" && (a == "-o" || strings.HasPrefix(a, "-o") && !strings.HasPrefix(a, "--") || name == "--output"):
+				return "file_write_flag_forbidden"
+			case prog == "find" && (name == "-fprint" || name == "-fprint0" || name == "-fprintf" || name == "-fls"):
+				return "file_write_flag_forbidden"
+			case !strings.HasPrefix(a, "-"):
+				positional++
+			}
+		}
+		if prog == "uniq" && positional > 1 {
+			return "file_write_flag_forbidden"
+		}
+	case "adb":
+		// adb's own subcommands and what it hands the device's shell (adb shell su …, adb shell rm …, adb uninstall …)
+		// are red lines like any local command.
+		if reason := alwaysAllowADB(args); reason != "" {
+			return reason
 		}
 	case "docker", "podman", "nerdctl":
 		for _, a := range args {
 			switch a {
 			case "run", "exec", "push", "login", "rm", "rmi", "kill", "stop", "system", "volume", "network", "cp", "build", "compose", "start", "create":
-				return deny("container_command_forbidden")
+				return "container_command_forbidden"
 			}
 		}
 	case "kubectl", "helm", "oc":
@@ -210,22 +255,124 @@ func EvaluateActionAutoConfirmRedline(kind, command string) RedlineVerdict {
 			switch a {
 			case "apply", "delete", "create", "replace", "patch", "edit", "exec", "cp", "scale", "rollout", "drain",
 				"cordon", "taint", "label", "annotate", "port-forward", "proxy", "install", "uninstall", "upgrade", "rollback", "secret", "secrets":
-				return deny("cluster_command_forbidden")
+				return "cluster_command_forbidden"
 			}
 		}
-	case "npm", "pnpm", "yarn", "npx", "pip", "pip3", "cargo", "go", "gem", "bundle", "mvn", "twine", "poetry":
+	case "jq":
+		// jq reads the environment itself (env, $ENV).
+		for _, a := range args {
+			if strings.Contains(strings.ToLower(a), "env") {
+				return "credential_probe_forbidden"
+			}
+		}
+	case "openssl":
+		for _, a := range args {
+			switch a {
+			case "s_client", "s_server", "s_time", "ocsp":
+				return "network_command_forbidden"
+			}
+		}
+	case "npm", "pnpm", "yarn", "npx", "pip", "pip3", "cargo", "go", "gem", "bundle", "mvn", "twine", "poetry", "bun", "uv",
+		"deno", "pdm", "pipenv", "hatch", "rye", "pixi":
 		for _, a := range args {
 			switch a {
 			case "publish", "unpublish", "login", "adduser", "token", "owner", "deprecate", "dist-tag", "exec", "dlx", "x",
-				"upload", "install", "add", "i", "get", "uninstall", "remove", "link", "yank", "deploy", "run-script", "-toolexec", "-exec":
-				return deny("package_manager_command_forbidden")
+				"upload", "install", "add", "i", "get", "uninstall", "remove", "link", "yank", "deploy", "run-script", "-toolexec", "-exec",
+				"tool", "--with", "--with-requirements", "--with-editable":
+				return "package_manager_command_forbidden"
 			}
 		}
 		if prog == "npx" {
-			return deny("package_manager_command_forbidden")
+			return "package_manager_command_forbidden"
 		}
 	}
-	return RedlineVerdict{Pass: true, Reason: "redline_clear"}
+	return ""
+}
+
+// redlineWrappers start another program named among their arguments.
+var redlineWrappers = map[string]bool{"uv": true, "poetry": true, "pipenv": true, "pdm": true, "hatch": true, "rye": true,
+	"pixi": true, "npm": true, "pnpm": true, "yarn": true, "bundle": true, "mise": true, "asdf": true, "nix": true,
+	"nix-shell": true, "devbox": true, "cross-env": true, "env-cmd": true, "dotenv": true, "direnv": true}
+
+// redlineWrapped are the programs a wrapper's argument is judged as (a narrower set than redlinePrograms, whose
+// words like "format", "watch" or "." are common script names).
+var redlineWrapped = map[string]bool{"sudo": true, "su": true, "doas": true, "sh": true, "bash": true, "zsh": true,
+	"fish": true, "dash": true, "ksh": true, "csh": true, "tcsh": true, "eval": true, "exec": true, "xargs": true,
+	"perl": true, "ruby": true, "php": true, "lua": true, "awk": true, "gawk": true, "sed": true, "pwsh": true,
+	"powershell": true, "rm": true, "dd": true, "curl": true, "wget": true, "ssh": true, "scp": true, "rsync": true,
+	"nc": true, "ncat": true, "socat": true, "gh": true, "aws": true, "gcloud": true, "env": true, "printenv": true,
+	"sqlite3": true, "psql": true, "mysql": true}
+
+// redlinePythonModules are python -m modules that install packages, serve or send over the network.
+var redlinePythonModules = map[string]string{"pip": "package_manager_command_forbidden",
+	"pip3": "package_manager_command_forbidden", "ensurepip": "package_manager_command_forbidden",
+	"pipx": "package_manager_command_forbidden", "uv": "package_manager_command_forbidden",
+	"twine": "package_manager_command_forbidden", "http.server": "network_command_forbidden",
+	"smtpd": "network_command_forbidden", "smtplib": "network_command_forbidden", "ftplib": "network_command_forbidden",
+	"webbrowser": "network_command_forbidden", "telnetlib": "network_command_forbidden"}
+
+func isInterpreter(prog string) bool {
+	return strings.HasPrefix(prog, "python") || strings.HasPrefix(prog, "node") || strings.HasPrefix(prog, "deno") ||
+		strings.HasPrefix(prog, "bun")
+}
+
+// redlineInterpreter is "" unless prog is an interpreter told to run code given on the command line (python -c, -Ic,
+// node -e, -pe, --eval=…, --import…) or a python module that installs or talks to the network (python -m pip …).
+func redlineInterpreter(prog string, args []string) string {
+	if !isInterpreter(prog) {
+		return ""
+	}
+	base := prog
+	switch {
+	case strings.HasPrefix(prog, "python"):
+		base = "python"
+	case strings.HasPrefix(prog, "node"):
+		base = "node"
+	case strings.HasPrefix(prog, "deno"):
+		base = "deno"
+	case strings.HasPrefix(prog, "bun"):
+		base = "bun"
+	}
+	// Short-option letters that take inline code, as a cluster may hide them (-Ic, -pe).
+	inline := map[string]string{"python": "c", "node": "epri", "bun": "ep"}[base]
+	for i, a := range args {
+		name, _, _ := strings.Cut(a, "=")
+		if redlineInlineFlags[base][name] || redlineInlineFlags[prog][name] {
+			return "inline_code_forbidden"
+		}
+		if base == "node" {
+			switch name {
+			case "--import", "--loader", "--experimental-loader", "--interactive":
+				return "inline_code_forbidden"
+			}
+		}
+		if base == "deno" && (a == "repl" || a == "eval") {
+			return "inline_code_forbidden"
+		}
+		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") || len(a) < 2 {
+			continue
+		}
+		cluster := a[1:]
+		if inline != "" && strings.ContainsAny(cluster, inline) {
+			return "inline_code_forbidden"
+		}
+		if base == "python" {
+			if k := strings.IndexByte(cluster, 'm'); k >= 0 {
+				mod := cluster[k+1:]
+				if mod == "" && i+1 < len(args) {
+					mod = args[i+1]
+				}
+				if reason, bad := redlinePythonModules[strings.SplitN(mod, ".", 2)[0]]; bad {
+					return reason
+				}
+				if reason, bad := redlinePythonModules[mod]; bad {
+					return reason
+				}
+				return ""
+			}
+		}
+	}
+	return ""
 }
 
 // redlineGit is "" for a git command that crosses no red line, else why it does.

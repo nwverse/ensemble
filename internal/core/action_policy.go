@@ -13,6 +13,12 @@ type ActionPolicy struct {
 	// session holding an active follow lease) may be allowed without the phone card, once the hub's own
 	// connector_auto_confirm policy also covers the action.
 	AutoConfirm bool
+	// AlwaysAllow (action_always_allow) is the master switch of session always-allow leases: with it on, the owner
+	// may grant (only on a phone card) an always-allow lease for a session or an account, and while one is active
+	// club_agent_action_resolve may offer the hub a guarded-auto-confirm-v1 credential bound to it for a development
+	// card that clears EvaluateAlwaysAllowCard, at any level that lets the assistant ask to send. Off, existing leases
+	// do nothing.
+	AlwaysAllow bool
 }
 
 // SafeOptions is what the deterministic safe whitelist may accept under the policy.
