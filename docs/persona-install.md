@@ -25,6 +25,24 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.58 adds
+
+- **Short-lock Gemini Task dispatch (#139).** Once a newly started Gemini Task's conversation ID is confirmed in
+  `location.pathname` and recorded in `STARTED_KEY`, the post-send wait is bounded to 5s (down from 60s) so
+  long-running remote tasks release `browserMachineGate` and the tab sending lease quickly while keeping the full
+  wait path when the conversation address has not appeared yet.
+- **Busy / needs-attention double-check and route-drift guard (#139).** Before typing or sending into an existing
+  Gemini conversation, the browser script checks both the live DOM stop button and Gemini's sidebar task status RPC
+  (`MaZiqc`). Conversations paused on a confirmation card (`[3, 5]`) are refused immediately with retryable
+  `CodeBrowserBusy` (never typed over or auto-clicked, strictly preserving `AlwaysAllowLease` approval boundaries);
+  still-running tasks (`[2]`) wait/refuse cleanly; and `location.pathname` is re-verified right before clicking Send,
+  clearing the draft on conversation drift.
+- **Slow-response sliding window and safe idle self-heal (#139).** Browser slots track a 5-sample read/probe latency
+  median (>15s slow median), consecutive timeout streaks (>=2), and proactive max slot uptime (6h) with a 10m
+  cooldown. Degraded slots are closed and rotated only in safe idle windows (never during an in-flight call, a
+  `busy` streaming reply, or a `userOpen` Live Screen tab), both via `IdleTabs`/`CloseIdleTab` and under an
+  exclusive tab lease before an idle read.
+
 ## What 0.7.57 adds
 
 - **Session always-allow leases for in-page command cards (#137).** A new setting, `action_always_allow`
