@@ -26,6 +26,28 @@ func siblingID(acct store.Account, sibling string) string {
 	return sibling + ":" + rest
 }
 
+// ensureAllSiblings runs ensureSiblings for every account that has synced before, as a space opens: an upgrade that
+// gives a login new sibling entries (Claude Duet's claude.ai chat, Cowork and Claude Code; Dots' ChatGPT Codex) adds
+// them at once, from what the account's last good sync proved, without opening a page. An account that never synced,
+// or whose last sync failed, waits for its next good one.
+func (s *Space) ensureAllSiblings(ctx context.Context) {
+	if s.club == nil || s.club.opts.Registry == nil {
+		return
+	}
+	accounts, err := s.store.ListAccounts(ctx)
+	if err != nil {
+		return
+	}
+	for _, a := range accounts {
+		if ctx.Err() != nil {
+			return
+		}
+		if a.LastSyncedAt > 0 {
+			s.ensureSiblings(ctx, a.AccountID)
+		}
+	}
+}
+
 // ensureSiblings adds, once, the sibling entries of account id's login after it synced: each bound to the same
 // credential, named for the same person and under the same assistant control, synced in the background. An entry
 // already paired (by the owner, or added before) is left as it is, and one the owner removed is not added again.

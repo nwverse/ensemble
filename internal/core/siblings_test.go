@@ -220,3 +220,46 @@ func TestAnEntryWithoutServiceUnreadKeepsItUnknown(t *testing.T) {
 		t.Fatalf("platform unread known: %+v", s)
 	}
 }
+
+// A login paired and synced before an upgrade gave it new sibling entries gets them as soon as the space opens, not at
+// its next sync (a browser account is not polled by default); one that never synced, or failed its last sync, waits.
+func TestSiblingsAreAddedForSyncedLoginsWhenTheSpaceOpens(t *testing.T) {
+	ctx := context.Background()
+	dots := &withSiblings{scripted: newScripted("dots"), siblings: []string{"chatgpt_work"}}
+	st, v := store.NewMemory(), vault.NewMemory()
+	for _, a := range []store.Account{
+		{AccountID: "synced", Provider: "dots", ExternalAccountID: "dots:user-X:acc-1", Status: protocol.AccountActive,
+			AssistantControl: "read", LastSyncedAt: 1000, CreatedAt: 1, UpdatedAt: 1},
+		{AccountID: "never", Provider: "dots", ExternalAccountID: "dots:user-Y:acc-2", Status: protocol.AccountActive,
+			AssistantControl: "read", CreatedAt: 1, UpdatedAt: 1},
+		{AccountID: "failing", Provider: "dots", ExternalAccountID: "dots:user-Z:acc-3", Status: protocol.AccountActive,
+			AssistantControl: "read", LastSyncedAt: 1000, LastError: provider.CodeAuthFailed, CreatedAt: 1, UpdatedAt: 1},
+	} {
+		if err := st.InsertAccount(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.Put(ctx, a.AccountID, `{"machine_id":"mac-1"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	club := New(Options{Version: "test", Registry: provider.NewRegistry(dots, newScripted("chatgpt_work")),
+		FollowUps: []time.Duration{},
+		OpenSpace: func(string) (store.Store, vault.Vault, error) { return st, v, nil }})
+	t.Cleanup(club.Close)
+	space, err := club.Space(ctx, DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(accountsOf(t, space, "chatgpt_work")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	space.ensureAllSiblings(ctx) // the background pass's whole result, run again: it adds nothing twice
+	got := accountsOf(t, space, "chatgpt_work")
+	if len(got) != 1 || got[0].ExternalAccountID != "chatgpt_work:user-X:acc-1" || got[0].AssistantControl != "read" {
+		t.Fatalf("siblings on open: %+v", got)
+	}
+	if cred, ok, _ := v.Get(ctx, got[0].AccountID); !ok || cred != `{"machine_id":"mac-1"}` {
+		t.Fatalf("credential %q", cred)
+	}
+}
