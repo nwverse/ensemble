@@ -30,6 +30,9 @@ func builtins(t *testing.T) []provider.Provider {
 	for _, a := range browser.NewChatGPTGroup(nil) {
 		out = append(out, a)
 	}
+	for _, a := range browser.NewClaudeGroup(nil) {
+		out = append(out, a)
+	}
 	return out
 }
 
@@ -73,8 +76,21 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 		"echo":     {provider.CapConfirmSend, provider.CapLiveState, provider.CapStart},
 		"muse": slices.Concat([]C{provider.CapQuota, provider.CapPendingActions}, browserAlways,
 			[]C{provider.CapMCPSettings, provider.CapUnread}),
+		// Claude Duet adds the login's other claude.ai entries (entry_siblings).
 		"claude_duet": slices.Concat([]C{provider.CapQuota}, browserAlways,
-			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread}),
+			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread,
+				provider.CapSiblings}),
+		// claude.ai's chats start on a chosen model; Cowork and Claude Code sessions also report the service's own
+		// unread and their permission prompts (pending actions).
+		"claude_chat": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
+		"claude_work": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels, provider.CapPendingActions}, browserAlways, []C{provider.CapMCPSettings, provider.CapUnread}),
+		"claude_code": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels, provider.CapPendingActions}, browserAlways, []C{provider.CapMCPSettings, provider.CapUnread}),
+		// ChatGPT's cloud Codex tasks, started on a chosen Codex model; approvals are pending actions.
+		"chatgpt_codex": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
+			provider.CapModels, provider.CapPendingActions}, browserAlways, []C{provider.CapMCPSettings}),
 		"gemini_tasks": slices.Concat([]C{provider.CapQuota, provider.CapBoxState, provider.CapComputer,
 			provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapPendingActions,
 			provider.CapStoredTexts}, browserAlways, []C{provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread}),
@@ -124,7 +140,9 @@ func TestBuiltinLabels(t *testing.T) {
 	want := map[string]string{"cue": "Cue (Manus)", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
 		"echo": "Echo", "muse": browser.SiteMuse.Label, "claude_duet": browser.SiteClaudeDuet.Label,
 		"gemini_tasks": browser.SiteGeminiTasks.Label, "dots": browser.SiteDots.Label,
-		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label, "aistudio": browser.SiteAIStudio.Label}
+		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label, "aistudio": browser.SiteAIStudio.Label,
+		"chatgpt_codex": browser.SiteChatGPTCodex.Label, "claude_chat": browser.SiteClaudeChat.Label,
+		"claude_work": browser.SiteClaudeWork.Label, "claude_code": browser.SiteClaudeCode.Label}
 	for _, a := range builtins(t) {
 		if got := provider.Describe(a).Label; got != want[a.Name()] {
 			t.Errorf("%s: label %q, want %q", a.Name(), got, want[a.Name()])

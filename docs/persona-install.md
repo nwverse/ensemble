@@ -25,6 +25,23 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.59 adds
+
+- **Four new browser entries.** One claude.ai login now gives, besides Claude Duet:
+  - `claude_chat`, its plain chats: listed and read through claude.ai's own conversation API, continued through the
+    composer, and new chats started on the model asked for from claude.ai's model selector. A model the picker
+    cannot select is refused before anything is typed.
+  - `claude_work`, its work-mode (Cowork) tasks: the cloud sessions claude.ai tags `cowork-remote`, read through
+    their event stream and started from claude.ai's New task composer.
+  - `claude_code`, Claude Code on the web: cloud sessions (`anthropic_cloud`) read through `/v1/code/sessions` events,
+    started in the repository (`repo`) and branch (`branch`) asked for, and continued in the session's composer.
+  - Claude Duet adds all three as sibling entries, like Dots does for ChatGPT's. Cowork and Claude Code report the
+    service's own unread (cleared with `mark_read`) and show tool permission prompts as pending actions.
+  - One ChatGPT login also gains `chatgpt_codex`: the cloud Codex tasks of ChatGPT's Codex mode, read through the
+    Codex app-server protocol the page itself speaks, and started or continued in Codex mode on a chosen Codex model.
+- **`club_agent_start` takes `repo` and `branch`** for providers that can start in a chosen repository (Claude Code on
+  the web). Any other provider refuses them instead of starting somewhere else.
+
 ## What 0.7.58 adds
 
 - **Short-lock Gemini Task dispatch (#139).** Once a newly started Gemini Task's conversation ID is confirmed in

@@ -269,6 +269,13 @@ func TestDeclaredCapabilitiesAreUsed(t *testing.T) {
 	if !space.CanStart(f.Name()) {
 		t.Fatal("CanStart with start declared")
 	}
+	// A repository or branch is refused by a provider that cannot start in one, before anything is created.
+	if _, err := space.StartSession(ctx, protocol.StartSessionParams{AccountID: acct.AccountID, Text: "hi", Repo: "o/r"}); err == nil {
+		t.Fatal("a start in a repository was not refused by a provider without StartsWithRepo")
+	}
+	if _, err := space.StartSession(ctx, protocol.StartSessionParams{AccountID: acct.AccountID, Text: "hi", Branch: "main"}); err == nil {
+		t.Fatal("a branch without a repository was not refused")
+	}
 	started, err := space.StartSession(ctx, protocol.StartSessionParams{AccountID: acct.AccountID, Text: "hi", Title: "New"})
 	if err != nil || !started.CanSend {
 		t.Fatalf("start: %+v %v", started, err)

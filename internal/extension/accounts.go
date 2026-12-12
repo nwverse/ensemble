@@ -2253,7 +2253,8 @@ func providerName(l lang, p string) string {
 	return names.Brand(string(l), p)
 }
 
-// chatgptModeLabel returns a short mode label telling ChatGPT's three entries apart (工作/Work, 聊天/Chat, Dots),
+// chatgptModeLabel returns a short mode label telling the entries of one ChatGPT or claude.ai login apart (工作/Work,
+// 聊天/Chat, Dots, 云端 Agent for ChatGPT Codex and Claude Code),
 // used on account list rows where row.Badge is already occupied by statusBadge.
 func chatgptModeLabel(l lang, provider string) string {
 	switch provider {
@@ -2263,6 +2264,12 @@ func chatgptModeLabel(l lang, provider string) string {
 		return l.t("聊天", "Chat")
 	case "dots":
 		return "Dots"
+	case "chatgpt_codex", "claude_code":
+		return l.t("云端 Agent", "Cloud agent")
+	case "claude_chat":
+		return l.t("聊天", "Chat")
+	case "claude_work":
+		return l.t("工作", "Cowork")
 	}
 	return ""
 }
@@ -2283,6 +2290,14 @@ func chatgptModeBadge(r *ext.UIRequest, l lang, provider string) *wire.Badge {
 			return &wire.Badge{Text: label, Color: wire.ColorBlue}
 		case "dots":
 			return &wire.Badge{Text: label, Color: wire.ColorTeal}
+		case "chatgpt_codex":
+			return &wire.Badge{Text: label, Color: wire.ColorIndigo}
+		case "claude_chat":
+			return &wire.Badge{Text: label, Color: wire.ColorBlue}
+		case "claude_work":
+			return &wire.Badge{Text: label, Color: wire.ColorAmber}
+		case "claude_code":
+			return &wire.Badge{Text: label, Color: wire.ColorPurple}
 		}
 	}
 	return &wire.Badge{Text: label, Tone: wire.ToneNeutral}

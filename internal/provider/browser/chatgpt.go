@@ -1614,10 +1614,14 @@ func (chatgptSite) readQuota(ctx context.Context, a *Adapter, credential string)
 
 var _ provider.EntrySiblings = (*Adapter)(nil)
 
-// Siblings are the other entries of a Dots account's ChatGPT login (provider.EntrySiblings): ChatGPT Work and chat.
+// Siblings are the other entries of an account's login (provider.EntrySiblings): a Dots account's ChatGPT Work, chat
+// and Codex, and a Claude Duet account's claude.ai chat, Cowork and Claude Code.
 func (a *Adapter) Siblings() []string {
-	if a.site.Provider == SiteDots.Provider {
-		return []string{SiteChatGPTWork.Provider, SiteChatGPTChat.Provider}
+	switch a.site.Provider {
+	case SiteDots.Provider:
+		return []string{SiteChatGPTWork.Provider, SiteChatGPTChat.Provider, SiteChatGPTCodex.Provider}
+	case SiteClaudeDuet.Provider:
+		return []string{SiteClaudeChat.Provider, SiteClaudeWork.Provider, SiteClaudeCode.Provider}
 	}
 	return nil
 }

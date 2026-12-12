@@ -17,7 +17,12 @@ func TestGeminiPendingActionCapability(t *testing.T) {
 	if !New(SiteGeminiTasks, nil).SupportsPendingActions() || !provider.SupportsPendingActions(New(SiteGeminiTasks, nil)) || !New(SiteMuse, nil).SupportsPendingActions() {
 		t.Fatal("Gemini Tasks and Muse should support pending actions")
 	}
-	for _, site := range []Site{SiteClaudeDuet, SiteDots} {
+	for _, site := range []Site{SiteClaudeWork, SiteClaudeCode, SiteChatGPTCodex} {
+		if a := New(site, nil); !a.SupportsPendingActions() || !provider.SupportsPendingActions(a) {
+			t.Errorf("%s should support pending actions", site.Provider)
+		}
+	}
+	for _, site := range []Site{SiteClaudeDuet, SiteDots, SiteClaudeChat} {
 		a := New(site, nil)
 		if a.SupportsPendingActions() || provider.SupportsPendingActions(a) {
 			t.Errorf("%s should not support pending actions", site.Provider)
