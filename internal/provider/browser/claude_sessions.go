@@ -239,7 +239,10 @@ const __csMessages = (evs) => {
     if (t !== "user" && t !== "assistant") continue;
     const p = (e && e.payload) || {};
     if (p.isMeta === true || p.isSynthetic === true) continue;
-    const text = __csText((p.message || {}).content).trim();
+    let text = __csText((p.message || {}).content).trim();
+    // claude.ai prepends its own context to a task as a user event (the owner's timezone, …), wrapped in
+    // <system-reminder> tags: it is not the owner's message.
+    if (t === "user") text = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
     if (!text) continue;
     out.push({ id: String(p.uuid || e.event_id || ""), role: t, text, created_at: String(e.created_at || "") });
   }
@@ -650,8 +653,10 @@ let __csFound = null;
 const __csBefore = Array.isArray(__csCheck.before) ? __csCheck.before : [];
 for (let i = 0; i < 25 && !__csConv; i++) {
   await __csWait(1000);
-  const m = String(await Promise.resolve().then(() => page.url()).catch(() => "")).match(/\/(?:code|task|cowork)\/(cse_[A-Za-z0-9]+)/);
-  if (m && !__csBefore.includes(m[1]) && (ARGS.kind === "task" || /\/code\//.test(m[0]))) __csConv = m[1];
+  // The new session's address names it as cse_<id> or, on claude.ai/code, as session_<id> (the same id).
+  const m = String(await Promise.resolve().then(() => page.url()).catch(() => "")).match(/\/(?:code|task|cowork)\/(?:cse|session)_([A-Za-z0-9]+)/);
+  const __csNew = m ? "cse_" + m[1] : "";
+  if (m && !__csBefore.includes(__csNew) && (ARGS.kind === "task" || /\/code\//.test(m[0]))) __csConv = __csNew;
   else if (ARGS.kind === "task" && i % 3 === 2) {
     const r = await __csOp("newTask", { since: __csStarted, before: __csBefore });
     if (r && r.error === "auth") return { error: "auth", typed: true };

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -717,5 +720,38 @@ func TestClaudeSessionsScriptsCarryNoSecrets(t *testing.T) {
 				t.Errorf("%s mentions %q", name, bad)
 			}
 		}
+	}
+}
+
+// Found on the live page (2026-12-12): claude.ai prepends its own context to a Cowork task as a user event wrapped in
+// <system-reminder> tags, which is not the owner's message; and a new Claude Code session's address names it
+// session_<id> as often as cse_<id>.
+func TestClaudeSessionsLiveFindings(t *testing.T) {
+	if !strings.Contains(claudeSessionsSendJS, `(?:cse|session)_([A-Za-z0-9]+)`) {
+		t.Fatal("a new session's session_<id> address is not taken")
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	evs := `[
+	  {"event_id":"e1","event_type":"user","created_at":"2026-12-12T18:38:48Z","payload":{"uuid":"u0","message":{"role":"user","content":"<system-reminder>The user's timezone is America/Los_Angeles.</system-reminder>"}}},
+	  {"event_id":"e2","event_type":"user","created_at":"2026-12-12T18:38:48Z","payload":{"uuid":"u1","message":{"role":"user","content":"回复 OK"}}},
+	  {"event_id":"e3","event_type":"assistant","created_at":"2026-12-12T18:38:50Z","payload":{"uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]}}}
+	]`
+	src := sitePrelude + claudePrelude + claudeSessionsJS + "\nconsole.log(JSON.stringify(__csMessages(" + evs + ")));\n"
+	path := filepath.Join(t.TempDir(), "msgs.mjs")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("node", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	var msgs []siteMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &msgs); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if len(msgs) != 2 || msgs[0].ID != "u1" || msgs[0].Text != "回复 OK" || msgs[1].Text != "OK" {
+		t.Fatalf("messages = %+v", msgs)
 	}
 }
