@@ -26,8 +26,10 @@ import (
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/names"
 	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/echo"
+	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
 	"github.com/nwverse/ensemble/internal/provider/web"
 	"github.com/nwverse/ensemble/internal/runtime"
@@ -79,6 +81,9 @@ type Config struct {
 	BrowserPollInterval string `json:"browser_poll_interval"`
 	// LazySessionSync (on unless switched off) refreshes a session in the background when the owner opens it.
 	LazySessionSync *bool `json:"lazy_session_sync"`
+	// GeminiAppHelper is the absolute path of the Gemini.app accessibility helper (gemini_app, macOS only); the
+	// environment's PERSONAL_AGENT_CLUB_GEMINI_APP, when set, wins (geminiAppFromSettings).
+	GeminiAppHelper string `json:"gemini_app_helper"`
 	// BrowserTabIdle is how long a browser tab may sit unused before it is closed: "0s" right after each read, "30s"
 	// (the default), "90s" the warm reuse of before. PERSONAL_AGENT_CLUB_TAB_IDLE, when set, wins.
 	BrowserTabIdle string `json:"browser_tab_idle"`
@@ -240,6 +245,11 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 					club.Registry().Register(m)
 				}
 			}
+			if p, why := geminiAppFromSettings(club.Registry(), cfg.GeminiAppHelper, cmp.Or(init.Info().DataDir, ext.Env().Data), geminiapp.Supported()); p != nil {
+				club.Registry().Register(p)
+			} else if why != "" {
+				slog.Warn("gemini_app_helper ignored", "why", why)
+			}
 			if cfg.DemoEcho {
 				if _, ok := club.Registry().Get(echo.Name); !ok {
 					club.Registry().Register(echo.New())
@@ -323,6 +333,31 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			},
 		},
 	}
+}
+
+// geminiAppFromSettings is gemini_app as the gemini_app_helper setting asks for it, or nil and why not (why is ""
+// when nothing was asked). The environment's PERSONAL_AGENT_CLUB_GEMINI_APP wins: with it, the provider is already
+// in reg. Off macOS, or with a path that is not absolute, nothing is registered; the helper's own safety checks (its
+// file and directory nobody else can write, a link judged by its target) run before every use.
+func geminiAppFromSettings(reg *provider.Registry, helper, dataDir string, supported bool) (*geminiapp.Provider, string) {
+	helper = strings.TrimSpace(helper)
+	if helper == "" {
+		return nil, ""
+	}
+	if _, ok := reg.Get(geminiapp.Name); ok {
+		return nil, "PERSONAL_AGENT_CLUB_GEMINI_APP is set and wins"
+	}
+	if !supported {
+		return nil, "not macOS"
+	}
+	if !filepath.IsAbs(helper) {
+		return nil, "not an absolute path"
+	}
+	state := geminiapp.DefaultStateDir()
+	if dataDir != "" {
+		state = filepath.Join(dataDir, "gemini-app")
+	}
+	return geminiapp.New(geminiapp.Options{Helper: geminiapp.ExecHelper{Path: filepath.Clean(helper)}, StateDir: state}), ""
 }
 
 // bothDone closes once a and b have both closed.

@@ -353,6 +353,11 @@ func (p *taskPanel) state(ctx context.Context, space *core.Space, r *panelRun) (
 	if sess.Status == protocol.SessionStatusWaiting {
 		return runWaiting, "等你确认：" + orText(strings.TrimSpace(sess.PendingActionSummary), firstLine(answer), label+" 在等你确认")
 	}
+	// Stopped before it was done, without failing or asking anything: the owner decides whether it goes on, so the
+	// run waits on them rather than counting as done.
+	if sess.LastTurnError == protocol.TurnStoppedEarly && !user {
+		return runWaiting, "等你决定：" + label + " 没做完就停下了，回复「继续」可让它接着做"
+	}
 	if answer != "" && !user {
 		if opts := parseOptions(answer); len(opts) > 0 {
 			labels := make([]string, 0, len(opts))

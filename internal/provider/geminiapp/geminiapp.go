@@ -66,7 +66,7 @@ const (
 	// TurnStoppedEarly: Gemini stopped working on the turn (the conversation is idle and waits for nothing) before
 	// writing DONE. GeminiDock sends "继续…" on its own; Ensemble never sends unasked, so it says so and the owner
 	// (or the assistant, through a confirmed send) decides whether to continue.
-	TurnStoppedEarly = "stopped_early"
+	TurnStoppedEarly = protocol.TurnStoppedEarly
 	// TurnConversationLost: Gemini.app no longer lists the task's conversation.
 	TurnConversationLost = "conversation_lost"
 )
@@ -135,6 +135,25 @@ func (p *Provider) now() time.Time {
 		return p.opts.Now()
 	}
 	return time.Now()
+}
+
+// HelperProblem is why the configured helper cannot be run now, in the owner's words ("" when it can, or when the
+// helper is not an ExecHelper): what the pairing page shows before anything is tried.
+func (p *Provider) HelperProblem() string {
+	h, ok := p.opts.Helper.(ExecHelper)
+	if !ok {
+		return ""
+	}
+	err := CheckHelper(h.Path)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, os.ErrPermission):
+		return "Ensemble 读不到辅助程序（" + h.Path + "）：多半是扩展沙箱挡住了。请在 Persona 里关掉 Ensemble 的沙箱（personad extension sandbox personal-agent-club off）后重启扩展。"
+	case errors.Is(err, os.ErrNotExist):
+		return "找不到辅助程序：" + h.Path + "。请确认 GeminiDock 已安装，路径填对了。"
+	}
+	return "辅助程序不能用：" + err.Error()
 }
 
 // Supported says whether this system can run gemini_app at all (macOS).
@@ -376,22 +395,93 @@ func (p *Provider) ListSessions(ctx context.Context, credential string) ([]provi
 	if err != nil {
 		return nil, err
 	}
+	metas := listMetas(cred.Dir, alias)
+	done := make([]bool, len(metas))
+	for i, m := range metas {
+		_, done[i], _ = readResult(m.Dir, m.Task, m.Turns[len(m.Turns)-1].N)
+	}
+	states := p.listStates(ctx, metas, done)
 	var out []provider.RemoteSession
-	for _, m := range listMetas(cred.Dir, alias) {
+	for i, m := range metas {
 		last := m.Turns[len(m.Turns)-1]
-		_, done, _ := readResult(m.Dir, m.Task, last.N)
-		status := "running"
-		if done {
-			status = "done"
-		}
 		at := last.AtMs
 		if fi, err := os.Stat(resultPath(m.Dir, m.Task, last.N)); err == nil && fi.ModTime().UnixMilli() > at {
 			at = fi.ModTime().UnixMilli()
 		}
+		ref := map[string]string{"conv": m.Conv}
+		switch st := states[i]; {
+		case done[i]:
+			ref["status"] = "done"
+		case st.WaitingForUser:
+			ref["status"] = "waiting"
+		case st.Running:
+			ref["status"] = "running"
+		case st.LastTurnError != "":
+			ref["status"], ref["last_turn_error"] = "idle", st.LastTurnError
+		}
+		// Otherwise not known: no status rather than a guess (a task without its DONE may have stopped).
 		out = append(out, provider.RemoteSession{ExternalID: m.Task, Title: cmpOr(m.Title, "Gemini.app 任务"), Kind: protocol.KindTask,
-			LastActivityMs: at, CanSend: true, Ref: map[string]string{"conv": m.Conv, "status": status}})
+			LastActivityMs: at, CanSend: true, Ref: ref})
 	}
 	return out, nil
+}
+
+// maxListLiveChecks bounds the tasks one list reads live in Gemini.app (the newest unfinished ones); the others show
+// what was last read of them.
+const maxListLiveChecks = 3
+
+// listStates are the turn states of metas' unfinished tasks for a list: the newest few read live under the pool lock,
+// the others as last read. A helper that cannot answer leaves what was last read: a list never fails for it.
+func (p *Provider) listStates(ctx context.Context, metas []taskMeta, done []bool) []provider.TurnState {
+	out := make([]provider.TurnState, len(metas))
+	if p.opts.Helper == nil {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*commandTimeout)
+	defer cancel()
+	_ = p.pool.With(ctx, func(tx *PoolTx) error {
+		checks := 0
+		for i, m := range metas {
+			if done[i] {
+				continue
+			}
+			b, ok := tx.Task(m.Dir, m.Task)
+			if !ok {
+				continue
+			}
+			out[i] = provider.TurnState{Running: b.Live == "running", WaitingForUser: b.Live == "waiting", LastTurnError: b.LastError}
+			if checks == maxListLiveChecks || ctx.Err() != nil {
+				continue
+			}
+			conv, owned := tx.Owned(m.Dir, m.Task)
+			if !owned {
+				out[i] = provider.TurnState{LastTurnError: TurnConversationLost}
+				tx.NoteLive(m.Dir, m.Task, "idle", TurnConversationLost)
+				continue
+			}
+			checks++
+			st, err := p.run(ctx, commandTimeout, "conv-status", "--conv-id", conv)
+			if err != nil {
+				continue
+			}
+			out[i] = turnStateOf(st, false)
+			noteTurn(tx, m.Dir, m.Task, out[i])
+		}
+		return nil
+	})
+	return out
+}
+
+// noteTurn keeps ts as what was last read of task.
+func noteTurn(tx *PoolTx, dir, task string, ts provider.TurnState) {
+	live := "idle"
+	switch {
+	case ts.WaitingForUser:
+		live = "waiting"
+	case ts.Running:
+		live = "running"
+	}
+	tx.NoteLive(dir, task, live, ts.LastTurnError)
 }
 
 // ListMessages are a task's turns: each brief as the owner's message, each result as Gemini's answer with the
@@ -519,7 +609,7 @@ func (p *Provider) CreateSession(ctx context.Context, credential string, title, 
 		}
 		// From here the task is the pool's to remember, conversation or not: an unconfirmed dispatch keeps its
 		// binding without one, so nothing is ever acted on in a conversation it may not own.
-		bind := TaskBinding{Alias: a.alias, Mount: a.mount, Turns: 1, AtMs: now.UnixMilli()}
+		bind := TaskBinding{Alias: a.alias, Mount: a.mount, Turns: 1, AtMs: now.UnixMilli(), Live: "running", CheckedMs: now.UnixMilli()}
 		res, err := p.run(ctx, dispatchTimeout, args...)
 		if err != nil {
 			// Cut off while the helper was typing: whether the turn went is unknown.
@@ -634,6 +724,7 @@ func (p *Provider) Send(ctx context.Context, credential string, session provider
 		res, err := p.run(ctx, dispatchTimeout, "continue-conv", "--conv-id", conv, "--mount-dir", a.mount,
 			"--prompt", turnPrompt(a.dir, a.mount, task, n))
 		b.Turns, b.AtMs = n, now.UnixMilli()
+		b.Live, b.LastError, b.CheckedMs = "running", "", now.UnixMilli()
 		// A turn whose outcome is unknown is recorded (a later read shows the answer if it went) and never sent
 		// again on its own.
 		if err != nil {
@@ -704,6 +795,7 @@ func (p *Provider) TurnState(ctx context.Context, credential string, session pro
 		conv, ok := tx.Owned(m.Dir, m.Task)
 		if !ok {
 			ts = provider.TurnState{LastTurnError: TurnConversationLost}
+			tx.NoteLive(m.Dir, m.Task, "idle", TurnConversationLost)
 			return nil
 		}
 		st, err := p.run(ctx, commandTimeout, "conv-status", "--conv-id", conv)
@@ -711,6 +803,7 @@ func (p *Provider) TurnState(ctx context.Context, credential string, session pro
 			return err
 		}
 		ts = turnStateOf(st, false)
+		noteTurn(tx, m.Dir, m.Task, ts)
 		return nil
 	})
 	return ts, err

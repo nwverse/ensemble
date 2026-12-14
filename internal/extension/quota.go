@@ -3,6 +3,8 @@ package extension
 import (
 	"cmp"
 	"fmt"
+	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"math"
 	"slices"
 	"strings"
@@ -512,6 +514,8 @@ func quotaSourceLabel(l lang, prov string, q *protocol.Quota) string {
 		return l.t("实时限流反馈（对方返回已达上限）", "Live rate-limit response from service")
 	}
 	switch q.SourceNote {
+	case provider.QuotaLimitedSource:
+		return l.t("实时反馈 · "+providerName(l, prov)+" 在回答里提示已达用量上限", "Live · "+providerName(l, prov)+" answered that its usage limit is reached")
 	case "grok_bot:GetSandUsageStatus", "grok_bot:GetCurrentPeriodUsage":
 		return l.t("真实数据 · Grok Bot 官方用量", "Real data · Grok Bot official usage")
 	case "claude_duet:organizations/usage":
@@ -572,6 +576,9 @@ func quotaEstimateMethod(l lang, prov string) string {
 	case "dots", "chatgpt_work", "chatgpt_chat", "chatgpt_codex":
 		return l.t("支持从已登录的 chatgpt.com 读取当前时段实时额度；点上面的「立即同步」即可拉取，拉取前先展示本地发送计数。",
 			"Supports live rate-limit windows from signed-in chatgpt.com; tap Sync now above to fetch.")
+	case geminiapp.Name:
+		return l.t("Gemini 桌面版不提供用量查询；这里按本机发送记录估算，Gemini 回复里提示已达用量上限时会标为额度用完。",
+			"Gemini for Mac offers no usage query; estimated from local sends, marked used up when Gemini answers that its limit is reached.")
 	case groq.Name:
 		return l.t("Groq 每次回复都会附带真实剩余次数和字数额度；发一条消息后会自动显示，之前先展示本地发送计数。",
 			"Groq returns live remaining requests and tokens on every reply; shown automatically after your next send.")

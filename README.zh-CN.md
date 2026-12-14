@@ -232,7 +232,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `PERSONAL_AGENT_CLUB_GROQ_MODEL` | Groq 账号默认请求的模型（默认 `openai/gpt-oss-120b`） |
 | `PERSONAL_AGENT_CLUB_MUSE2API_URL` | 自建 `muse2api` 转接服务地址（如 `http://<host>:18610`） |
 | `PERSONAL_AGENT_CLUB_MUSE2API_MODEL` | `muse2api` 请求的模型名（默认 `muse-spark`） |
-| `PERSONAL_AGENT_CLUB_GEMINI_APP` | 仅 macOS：[GeminiDock](https://github.com/hejingzhouai/geminidock) 编译出的 `gemini-ax-helper` 的绝对路径；设置后注册 `gemini_app`，即在后台（零弹窗、不抢焦点）以任务模式驱动本机 Gemini 桌面版，在已连接的项目文件夹里干活。凭据填文件夹路径，或 `<账号别名>@<文件夹>`。详见 [docs/gemini-app.md](docs/gemini-app.md) |
+| `PERSONAL_AGENT_CLUB_GEMINI_APP` | 仅 macOS：[GeminiDock](https://github.com/hejingzhouai/geminidock) 编译出的 `gemini-ax-helper` 的绝对路径；设置后注册 `gemini_app`（在 Persona 里也可以填设置项 `gemini_app_helper`，两者都有时以环境变量为准；扩展需关闭沙箱运行），即在后台（零弹窗、不抢焦点）以任务模式驱动本机 Gemini 桌面版，在已连接的项目文件夹里干活。凭据填文件夹路径，或 `<账号别名>@<文件夹>`。详见 [docs/gemini-app.md](docs/gemini-app.md) |
 | `PERSONAL_AGENT_CLUB_GEMINI_APP_STATE` | `gemini_app` 会话池（`conv_pool.json`）所在目录（默认 `~/Library/Application Support/ensemble/gemini-app`） |
 
 ---

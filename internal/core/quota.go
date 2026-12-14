@@ -379,11 +379,35 @@ func quotaBlocksSend(q *protocol.Quota, now int64) bool {
 func exhaustedSendMessage(acct store.Account, q *protocol.Quota, now int64) string {
 	who := names.Title(names.Default, acct.Provider, acct.DisplayName, acct.NameSource)
 	_, resetsAt := exhaustedResetAt(q, now)
+	if quotaFromAnswer(q) {
+		// The service said so itself, in place of an answer (provider.QuotaLimitedReading).
+		if resetsAt > now {
+			return fmt.Sprintf("「%s」上一次回答提示已达用量上限（预计 %s 恢复），暂不发送以免再次被拒。如确认已恢复，请在账号页点「立即同步」后再发。",
+				who, formatResetWait(resetsAt-now, resetsAt))
+		}
+		return fmt.Sprintf("「%s」上一次回答提示已达用量上限，暂不发送以免再次被拒。稍后再试，或在账号页点「立即同步」刷新状态。", who)
+	}
 	if resetsAt > now {
 		return fmt.Sprintf("「%s」的额度已用完（预计 %s 恢复），暂不发送以免失败。如确认已恢复，请在账号页点「立即同步」后再发。",
 			who, formatResetWait(resetsAt-now, resetsAt))
 	}
 	return fmt.Sprintf("「%s」的额度已用完或正在限流，暂不发送以免失败。稍后再试，或在账号页点「立即同步」刷新状态。", who)
+}
+
+// quotaFromAnswer says q's exhausted reading is a service's own refusal written in place of an answer.
+func quotaFromAnswer(q *protocol.Quota) bool {
+	if q == nil {
+		return false
+	}
+	if q.SourceNote == provider.QuotaLimitedSource {
+		return true
+	}
+	for _, d := range q.Details {
+		if d.SourceNote == provider.QuotaLimitedSource && d.State == protocol.QuotaExhausted {
+			return true
+		}
+	}
+	return false
 }
 
 func formatResetWait(waitMs, resetsAtMs int64) string {

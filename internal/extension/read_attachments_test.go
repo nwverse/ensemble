@@ -37,7 +37,7 @@ func TestReadAttachments(t *testing.T) {
 // gemini_app's pairing page asks for a folder (not a secret key) and says what is checked before anything is added.
 func TestGeminiAppPairView(t *testing.T) {
 	for _, l := range []lang{"zh-CN", "en"} {
-		v := geminiAppPairView(l, "Add", "Gemini for Mac")
+		v := geminiAppPairView(l, "Add", "Gemini for Mac", "")
 		var field *wire.Component
 		for i, c := range v.Sections[0].Items {
 			if c.Type == "field" && c.Name == fieldCredential {

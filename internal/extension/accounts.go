@@ -1707,7 +1707,7 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 		keyHelp = l.t("你自己搭的 Muse 转接服务启动时设的那串密钥。", "The key your own Muse relay was started with.")
 	case geminiapp.Name:
 		// Not a secret: the folder (and optionally which Gemini.app account) tasks run in, kept on this Mac.
-		return geminiAppPairView(l, title, name)
+		return geminiAppPairView(l, title, name, a.geminiAppProblem())
 	case echo.Name:
 		keyLabel = l.t("随便填一串字", "Any text")
 		keyHelp = l.t("演示账号不连任何网站：填一串以 echo- 开头的字就行，比如 echo-test-001。", "The demo reaches nothing: any text starting with echo-, like echo-test-001.")
@@ -1739,11 +1739,16 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 
 // geminiAppPairView is gemini_app's pairing page: the project folder tasks run in, optionally pinned to one of
 // Gemini.app's signed-in accounts by its alias (user2@/Users/ada/work).
-func geminiAppPairView(l lang, title, name string) *wire.View {
+func geminiAppPairView(l lang, title, name, problem string) *wire.View {
+	var warn []wire.Component
+	if problem != "" {
+		// Said before the owner fills anything in: the helper cannot be run as things stand.
+		warn = []wire.Component{{Type: "text", Text: l.t("⚠️ ", "⚠️ ") + problem}}
+	}
 	return &wire.View{Title: title, Sections: []wire.Section{{
-		Footer: l.t("这串路径只保存在你的 Persona 上，不会发到任何网站。Ensemble 会先检查：辅助功能权限已授予、Gemini.app 已安装、这个文件夹已在 Gemini.app 里连接，并且（如果写了账号别名）Gemini.app 当前登录的就是这个账号，任一不符就不添加。",
-			"The path stays on your Persona and is sent to no website. Ensemble first checks the accessibility permission, that Gemini.app is installed, that the folder is connected in Gemini.app and (with an account alias) that Gemini.app is signed in as that account; otherwise nothing is added."),
-		Items: []wire.Component{
+		Footer: l.t("这串路径只保存在你的 Persona 上，不会发到任何网站。Ensemble 要在扩展沙箱外运行才能读到这台 Mac 上的文件夹（personad extension sandbox personal-agent-club off）。Ensemble 会先检查：辅助功能权限已授予、Gemini.app 已安装、这个文件夹已在 Gemini.app 里连接，并且（如果写了账号别名）Gemini.app 当前登录的就是这个账号，任一不符就不添加。",
+			"The path stays on your Persona and is sent to no website. Ensemble must run outside the extension sandbox to reach folders on this Mac (personad extension sandbox personal-agent-club off). Ensemble first checks the accessibility permission, that Gemini.app is installed, that the folder is connected in Gemini.app and (with an account alias) that Gemini.app is signed in as that account; otherwise nothing is added."),
+		Items: append(warn, []wire.Component{
 			{Type: "text", Text: l.t(name+" 是这台 Mac 上的 Gemini.app：派给它的任务在后台的任务模式里做，窗口不会切到前面。",
 				name+" is Gemini.app on this Mac: tasks given to it run in its task mode in the background, without bringing its window forward.")},
 			{Type: "field", Name: fieldCredential, Label: l.t("项目文件夹", "Project folder"), Kind: wire.FieldKindText,
@@ -1752,7 +1757,19 @@ func geminiAppPairView(l lang, title, name string) *wire.View {
 			{Type: "field", Name: fieldName, Label: l.t("名字（可不填）", "Name (optional)"), Kind: wire.FieldKindText,
 				Detail: l.t("给它起个好认的名字，比如「工作用 ", "A name you will recognize, like \"Work ") + name + l.t("」，以后也能改。", "\"; you can change it later.")},
 			{Type: "button", Title: l.t("添加", "Add"), Action: &wire.Action{ID: actPair, Submit: true}},
-		}}}}
+		}...)}}}
+}
+
+// geminiAppProblem is why gemini_app's helper cannot be run now ("" when it can, or gemini_app is not registered).
+func (a *accounts) geminiAppProblem() string {
+	ad, ok := a.club.Registry().Get(geminiapp.Name)
+	if !ok {
+		return ""
+	}
+	if p, ok := ad.(interface{ HelperProblem() string }); ok {
+		return p.HelperProblem()
+	}
+	return ""
 }
 
 // cueWhat says on Cue's pairing page which service it is, for someone who has not heard the name: the agents of a

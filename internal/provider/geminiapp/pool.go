@@ -66,6 +66,12 @@ type TaskBinding struct {
 	// Turns is the task's last turn number; AtMs when it was last dispatched or continued.
 	Turns int   `json:"turns"`
 	AtMs  int64 `json:"at_ms"`
+	// Live is the task's run state as last read from Gemini.app ("running", "waiting", "idle"), LastError why its
+	// last turn ended unfinished (TurnStoppedEarly, TurnConversationLost) and CheckedMs when: what a list shows of a
+	// task it did not read live this time.
+	Live      string `json:"live,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	CheckedMs int64  `json:"checked_ms,omitempty"`
 }
 
 // maxTaskBindings bounds the tasks the pool remembers; the oldest are forgotten (their follow-ups are then refused).
@@ -329,6 +335,16 @@ func (tx *PoolTx) SetTask(dir, task string, b TaskBinding) {
 	for _, k := range keys[:len(keys)-maxTaskBindings] {
 		delete(tx.f.Tasks, k)
 	}
+}
+
+// NoteLive records what was just read of task's turn (TurnState as Live / LastError).
+func (tx *PoolTx) NoteLive(dir, task, live, lastError string) {
+	b, ok := tx.f.Tasks[taskKey(dir, task)]
+	if !ok || (b.Live == live && b.LastError == lastError && tx.nowMs-b.CheckedMs < 60_000) {
+		return
+	}
+	b.Live, b.LastError, b.CheckedMs = live, lastError, tx.nowMs
+	tx.dirty = true
 }
 
 // Owned says whether task (in dir) still owns its conversation: its binding names one, and the pool entry of that

@@ -521,3 +521,40 @@ func TestWaitingOneRoundUnchangedIsToldOnce(t *testing.T) {
 		t.Fatalf("one round: events=%d alerts=%d", e, a)
 	}
 }
+
+// A task that stopped before it was done is told once (no card to answer): the origin conversation hears what
+// happened and that going on is the owner's to say; with no conversation the phone is alerted, without the chat.
+func TestStoppedEarlyIsToldOnce(t *testing.T) {
+	stop := func(fx *waitFixture) {
+		fx.fg.mu.Lock()
+		fx.fg.sessions[0].Ref = map[string]string{"status": "idle", "last_turn_error": protocol.TurnStoppedEarly}
+		fx.fg.mu.Unlock()
+		if err := fx.space.SyncAccount(context.Background(), fx.acct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fx := newWaitFixture(t, nil, "")
+	fx.watch.origin(fx.key(), "conv_42", "todo_7")
+	fx.status(t, "running")
+	fx.look()
+	stop(fx)
+	fx.look()
+	fx.look()
+	if e, a := fx.counts(); e != 1 || a != 0 {
+		t.Fatalf("events=%d alerts=%d", e, a)
+	}
+	ev := fx.events[0]
+	if !strings.Contains(ev.Title, "没做完就停下了") || ev.State != "waiting" || !strings.Contains(ev.ActionHint, "不要自行续跑") ||
+		!strings.Contains(ev.Body, `"kind":"stopped_early"`) {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	phone := newWaitFixture(t, nil, "")
+	phone.status(t, "running")
+	stop(phone)
+	phone.look()
+	if e, a := phone.counts(); e != 0 || a != 1 || !strings.Contains(phone.alerts[0].Title, "没做完就停下了") ||
+		strings.Contains(phone.alerts[0].Body, "下载公开数据") {
+		t.Fatalf("phone: events=%d alerts=%+v", e, phone.alerts)
+	}
+}

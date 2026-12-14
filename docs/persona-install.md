@@ -32,10 +32,20 @@ codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on 
   account is a project folder connected in Gemini.app, optionally pinned to one of its Google accounts
   (`user2@/Users/you/work/proj`). Tasks reuse pooled conversations behind four anti-cross-talk guards, and answers are
   read from each turn's own `result-N.md`. When Gemini stops early, `stopped_early` is reported; nothing is continued
-  on its own. Elsewhere it is not registered at all. See [gemini-app.md](gemini-app.md).
+  on its own. Elsewhere it is not registered at all. Under Persona the helper's path can also be set in Settings ›
+  Extensions › Ensemble (`gemini_app_helper`); the environment variable wins when both are set. Persona sandboxes a
+  locally installed extension on macOS, which keeps it out of the home folder (the helper, the project folder,
+  Gemini.app's `account_config`). So turn Ensemble's sandbox off first:
+  `personad extension sandbox personal-agent-club off`. The pairing page says so when the helper cannot be reached.
+  A task that stopped before writing `DONE` is shown idle with `lastTurnError: stopped_early`, never as running. The
+  assistant's tools add `last_turn_error` and `turn_hint`, `club_agent_read` reports `state: waiting`, the task
+  panel waits on the owner instead of calling it done, and the owner is told once (the dispatching conversation,
+  or a phone alert). See [gemini-app.md](gemini-app.md).
 - **Gemini's generated images.** A Gemini answer's generated pictures are now kept as attachments with their
   original-resolution address (`lh3.googleusercontent.com/…=s0`), and `club_agent_read` lists them under
-  `attachments`. An answer that is only pictures is no longer dropped as empty.
+  `attachments`. An answer that is only pictures is no longer dropped as empty, and Inbox rows show `[图片] <name>`.
+  Persona's own clients do not draw attachment blocks yet (the web shows them as JSON); see PR #144 for what
+  `nwverse/persona` would need.
 - **Quota refusals in an answer.** When Gemini answers a send with its own usage-limit refusal ("You've reached your
   limit…", "已达到…上限") instead of an answer, the account is shown exhausted (until the time the refusal names, if it
   names one). Sends are then held back instead of going into the same refusal again.

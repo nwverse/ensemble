@@ -321,6 +321,9 @@ func sessionView(r store.Session) protocol.Session {
 		RankTimeMs: r.RankTimeMs, AvatarURL: sessionAvatar(r), PreviewText: prefix16(r.PreviewText, previewChars),
 		PreviewIsMine: r.PreviewIsMine, OnTopRankTimeMs: r.OnTopRankTimeMs, Model: strings.TrimSpace(r.Ref["model"]),
 		Status: status, PendingActionSummary: pendingSummary, PendingActionFingerprint: pendingFP}
+	if status != protocol.SessionStatusRunning && status != protocol.SessionStatusWaiting {
+		v.LastTurnError = strings.TrimSpace(r.Ref["last_turn_error"])
+	}
 	if r.PlatformUnreadKnown {
 		n := r.PlatformUnread
 		v.PlatformUnreadCount, v.PlatformUnreadAtMs = &n, r.PlatformUnreadAt

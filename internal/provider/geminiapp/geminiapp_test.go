@@ -300,10 +300,26 @@ func TestTaskLifecycle(t *testing.T) {
 	if len(pg.Messages) != 2 || !pg.Messages[1].Blocks[0].Truncated || pg.Messages[1].Blocks[0].Text != "第一步：草图" {
 		t.Fatalf("partial answer = %+v", pg.Messages)
 	}
+	// The list reads the unfinished task live: working, then idle without DONE (stopped early, said as such, not
+	// shown running), and when the helper cannot answer, what was last read.
+	r.h.status["conv-new"] = HelperResult{OK: true, ConvFound: ptr(true), InProgress: true}
 	ss, _ := r.p.ListSessions(ctx, r.cred)
-	if len(ss) != 1 || ss[0].Ref["status"] != "running" {
+	if len(ss) != 1 || ss[0].Ref["status"] != "running" || ss[0].Ref["last_turn_error"] != "" {
 		t.Fatalf("sessions = %+v", ss)
 	}
+	r.h.status["conv-new"] = HelperResult{OK: true, ConvFound: ptr(true)}
+	ss, _ = r.p.ListSessions(ctx, r.cred)
+	if ss[0].Ref["status"] != "idle" || ss[0].Ref["last_turn_error"] != TurnStoppedEarly {
+		t.Fatalf("stopped early in the list = %+v", ss[0].Ref)
+	}
+	r.h.err = errors.New("helper gone")
+	if ss, err := r.p.ListSessions(ctx, r.cred); err == nil || len(ss) != 0 {
+		// Unpinned accounts need the helper to know whose tasks to list; pinned ones (this rig) do not.
+		if err != nil || ss[0].Ref["last_turn_error"] != TurnStoppedEarly {
+			t.Fatalf("list with the helper failing = %+v, %v", ss, err)
+		}
+	}
+	r.h.err = nil
 	// Done, with a picture saved during the turn.
 	r.now = r.now.Add(time.Minute)
 	writeFile(t, resultPath(r.dir, task, 1), "第一步：草图\n第二步：上色\n\n**DONE**\n")

@@ -183,6 +183,9 @@ func checkHelperFile(path string) error {
 	return checkHelperOwner(dir, di)
 }
 
+// CheckHelper says whether the helper at path may be run (checkHelperFile): nil when it may.
+func CheckHelper(path string) error { return checkHelperFile(path) }
+
 // limitedBuffer keeps at most max bytes and drops the rest.
 type limitedBuffer struct {
 	bytes.Buffer

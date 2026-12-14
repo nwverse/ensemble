@@ -129,6 +129,13 @@
         "description": "只在填了上面的转接地址时有用。保持 muse-spark 就行；只有你的转接服务另起了别名时才改成那个名字。",
         "default": "muse-spark"
       },
+      "gemini_app_helper": {
+        "type": "string",
+        "title": "Gemini 桌面版辅助程序的位置（仅 Mac，不懂就留空）",
+        "description": "只有 Persona 装在 Mac 上、又想让 Ensemble 在后台使唤这台 Mac 上的 Gemini 桌面版（Gemini.app）时才需要填。先按 GeminiDock（github.com/hejingzhouai/geminidock）的说明装好并授权它的 gemini-ax-helper，再在这里填它的完整路径，例如 /Users/你/.local/share/geminidock/gemini-ax-helper。这个文件和它所在的文件夹都必须只有你自己（或系统）能改，否则不会运行。Ensemble 要读这台 Mac 上的项目文件夹，在扩展沙箱里做不到：要先在 Persona 里关掉 Ensemble 的沙箱（personad extension sandbox personal-agent-club off）。填好后，「添加账号」里会多出「这台 Mac 上的 App」。环境变量 PERSONAL_AGENT_CLUB_GEMINI_APP 有值时以它为准；不是 Mac 时这一项不起作用。",
+        "pattern": "^(/.*)?$",
+        "maxLength": 1024
+      },
       "inbox_conversations": {
         "type": "boolean",
         "title": "把 AI 对话放进收件箱",
