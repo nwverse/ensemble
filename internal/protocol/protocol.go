@@ -307,7 +307,15 @@ type Session struct {
 	PendingActionSummary string `json:"pendingActionSummary,omitempty"`
 	// PendingActionFingerprint is the TOCTOU card fingerprint of the last seen pending card when known.
 	PendingActionFingerprint string `json:"pendingActionFingerprint,omitempty"`
+	// LastTurnError is why the session's last turn ended without finishing, when its provider says (club's own
+	// addition; TurnStoppedEarly: the agent stopped before it was done, and waits for the owner to say whether to
+	// go on). The session's Status is then idle.
+	LastTurnError string `json:"lastTurnError,omitempty"`
 }
+
+// TurnStoppedEarly is Session.LastTurnError (and LiveState.LastTurnError) for an agent that stopped working on its
+// turn before finishing it, without failing or asking anything: nothing goes on until somebody says "继续".
+const TurnStoppedEarly = "stopped_early"
 
 // Block is one block of a message: text, tool-call {name,status,summary,input}, tool-result {name,text}, status
 // {status,text}, attachment {name,kind,url}, error {text}, or anything newer, whose JSON is kept in Raw and written

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -245,7 +246,8 @@ func (h *inbox) catalogCall(ctx context.Context, p wire.ConnectorCatalogCallPara
 	return wire.ConnectorCallResult{Text: string(b)}, err
 }
 
-// messageText is a message's words: its text blocks and the summaries of the others.
+// messageText is a message's words: its text blocks, the summaries of the others, and a short mark for each
+// attachment (a picture-only answer is not an empty row).
 func messageText(m protocol.Message) string {
 	var parts []string
 	for _, b := range m.Blocks {
@@ -254,9 +256,28 @@ func messageText(m protocol.Message) string {
 			parts = append(parts, b.Text)
 		case b.Summary != "":
 			parts = append(parts, "["+b.Type+"] "+b.Summary)
+		case b.Type == "attachment":
+			parts = append(parts, attachmentMark(b))
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// attachmentMark is how an attachment reads in a line of text: [图片] or [附件] and its name, a local file by its base
+// name only (the whole path is in club_agent_read's attachments).
+func attachmentMark(b protocol.Block) string {
+	mark := "[附件]"
+	if b.Kind == "image" || strings.HasPrefix(b.Kind, "image/") {
+		mark = "[图片]"
+	}
+	name := strings.TrimSpace(b.Name)
+	if strings.HasPrefix(name, "/") {
+		name = path.Base(name)
+	}
+	if name == "" {
+		return mark
+	}
+	return mark + " " + name
 }
 
 func oneLine(s string, n int) string {

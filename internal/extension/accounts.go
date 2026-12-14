@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/cue"
 	"github.com/nwverse/ensemble/internal/provider/echo"
+	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
 )
 
@@ -943,6 +944,14 @@ func (a *accounts) addSections(r *ext.UIRequest, l lang, at string, providers []
 	}
 	keys.Items = append(keys.Items, m)
 	sections := []wire.Section{signIn, web, keys}
+	if available[geminiapp.Name] {
+		// Registered only on a Mac whose owner set up the Gemini.app helper (providers.EnvGeminiApp).
+		sections = append(sections, wire.Section{Title: l.t("这台 Mac 上的 App", "An app on this Mac"),
+			Footer: l.t("Gemini 桌面版在后台干活，不会把窗口切到前面；任务在你选的项目文件夹里做，回答写在该文件夹的 .gemini-task 目录里。",
+				"Gemini for Mac works in the background without bringing its window forward; tasks run in the project folder you pick, answers are written under its .gemini-task directory."),
+			Items: []wire.Component{row(geminiapp.Name, l.t("填一个已在 Gemini.app 里连接的项目文件夹。", "Give a project folder connected in Gemini.app."),
+				pageState{Page: pagePair, Provider: geminiapp.Name})}})
+	}
 	if plugins := a.pluginRows(r, l, at); len(plugins) > 0 {
 		sections = append(sections, wire.Section{Title: l.t("插件", "Plugins"),
 			Footer: l.t("插件是你自己装到 Persona 上的第三方程序，这些账号由它来连接；凭据只会交给对应的插件。",
@@ -1696,6 +1705,9 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 		sendsTo = l.t("Manus（api.manus.ai）", "Manus (api.manus.ai)")
 	case muse2api.Name:
 		keyHelp = l.t("你自己搭的 Muse 转接服务启动时设的那串密钥。", "The key your own Muse relay was started with.")
+	case geminiapp.Name:
+		// Not a secret: the folder (and optionally which Gemini.app account) tasks run in, kept on this Mac.
+		return geminiAppPairView(l, title, name, a.geminiAppProblem())
 	case echo.Name:
 		keyLabel = l.t("随便填一串字", "Any text")
 		keyHelp = l.t("演示账号不连任何网站：填一串以 echo- 开头的字就行，比如 echo-test-001。", "The demo reaches nothing: any text starting with echo-, like echo-test-001.")
@@ -1723,6 +1735,41 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 				Detail: l.t("给它起个好认的名字，比如「工作用 ", "A name you will recognize, like \"Work ") + name + l.t("」，以后也能改。", "\"; you can change it later.")},
 			{Type: "button", Title: l.t("添加", "Add"), Action: &wire.Action{ID: actPair, Submit: true}},
 		}...)}}}
+}
+
+// geminiAppPairView is gemini_app's pairing page: the project folder tasks run in, optionally pinned to one of
+// Gemini.app's signed-in accounts by its alias (user2@/Users/ada/work).
+func geminiAppPairView(l lang, title, name, problem string) *wire.View {
+	var warn []wire.Component
+	if problem != "" {
+		// Said before the owner fills anything in: the helper cannot be run as things stand.
+		warn = []wire.Component{{Type: "text", Text: l.t("⚠️ ", "⚠️ ") + problem}}
+	}
+	return &wire.View{Title: title, Sections: []wire.Section{{
+		Footer: l.t("这串路径只保存在你的 Persona 上，不会发到任何网站。Ensemble 要在扩展沙箱外运行才能读到这台 Mac 上的文件夹（personad extension sandbox personal-agent-club off）。Ensemble 会先检查：辅助功能权限已授予、Gemini.app 已安装、这个文件夹已在 Gemini.app 里连接，并且（如果写了账号别名）Gemini.app 当前登录的就是这个账号，任一不符就不添加。",
+			"The path stays on your Persona and is sent to no website. Ensemble must run outside the extension sandbox to reach folders on this Mac (personad extension sandbox personal-agent-club off). Ensemble first checks the accessibility permission, that Gemini.app is installed, that the folder is connected in Gemini.app and (with an account alias) that Gemini.app is signed in as that account; otherwise nothing is added."),
+		Items: append(warn, []wire.Component{
+			{Type: "text", Text: l.t(name+" 是这台 Mac 上的 Gemini.app：派给它的任务在后台的任务模式里做，窗口不会切到前面。",
+				name+" is Gemini.app on this Mac: tasks given to it run in its task mode in the background, without bringing its window forward.")},
+			{Type: "field", Name: fieldCredential, Label: l.t("项目文件夹", "Project folder"), Kind: wire.FieldKindText,
+				Detail: l.t("完整路径，如 /Users/you/work/project。要固定某个 Google 账号，在前面加 Gemini.app 的账号别名和 @，如 user2@/Users/you/work/project。",
+					"The full path, like /Users/you/work/project. To pin one Google account, put Gemini.app's account alias and @ first: user2@/Users/you/work/project.")},
+			{Type: "field", Name: fieldName, Label: l.t("名字（可不填）", "Name (optional)"), Kind: wire.FieldKindText,
+				Detail: l.t("给它起个好认的名字，比如「工作用 ", "A name you will recognize, like \"Work ") + name + l.t("」，以后也能改。", "\"; you can change it later.")},
+			{Type: "button", Title: l.t("添加", "Add"), Action: &wire.Action{ID: actPair, Submit: true}},
+		}...)}}}
+}
+
+// geminiAppProblem is why gemini_app's helper cannot be run now ("" when it can, or gemini_app is not registered).
+func (a *accounts) geminiAppProblem() string {
+	ad, ok := a.club.Registry().Get(geminiapp.Name)
+	if !ok {
+		return ""
+	}
+	if p, ok := ad.(interface{ HelperProblem() string }); ok {
+		return p.HelperProblem()
+	}
+	return ""
 }
 
 // cueWhat says on Cue's pairing page which service it is, for someone who has not heard the name: the agents of a

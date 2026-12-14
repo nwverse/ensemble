@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
+	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 )
 
 // uiBrowserActionTimeout bounds interactive browser UI actions (recheck, manual sync, model refresh, open verify
@@ -126,6 +127,12 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 		blocked = l.t("所以没能配对", "so it could not be paired")
 	}
 	p := problem{Code: code}
+	if w.Provider == geminiapp.Name {
+		if gp, ok := geminiAppProblem(l, code, label, blocked, later); ok {
+			gp.Code = code
+			return gp, true
+		}
+	}
 	switch {
 	case code == provider.CodeHumanCheck:
 		p.NeedsUser, p.Recheck = true, true
@@ -653,4 +660,39 @@ func (a *accounts) openBrowserVerify(ctx context.Context, r *ext.UIRequest, l la
 	}
 	return answer(l.t("已在"+comp+"的浏览器里打开 "+host+"。接下来请到 Persona「机器」›"+comp+"›「查看屏幕」完成操作，做完回来点「重新检查」",
 		"Opened "+host+" in the browser on "+comp+". Now open Machines › "+comp+" › View Screen in Persona to finish, then tap Check again"), wire.TonePositive)
+}
+
+// geminiAppProblem is gemini_app's own reading of a code: it runs on this Mac, through Gemini.app and its helper,
+// never a key or a browser, so the generic words (a key that no longer works, a computer's browser) would mislead.
+func geminiAppProblem(l lang, code, label, blocked, later string) (problem, bool) {
+	var p problem
+	switch code {
+	case provider.CodeAuthFailed:
+		p.NeedsUser = true
+		p.Short = l.t("Gemini.app 登录的不是这个账号", "Gemini.app is signed in as another account")
+		p.What = l.t("这台 Mac 上的 Gemini.app 现在登录的不是这个账号固定的那个 Google 账号（或两处读到的账号不一致），"+blocked+"。",
+			"Gemini.app on this Mac is not signed in as the Google account this account is pinned to (or two readings disagree), "+blocked+".")
+		p.Do = l.t("请在 Gemini.app 里切回那个账号；要改用现在这个账号，就把这个账号移除后重新添加。",
+			"Switch Gemini.app back to that account; to use the account signed in now, remove this account and add it again.")
+	case provider.CodeUnavailable:
+		p.NeedsUser = true
+		p.Short = l.t("这台 Mac 上的 Gemini.app 现在用不了", "Gemini.app on this Mac is not usable now")
+		p.What = l.t(label+" 没法驱动 Gemini.app："+"可能是 Gemini.app 没装或没开、辅助程序没授权辅助功能，或 Ensemble 还在扩展沙箱里，"+blocked+"。",
+			label+" cannot drive Gemini.app: it may not be installed or open, its helper may lack the accessibility permission, or Ensemble still runs in the extension sandbox, "+blocked+".")
+		p.Do = l.t("请确认 Gemini.app 已安装并打开；在 系统设置 › 隐私与安全性 › 辅助功能 里给 gemini-ax-helper 授权；在 Persona 里用时先关掉 Ensemble 的沙箱（personad extension sandbox personal-agent-club off）。",
+			"Make sure Gemini.app is installed and open; allow gemini-ax-helper under System Settings › Privacy & Security › Accessibility; under Persona, turn Ensemble's sandbox off first (personad extension sandbox personal-agent-club off).")
+	case provider.CodeNotFound:
+		p.NeedsUser = true
+		p.Short = l.t("项目文件夹不在或没连接", "project folder missing or not connected")
+		p.What = l.t("这个账号的项目文件夹不在了，或者没有在 Gemini.app 里连接，"+blocked+"。",
+			"This account's project folder is gone or not connected in Gemini.app, "+blocked+".")
+		p.Do = l.t("请在 Gemini.app 里连接这个文件夹（或它的上级文件夹）。", "Connect the folder (or a folder above it) in Gemini.app.")
+	case provider.CodeBrowserBusy:
+		p.Short = l.t("Gemini.app 正忙", "Gemini.app is busy")
+		p.What = l.t("Gemini.app 正在处理这个任务，或在等你在 Gemini.app 里确认。", "Gemini.app is working on the task, or waits for you to confirm something in it.")
+		p.Do = l.t("等它做完，或到 Gemini.app 里处理确认；"+later+"。", "Wait for it, or answer the confirmation in Gemini.app; "+later+".")
+	default:
+		return problem{}, false
+	}
+	return p, true
 }

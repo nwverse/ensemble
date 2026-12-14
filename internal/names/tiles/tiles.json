@@ -63,6 +63,16 @@
     "color": "#4D7C0F"
   },
   {
+    "file": "gemini_app",
+    "letters": "GA",
+    "color": "#831843"
+  },
+  {
+    "file": "gemini_app.zh",
+    "letters": "桌",
+    "color": "#831843"
+  },
+  {
     "file": "gemini_tasks",
     "letters": "Ge",
     "color": "#1D4ED8"

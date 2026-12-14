@@ -3,8 +3,9 @@
 // providers (muse, claude_duet, gemini_tasks, aistudio, dots, chatgpt_work, chatgpt_chat, chatgpt_codex,
 // claude_chat, claude_work, claude_code) are registered when a local browser
 // is configured: Orca's built-in browser (PERSONAL_AGENT_CLUB_ORCA_BROWSER) and/or ego-browser
-// (PERSONAL_AGENT_CLUB_LOCAL_EGO). After every built-in provider come the out-of-process plugins found in
-// Config.PluginPaths (PERSONAL_AGENT_CLUB_PLUGINS, and the Persona shell's own plugins directory): each is started and
+// (PERSONAL_AGENT_CLUB_LOCAL_EGO). On macOS, gemini_app (the Gemini desktop app driven in the background) is
+// registered when its accessibility helper is configured (PERSONAL_AGENT_CLUB_GEMINI_APP). After every built-in
+// provider come the out-of-process plugins found in Config.PluginPaths (PERSONAL_AGENT_CLUB_PLUGINS, and the Persona shell's own plugins directory): each is started and
 // registered through internal/plugin, never in the place of a built-in provider, and one that cannot be is logged and
 // left out. Both shells build their registry here.
 package providers
@@ -25,6 +26,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/cue"
 	"github.com/nwverse/ensemble/internal/provider/echo"
+	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/grokbot"
 	"github.com/nwverse/ensemble/internal/provider/groq"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
@@ -39,6 +41,12 @@ const (
 	EnvMuse2APIModel = "PERSONAL_AGENT_CLUB_MUSE2API_MODEL"
 	EnvLocalEgo      = "PERSONAL_AGENT_CLUB_LOCAL_EGO"
 	EnvOrcaBrowser   = "PERSONAL_AGENT_CLUB_ORCA_BROWSER"
+	// EnvGeminiApp is the absolute path of GeminiDock's compiled accessibility helper (gemini-ax-helper); set on
+	// macOS, it registers gemini_app (Config.GeminiAppHelper).
+	EnvGeminiApp = "PERSONAL_AGENT_CLUB_GEMINI_APP"
+	// EnvGeminiAppState is the directory gemini_app keeps its conversation pool in ("" for
+	// geminiapp.DefaultStateDir).
+	EnvGeminiAppState = "PERSONAL_AGENT_CLUB_GEMINI_APP_STATE"
 	// EnvPlugins is a list of plugin paths, separated as PATH is (filepath.SplitList): each a plugin.json, a
 	// directory holding one, or a directory of plugin directories (plugin.Discover).
 	EnvPlugins = "PERSONAL_AGENT_CLUB_PLUGINS"
@@ -76,6 +84,11 @@ type Config struct {
 	// needed. "auto" does so only when that runtime file exists at startup. With LocalEgo too, accounts are routed
 	// by their credential's backend (MultiDriver), Orca being the default for credentials that name none.
 	OrcaBrowser string
+	// GeminiAppHelper is the absolute path of the Gemini.app accessibility helper; "" leaves gemini_app out. It is
+	// registered only on macOS (geminiapp.Supported), and every call fails closed if the helper is missing or unsafe.
+	GeminiAppHelper string
+	// GeminiAppStateDir is where gemini_app keeps its conversation pool ("" for geminiapp.DefaultStateDir).
+	GeminiAppStateDir string
 	// OrcaUserDataPath is Orca's user data directory ("" for $ORCA_USER_DATA_PATH or the platform default).
 	OrcaUserDataPath string
 	// PluginPaths are where out-of-process plugins are looked for (plugin.Discover); none, no plugins.
@@ -104,7 +117,10 @@ func FromEnv() Config {
 		Muse2APIModel: strings.TrimSpace(os.Getenv(EnvMuse2APIModel)),
 		LocalEgo:      strings.TrimSpace(os.Getenv(EnvLocalEgo)),
 		OrcaBrowser:   strings.TrimSpace(os.Getenv(EnvOrcaBrowser)),
-		PluginPaths:   splitPaths(os.Getenv(EnvPlugins)),
+
+		GeminiAppHelper:   strings.TrimSpace(os.Getenv(EnvGeminiApp)),
+		GeminiAppStateDir: strings.TrimSpace(os.Getenv(EnvGeminiAppState)),
+		PluginPaths:       splitPaths(os.Getenv(EnvPlugins)),
 
 		RequirePluginSandbox: strings.EqualFold(strings.TrimSpace(os.Getenv(EnvPluginSandbox)), "required"),
 	}
@@ -173,6 +189,9 @@ func Registry(c Config) (*provider.Registry, error) {
 		for _, a := range browser.NewClaudeGroup(drv) {
 			r.Register(a)
 		}
+	}
+	if p := geminiApp(c); p != nil {
+		r.Register(p)
 	}
 	registerPlugins(r, c)
 	if c.DemoEcho {
@@ -250,4 +269,17 @@ func orcaEnabled(c Config) bool {
 		return err == nil
 	}
 	return false
+}
+
+// geminiApp is the gemini_app provider when c configures its helper and this is macOS, nil otherwise: elsewhere
+// Gemini.app does not exist, and the provider is left out rather than listed as broken.
+func geminiApp(c Config) *geminiapp.Provider {
+	if c.GeminiAppHelper == "" || !geminiapp.Supported() {
+		return nil
+	}
+	state := c.GeminiAppStateDir
+	if state == "" {
+		state = geminiapp.DefaultStateDir()
+	}
+	return geminiapp.New(geminiapp.Options{Helper: geminiapp.ExecHelper{Path: c.GeminiAppHelper}, StateDir: state})
 }
