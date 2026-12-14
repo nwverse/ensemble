@@ -438,6 +438,9 @@ type geminiMessage struct {
 	At    int64  `json:"at"`
 	Owner bool   `json:"owner"`
 	Text  string `json:"text"`
+	// Images are the addresses of the pictures Gemini generated for an answer, as the conversation's record gives
+	// them (a preview size); geminiImageBlocks makes them full-size attachments.
+	Images []string `json:"images,omitempty"`
 	// Truncated says Text is the beginning of the message the page could not answer in full; FullChars is its whole
 	// length in UTF-16 code units.
 	Truncated bool `json:"truncated"`
@@ -511,7 +514,32 @@ const geminiTurnsJS = fitJS + `
           answer = answer.replace(cardRe, marker);
         }
       }
-      if (cand && typeof answer === "string" && !(newest && running)) all.push({ id: String(cand[0] || turnId + ":a"), at: at + 1, owner: false, text: answer });
+      // Pictures Gemini generated for the answer: the answer's markdown names each by a placeholder
+      // (http://googleusercontent.com/image_generation_content/N), and the candidate's other fields carry the
+      // pictures' own lh3.googleusercontent.com addresses. The placeholders become [图片 N] and the addresses are kept
+      // in the record's order (at most 16 addresses, generated images only: gg / gg-dl paths; geminiImageBlocks keeps one
+      // address family), so the answer is never only a dead link.
+      const images = [];
+      if (Array.isArray(cand)) {
+        const walkImg = (node, depth) => {
+          if (!node || depth > 12 || images.length >= 16) return;
+          if (typeof node === "string") {
+            if (/^https:\/\/lh3\.googleusercontent\.com\/gg(?:-dl)?\/[A-Za-z0-9_\-]{16,}/.test(node) && !images.includes(node)) images.push(node);
+            return;
+          }
+          if (Array.isArray(node)) for (const item of node) walkImg(item, depth + 1);
+        };
+        walkImg(cand.slice(2), 0);
+      }
+      if (typeof answer === "string") {
+        let n = 0;
+        answer = answer.replace(/https?:\/\/googleusercontent\.com\/image_generation_content\/\d+/gi, () => "[图片 " + (++n) + "]");
+      }
+      if (cand && (typeof answer === "string" || images.length) && !(newest && running)) {
+        const m = { id: String(cand[0] || turnId + ":a"), at: at + 1, owner: false, text: typeof answer === "string" ? answer : "" };
+        if (images.length) m.images = images;
+        all.push(m);
+      }
     });
     let part;
     if (ARGS.part) {
@@ -572,7 +600,12 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 	}
 	out := make([]provider.RemoteMessage, 0, len(r.Messages)+len(r.Omitted))
 	for _, m := range r.Messages {
-		if m.ID == "" || (!m.Truncated && strings.TrimSpace(m.Text) == "") {
+		images := geminiImageBlocks(m.Images)
+		if m.ID == "" || (!m.Truncated && strings.TrimSpace(m.Text) == "" && len(images) == 0) {
+			continue
+		}
+		if !m.Truncated && strings.TrimSpace(m.Text) == "" {
+			out = append(out, provider.RemoteMessage{ExternalID: m.ID, Role: role(m.Owner), Blocks: images, CreateTimeMs: m.At, Position: m.At})
 			continue
 		}
 		block := protocol.Block{Type: "text", Text: m.Text}
@@ -587,14 +620,18 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 					block.Truncated, block.FullChars = true, max(m.FullChars, total)
 				}
 			}
-			if strings.TrimSpace(block.Text) == "" {
+			if strings.TrimSpace(block.Text) == "" && len(images) == 0 {
 				continue
 			}
+		}
+		blocks := []protocol.Block{block}
+		if strings.TrimSpace(block.Text) == "" {
+			blocks = blocks[:0]
 		}
 		out = append(out, provider.RemoteMessage{
 			ExternalID:   m.ID,
 			Role:         role(m.Owner),
-			Blocks:       []protocol.Block{block},
+			Blocks:       append(blocks, images...),
 			CreateTimeMs: m.At,
 			Position:     m.At,
 		})
@@ -723,6 +760,9 @@ func (geminiSite) send(ctx context.Context, a *Adapter, credential string, sessi
 		ID       string `json:"id"`
 		Model    string `json:"model"`
 		AuthUser *int   `json:"authUser"`
+		// Answer is the beginning of the turn's answer once written, Notice a notice the page showed instead.
+		Answer string `json:"answer"`
+		Notice string `json:"notice"`
 	}
 	if err := a.runSend(ctx, credential, geminiSendScriptWithModelFor(target, id, text, model), &r); err != nil {
 		var pe *provider.Error
@@ -758,7 +798,21 @@ func (geminiSite) send(ctx context.Context, a *Adapter, credential string, sessi
 	if r.ID != "" {
 		ext = r.ID + ":u" // as listMessages names the user's turn
 	}
-	return provider.SendResult{Status: provider.Sent, ExternalID: ext, Model: strings.TrimSpace(r.Model)}, nil
+	return provider.SendResult{Status: provider.Sent, ExternalID: ext, Model: strings.TrimSpace(r.Model),
+		Quota: geminiQuotaLimited(time.Now(), r.Answer, r.Notice)}, nil
+}
+
+// geminiQuotaLimited is the reading a send reports when Gemini answered it with its own usage-limit refusal (in the
+// answer, or a notice on the page) instead of an answer: the account is then shown exhausted (until the time the
+// refusal names, when it names one) and the club holds its next sends back rather than sending into the same
+// refusal (agx's quota_limited). nil for anything else.
+func geminiQuotaLimited(now time.Time, answer, notice string) []provider.QuotaReading {
+	for _, t := range []string{answer, notice} {
+		if provider.QuotaLimitedText(t) {
+			return []provider.QuotaReading{provider.QuotaLimitedReading(provider.QuotaResetFromText(t, now))}
+		}
+	}
+	return nil
 }
 
 // geminiSendScript sends text into conversation id ("main" for the main chat) on the default account.
@@ -990,6 +1044,12 @@ if (!isNew && target) {
   }
 }
 const went = (now) => (now.turns > before.turns || (isNew && now.turns > 0)) && norm(now.last) === want;
+// The page's notice before sending: only one that shows after the click can be about this send.
+const readNotice = () => page.evaluate(() => {
+  const el = document.querySelector("mat-snack-bar-container, .mat-mdc-snack-bar-container, simple-snack-bar");
+  return el ? String(el.innerText || "").slice(0, 400) : "";
+}).catch(() => "");
+const noticeBefore = await readNotice();
 const clicked = await page.click("loc=css:" + SEND, { timeout: 3000 }).then(() => true).catch(() => false);
 if (!clicked) await page.press("loc=css:" + SEL, "Enter");
 let now = before, pressed = !clicked;
@@ -1027,28 +1087,38 @@ const answered = await waitIdle(Math.min(ARGS0.answerWaitMs, left() - 8000));
 const found = await page.evaluate(async ([want, path, fresh]) => {
 %s
   const n = t => String(t || "").replace(/\s+/g, " ").trim();
+  // The turn's id, and the beginning of its answer (so a quota refusal written in place of an answer is told).
   const turnOf = async (conv) => {
     const v = await __rpc("hNvQHb", ["c_" + conv, 3, null, 1, [0], [4], null, 1]);
     const t = ((v && v[0]) || []).find(t => Array.isArray(t) && Array.isArray(t[0]) && n(t[2] && t[2][0] && t[2][0][0]).includes(want));
-    return t ? String(t[0][1] || "") : "";
+    if (!t) return { turn: "", answer: "" };
+    const cand = t[3] && t[3][0] && t[3][0][0];
+    const answer = cand && cand[1] && typeof cand[1][0] === "string" ? cand[1][0].slice(0, 800) : "";
+    return { turn: String(t[0][1] || ""), answer };
   };
   try {
     let conv = (String(location.pathname).match(/\/app\/([0-9a-f]{8,})/) || [])[1] || "";
-    if (conv) return { conv, turn: await turnOf(conv) };
+    if (conv) return { conv, ...(await turnOf(conv)) };
     if (!fresh) return { conv: "", turn: "" };
     // A new conversation the address does not show yet: the newest chat with this turn.
     for (const c of await __tasks([1], 3)) {
-      const turn = await turnOf(c.id);
-      if (turn) return { conv: c.id, turn };
+      const t = await turnOf(c.id);
+      if (t.turn) return { conv: c.id, ...t };
     }
   } catch (e) {}
   return { conv: "", turn: "" };
 }, [want, "", isNew]).catch(() => ({ conv: "", turn: "" }));
 const conv = found.conv, turn = found.turn;
+// A notice Gemini shows instead of answering (a snack bar: a usage limit, an error), read without touching it; one
+// already there before the click is not this send's.
+const noticeNow = await readNotice();
+const notice = noticeNow && noticeNow !== noticeBefore ? noticeNow : "";
 if (isNew && ARGS0.id === "main" && conv && conv !== kept) {
   await page.evaluate(([k, v]) => { try { localStorage.setItem(k, v); } catch (e) {} }, [MAIN_KEY, conv]).catch(() => {});
 }
 const out = { sent: true, clicked, answered, id: turn, conversation: conv };
+if (answered && found.answer) out.answer = found.answer;
+if (notice) out.notice = notice;
 if (selectedModel) out.model = selectedModel;
 if (resolvedAuthUser !== null) out.authUser = resolvedAuthUser;
 return out;

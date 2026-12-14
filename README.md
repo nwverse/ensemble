@@ -234,6 +234,8 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `PERSONAL_AGENT_CLUB_ORCA_BROWSER` | `1`/`true`: run the browser providers (Muse, Claude Duet, Gemini Tasks, Dots) on [Orca](https://github.com/stablyai/orca)'s built-in browser, no ego lite needed; `auto`: only when `orca-runtime.json` exists at startup. Accounts use the credential `{"machine_id":"orca-local","backend":"orca-browser","profile_id"?:"<Orca profile id or label>"}` |
 | `ORCA_USER_DATA_PATH` | Orca's user data directory holding `orca-runtime.json` (default: Orca's platform default, e.g. `~/.config/orca`) |
 | `PERSONAL_AGENT_CLUB_LOCAL_EGO` | `1` (or an `ego-browser` path): run the browser providers on a local ego lite; with the Orca browser too, each account is routed by its credential's `backend` |
+| `PERSONAL_AGENT_CLUB_GEMINI_APP` | macOS only: absolute path of [GeminiDock](https://github.com/hejingzhouai/geminidock)'s compiled `gemini-ax-helper`; registers `gemini_app`, the Gemini desktop app run in the background (zero focus stealing) as a task agent in a connected project folder. Credential: the folder, or `<account alias>@<folder>`. See [docs/gemini-app.md](docs/gemini-app.md) |
+| `PERSONAL_AGENT_CLUB_GEMINI_APP_STATE` | Directory of `gemini_app`'s conversation pool (`conv_pool.json`; default `~/Library/Application Support/ensemble/gemini-app`) |
 
 #### Orca built-in browser (`orca-browser`)
 
