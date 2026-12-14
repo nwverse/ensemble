@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/cue"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
+	"github.com/nwverse/ensemble/internal/provider/gemininative"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
 )
 
@@ -183,7 +184,7 @@ type pageState struct {
 
 // Providers paired by pasting a key on the accounts page. Grok Bot signs in through its own page instead, and
 // muse2api (a key too) has its own row, since it needs its server's address first.
-var keyProviders = []string{"cue", "groq"}
+var keyProviders = []string{"cue", "groq", gemininative.Name}
 
 const grokBot = "grok_bot"
 
@@ -926,6 +927,9 @@ func (a *accounts) addSections(r *ext.UIRequest, l lang, at string, providers []
 		if p == cue.Name {
 			// "Cue" alone does not say which service it is: the agents of a Manus account (provider/cue).
 			c.Subtitle = l.t("你在 Manus 上的智能体：到 Manus 网站复制你的 API Key 粘贴进来。", "Your agents on Manus: copy your API key from Manus and paste it.")
+		}
+		if p == gemininative.Name {
+			c.Subtitle = geminiNativeRow(l)
 		}
 		if !available[p] {
 			c = off(c, l.t("这个版本没有带上它。", "This version does not include it."))
@@ -1705,6 +1709,12 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 		sendsTo = l.t("Manus（api.manus.ai）", "Manus (api.manus.ai)")
 	case muse2api.Name:
 		keyHelp = l.t("你自己搭的 Muse 转接服务启动时设的那串密钥。", "The key your own Muse relay was started with.")
+	case gemininative.Name:
+		intro = geminiNativeIntro(l)
+		keyLabel = l.t("Google 登录凭据（JSON）", "Google sign-in credential (JSON)")
+		keyHelp = l.t(`粘贴 {"client_id":"…","client_secret":"…","refresh_token":"…"}；多个 Google 账号写成 "accounts":[{"label":"…","refresh_token":"…"}]（最多 8 个，轮流用、额度用完的自动歇着）；也可以直接粘贴 gemini-app2api 的 state.json，只会留下 OAuth 客户端和各账号的 refresh token。`,
+			`Paste {"client_id":"…","client_secret":"…","refresh_token":"…"}; several Google accounts go in "accounts":[{"label":"…","refresh_token":"…"}] (up to 8, used in turn, one out of quota rests); or paste gemini-app2api's state.json as is: only the OAuth client and each account's refresh token are kept.`)
+		sendsTo = l.t("Google（oauth2.googleapis.com、robinfrontend-pa.googleapis.com）", "Google (oauth2.googleapis.com, robinfrontend-pa.googleapis.com)")
 	case geminiapp.Name:
 		// Not a secret: the folder (and optionally which Gemini.app account) tasks run in, kept on this Mac.
 		return geminiAppPairView(l, title, name, a.geminiAppProblem())
@@ -1770,6 +1780,23 @@ func (a *accounts) geminiAppProblem() string {
 		return p.HelperProblem()
 	}
 	return ""
+}
+
+// geminiNativeRow is gemini_native's row among the ways to add an account.
+func geminiNativeRow(l lang) string {
+	return l.t("不开浏览器、不要 Mac：用 Google 账号的登录凭据直连 Gemini App（Neon / Carbon / Hydrogen、联网、Nano Banana 生图）。建议用副号。",
+		"No browser, no Mac: the Gemini App reached directly with a Google account's sign-in (Neon / Carbon / Hydrogen, Search, Nano Banana pictures). Use a secondary account.")
+}
+
+// geminiNativeIntro says on gemini_native's pairing page what it is and, before anything is pasted, the risk: it is
+// not a public API, so the account it uses may be limited or suspended.
+func geminiNativeIntro(l lang) []wire.Component {
+	return []wire.Component{
+		{Type: "text", Text: l.t("Gemini 直连用 Gemini App 自己的原生协议（HTTP/2）收发消息：不经过浏览器，也不需要 Gemini.app。每条消息都是临时对话，不会留在这个 Google 账号的 Gemini 记录里；对话由 Ensemble 保存。回答必须来自你选的模型，被降级时直接报「模型不可用」，不会冒充。",
+			"Gemini (native) talks to the Gemini App over its own native protocol (HTTP/2): no browser and no Gemini.app. Every message is a temporary chat, kept out of the Google account's Gemini history; Ensemble keeps the conversation. An answer must come from the model you chose: a downgraded one is refused as \"model unavailable\", never passed off.")},
+		{Type: "text", Text: l.t("⚠️ 风控提示：这不是 Google 公开的接口，Google 可能限流、要求验证，甚至停用使用它的账号。请优先用副号或家庭组里的小号，不要用你的主账号；多个账号会轮流用，某个额度用完或登录失效时自动歇着，别的接着干。",
+			"⚠️ Risk: this is not a public Google API. Google may rate-limit, challenge or even suspend an account that uses it. Prefer a secondary or family-group member account, never your main one; several accounts are used in turn, and one out of quota or signed out rests while the others carry on.")},
+	}
 }
 
 // cueWhat says on Cue's pairing page which service it is, for someone who has not heard the name: the agents of a

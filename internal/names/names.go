@@ -67,6 +67,7 @@ var brands = map[string]brand{
 	"claude_work":   {zh: "Claude 工作", en: "Claude Cowork", site: []string{"Claude", "Cowork", "Work", "工作", "Claude.ai", "Anthropic"}, letters: "Cw", color: "#A16207"},
 	"claude_code":   {zh: "Claude Code", en: "Claude Code", site: []string{"Claude Code", "Claude", "Code", "Claude.ai", "Anthropic"}, letters: "Cd", color: "#065F46"},
 	"gemini_app":    {zh: "Gemini 桌面版", en: "Gemini for Mac", site: []string{"Gemini", "Gemini.app", "Google Gemini", "Google"}, letters: "GA", lettersZh: "桌", color: "#831843"},
+	"gemini_native": {zh: "Gemini 直连", en: "Gemini (native)", site: []string{"Gemini", "Google Gemini", "Google"}, letters: "GN", lettersZh: "直", color: "#DB2777"},
 	"cue":           {zh: "Cue", en: "Cue", letters: "Cu", color: "#BE123C"},
 	"groq":          {zh: "Groq", en: "Groq", letters: "Gr", color: "#A21CAF"},
 	"muse2api":      {zh: "Muse 自建转接", en: "Muse (own relay)", legacy: []string{"Muse (muse2api)", "Muse（自建转接）"}, letters: "Re", lettersZh: "转", color: "#0E7490"},

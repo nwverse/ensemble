@@ -170,10 +170,11 @@ Follow [docs/persona-install.md](docs/persona-install.md) to install the extensi
 | **Muse (Web)** | `muse` | Browser | Paired desktop browser | Settings › General › Usage | Main & side conversations | SSH / chat-assisted sandbox |
 | **Cue (Manus)** | `cue` | Server | `x-manus-api-key` (`api.manus.ai`) | Rate-limit headers + 429 + 5h/24h local usage | Main tasks (rw) & subtasks (ro) | Polling |
 | **Groq** | `groq` | Server | `Authorization: Bearer` (`api.groq.com`) | `x-ratelimit-*` headers (RPD / TPM) + 429 | Local 20-turn rolling context | Synchronous reply |
+| **Gemini (native)** | `gemini_native` | Server | Pasted Google OAuth sign-in (client + 1–8 refresh tokens, or gemini-app2api's `state.json`), refreshed in memory; native gRPC over HTTP/2 to `robinfrontend-pa.googleapis.com` | Per-account, per-model rest on 429 / `RESOURCE_EXHAUSTED` / quota downgrade; round robin across the pooled accounts | Temporary chats, local transcript; `gemini-neon` / `gemini-carbon` / `gemini-hydrogen` / `gemini-neon-search` / `nano-banana` | Synchronous reply; downgraded answers refused |
 | **Muse Relay** | `muse2api` | Server | Self-hosted [muse2api](https://github.com/czg86389-hub/muse2api) Bearer key | 429 (`Retry-After`) + local usage | Local rolling context | Synchronous reply (`110 s` cap) |
 | **Echo / Demo** | `echo` | Memory | `echo-*` synthetic token (`-demo-echo` / `-demo`) | Synthetic / test | Yes (`CreateSession`) | In-memory |
 
-*Note: Browser-plane providers (`gemini_tasks`, `aistudio`, `claude_duet`, `claude_chat`, `claude_work`, `claude_code`, `dots`, `chatgpt_work`, `chatgpt_chat`, `chatgpt_codex`, `muse`) require a Persona Hub with its paired `ego lite` browser driver (`browser.run`). In standalone `serve` without Persona, API/server providers (`cue`, `grok_bot`, `groq`, and optional `muse2api`) connect live over HTTPS (never following redirects so credential headers never leak across hosts), while `--demo` registers synthetic in-memory adapters for all six showcased providers.*
+*Note: Browser-plane providers (`gemini_tasks`, `aistudio`, `claude_duet`, `claude_chat`, `claude_work`, `claude_code`, `dots`, `chatgpt_work`, `chatgpt_chat`, `chatgpt_codex`, `muse`) require a Persona Hub with its paired `ego lite` browser driver (`browser.run`). In standalone `serve` without Persona, API/server providers (`cue`, `grok_bot`, `groq`, `gemini_native`, and optional `muse2api`) connect live over HTTPS (never following redirects so credential headers never leak across hosts), while `--demo` registers synthetic in-memory adapters for all six showcased providers.*
 
 ---
 
@@ -235,6 +236,8 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `ORCA_USER_DATA_PATH` | Orca's user data directory holding `orca-runtime.json` (default: Orca's platform default, e.g. `~/.config/orca`) |
 | `PERSONAL_AGENT_CLUB_LOCAL_EGO` | `1` (or an `ego-browser` path): run the browser providers on a local ego lite; with the Orca browser too, each account is routed by its credential's `backend` |
 | `PERSONAL_AGENT_CLUB_GEMINI_APP` | macOS only: absolute path of [GeminiDock](https://github.com/hejingzhouai/geminidock)'s compiled `gemini-ax-helper`; registers `gemini_app` (under Persona also settable as `gemini_app_helper`; the variable wins, and the extension must run unsandboxed), the Gemini desktop app run in the background (zero focus stealing) as a task agent in a connected project folder. Credential: the folder, or `<account alias>@<folder>`. See [docs/gemini-app.md](docs/gemini-app.md) |
+| `PERSONAL_AGENT_CLUB_GEMINI_NATIVE_CLIENT_ID` / `_CLIENT_SECRET` | Google OAuth client used for a `gemini_native` credential that names none (Ensemble ships none of its own). See [docs/gemini-native.md](docs/gemini-native.md) |
+| `PERSONAL_AGENT_CLUB_GEMINI_NATIVE_MEDIA` | Where `gemini_native` keeps Nano Banana pictures (default `<user cache dir>/ensemble/gemini-native`; under Persona the extension data directory's `gemini-native/`) |
 | `PERSONAL_AGENT_CLUB_GEMINI_APP_STATE` | Directory of `gemini_app`'s conversation pool (`conv_pool.json`; default `~/Library/Application Support/ensemble/gemini-app`) |
 
 #### Orca built-in browser (`orca-browser`)

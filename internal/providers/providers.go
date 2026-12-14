@@ -1,4 +1,5 @@
-// Package providers builds the registry of the API providers club ships: cue, grok_bot and groq, and muse2api when
+// Package providers builds the registry of the API providers club ships: cue, grok_bot, groq and gemini_native (the
+// Gemini App over its native HTTP/2 protocol), and muse2api when
 // its server's address is configured, all through one HTTP client and its proxy. In standalone serve the browser
 // providers (muse, claude_duet, gemini_tasks, aistudio, dots, chatgpt_work, chatgpt_chat, chatgpt_codex,
 // claude_chat, claude_work, claude_code) are registered when a local browser
@@ -27,6 +28,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/cue"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
+	"github.com/nwverse/ensemble/internal/provider/gemininative"
 	"github.com/nwverse/ensemble/internal/provider/grokbot"
 	"github.com/nwverse/ensemble/internal/provider/groq"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
@@ -47,6 +49,13 @@ const (
 	// EnvGeminiAppState is the directory gemini_app keeps its conversation pool in ("" for
 	// geminiapp.DefaultStateDir).
 	EnvGeminiAppState = "PERSONAL_AGENT_CLUB_GEMINI_APP_STATE"
+	// EnvGeminiNativeClientID and EnvGeminiNativeClientSecret are the Google OAuth client a gemini_native credential
+	// that names none is refreshed with (Config.GeminiNativeClientID); Ensemble ships no client of its own.
+	EnvGeminiNativeClientID     = "PERSONAL_AGENT_CLUB_GEMINI_NATIVE_CLIENT_ID"
+	EnvGeminiNativeClientSecret = "PERSONAL_AGENT_CLUB_GEMINI_NATIVE_CLIENT_SECRET"
+	// EnvGeminiNativeMedia is where gemini_native keeps the pictures Nano Banana generated ("" for
+	// <user cache dir>/ensemble/gemini-native).
+	EnvGeminiNativeMedia = "PERSONAL_AGENT_CLUB_GEMINI_NATIVE_MEDIA"
 	// EnvPlugins is a list of plugin paths, separated as PATH is (filepath.SplitList): each a plugin.json, a
 	// directory holding one, or a directory of plugin directories (plugin.Discover).
 	EnvPlugins = "PERSONAL_AGENT_CLUB_PLUGINS"
@@ -89,6 +98,13 @@ type Config struct {
 	GeminiAppHelper string
 	// GeminiAppStateDir is where gemini_app keeps its conversation pool ("" for geminiapp.DefaultStateDir).
 	GeminiAppStateDir string
+	// GeminiNativeClientID and GeminiNativeClientSecret are the OAuth client of a gemini_native credential that names
+	// none ("" refuses such a credential).
+	GeminiNativeClientID     string
+	GeminiNativeClientSecret string
+	// GeminiNativeMediaDir is where gemini_native keeps generated pictures ("" for the user cache directory's
+	// ensemble/gemini-native).
+	GeminiNativeMediaDir string
 	// OrcaUserDataPath is Orca's user data directory ("" for $ORCA_USER_DATA_PATH or the platform default).
 	OrcaUserDataPath string
 	// PluginPaths are where out-of-process plugins are looked for (plugin.Discover); none, no plugins.
@@ -120,7 +136,11 @@ func FromEnv() Config {
 
 		GeminiAppHelper:   strings.TrimSpace(os.Getenv(EnvGeminiApp)),
 		GeminiAppStateDir: strings.TrimSpace(os.Getenv(EnvGeminiAppState)),
-		PluginPaths:       splitPaths(os.Getenv(EnvPlugins)),
+
+		GeminiNativeClientID:     strings.TrimSpace(os.Getenv(EnvGeminiNativeClientID)),
+		GeminiNativeClientSecret: strings.TrimSpace(os.Getenv(EnvGeminiNativeClientSecret)),
+		GeminiNativeMediaDir:     strings.TrimSpace(os.Getenv(EnvGeminiNativeMedia)),
+		PluginPaths:              splitPaths(os.Getenv(EnvPlugins)),
 
 		RequirePluginSandbox: strings.EqualFold(strings.TrimSpace(os.Getenv(EnvPluginSandbox)), "required"),
 	}
@@ -156,6 +176,7 @@ func Registry(c Config) (*provider.Registry, error) {
 		cue.New(cue.Options{Client: client}),
 		grokbot.New(grokbot.Options{Client: client}),
 		groq.New(groq.Options{Client: client, Model: c.GroqModel}),
+		geminiNative(c, client),
 	)
 	if c.Muse2APIURL != "" {
 		m, err := muse2api.New(muse2api.Options{Client: client, URL: c.Muse2APIURL, Model: c.Muse2APIModel})
@@ -282,4 +303,17 @@ func geminiApp(c Config) *geminiapp.Provider {
 		state = geminiapp.DefaultStateDir()
 	}
 	return geminiapp.New(geminiapp.Options{Helper: geminiapp.ExecHelper{Path: c.GeminiAppHelper}, StateDir: state})
+}
+
+// geminiNative is gemini_native on client (which must speak HTTP/2: the shared provider client does), keeping
+// generated pictures in c.GeminiNativeMediaDir or the user cache directory.
+func geminiNative(c Config, client *http.Client) *gemininative.Adapter {
+	media := c.GeminiNativeMediaDir
+	if media == "" {
+		if dir, err := os.UserCacheDir(); err == nil && dir != "" {
+			media = filepath.Join(dir, "ensemble", "gemini-native")
+		}
+	}
+	return gemininative.New(gemininative.Options{Client: client, ClientID: c.GeminiNativeClientID,
+		ClientSecret: c.GeminiNativeClientSecret, MediaDir: media})
 }

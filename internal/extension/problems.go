@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
+	"github.com/nwverse/ensemble/internal/provider/gemininative"
 )
 
 // uiBrowserActionTimeout bounds interactive browser UI actions (recheck, manual sync, model refresh, open verify
@@ -129,6 +130,12 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 	p := problem{Code: code}
 	if w.Provider == geminiapp.Name {
 		if gp, ok := geminiAppProblem(l, code, label, blocked, later); ok {
+			gp.Code = code
+			return gp, true
+		}
+	}
+	if w.Provider == gemininative.Name {
+		if gp, ok := geminiNativeProblem(l, code, label, blocked, later); ok {
 			gp.Code = code
 			return gp, true
 		}
@@ -660,6 +667,38 @@ func (a *accounts) openBrowserVerify(ctx context.Context, r *ext.UIRequest, l la
 	}
 	return answer(l.t("已在"+comp+"的浏览器里打开 "+host+"。接下来请到 Persona「机器」›"+comp+"›「查看屏幕」完成操作，做完回来点「重新检查」",
 		"Opened "+host+" in the browser on "+comp+". Now open Machines › "+comp+" › View Screen in Persona to finish, then tap Check again"), wire.TonePositive)
+}
+
+// geminiNativeProblem is gemini_native's own reading of a code: a pasted Google sign-in (possibly several accounts
+// in turn) over a protocol that is not public, so a refusal is about those Google accounts, never a browser.
+func geminiNativeProblem(l lang, code, label, blocked, later string) (problem, bool) {
+	var p problem
+	switch code {
+	case provider.CodeAuthFailed, "INVALID_CREDENTIAL":
+		p.NeedsUser = true
+		p.Short = l.t("Google 登录凭据失效了", "the Google sign-in no longer works")
+		p.What = l.t(label+" 的 Google 登录凭据被拒绝或读不懂（refresh token 被撤销、OAuth 客户端不对，或账号被要求重新验证），"+blocked+"。",
+			label+"'s Google sign-in was refused or could not be read (a revoked refresh token, a wrong OAuth client, or the account must be verified again), "+blocked+".")
+		p.Do = l.t("请把这个账号移除后，用新的凭据重新添加；如果 Google 要求验证，先在浏览器里登录那个 Google 账号处理。",
+			"Remove this account and add it again with a fresh credential; if Google asks for a verification, sign in to that Google account in a browser first.")
+	case provider.CodeRateLimited:
+		p.Short = l.t("这批 Google 账号都在歇着", "every Google account of it is resting")
+		p.What = l.t(label+" 里所有 Google 账号这个模型的额度都用完了，或刚被 Google 限流，正在歇着。", "Every Google account of "+label+" is out of this model's quota or was just rate-limited, and rests.")
+		p.Do = l.t("换个模型（如 Hydrogen），或多加几个副号；"+later+"。", "Pick another model (like Hydrogen), or add more secondary accounts; "+later+".")
+	case provider.CodeModelUnavailable:
+		p.Short = l.t("回答不是来自所选模型", "the answer did not come from the chosen model")
+		p.What = l.t("Gemini 把这次回答降级到了别的模型（或这个账号没有该模型的资格，如 Carbon 需要 Google AI Pro / Ultra），为了不冒充，回答没有收下。",
+			"Gemini downgraded this answer to another model (or the account is not entitled to it: Carbon needs Google AI Pro / Ultra); it was not kept rather than passed off.")
+		p.Do = l.t("换一个模型再发，或用有资格的账号。", "Send again with another model, or with an entitled account.")
+	case "HTTP2_UNAVAILABLE":
+		p.NeedsUser = true
+		p.Short = l.t("网络出口不支持 HTTP/2", "the network path cannot do HTTP/2")
+		p.What = l.t(label+" 要用 HTTP/2 连 Google，但现在的代理或网络出口只给了 HTTP/1.1，"+blocked+"。", label+" needs HTTP/2 to Google, but the proxy or egress in use only gave HTTP/1.1, "+blocked+".")
+		p.Do = l.t("换一个支持 HTTP/2（CONNECT 隧道）的代理，或不经代理直连。", "Use a proxy that tunnels (CONNECT) so HTTP/2 works, or go direct.")
+	default:
+		return problem{}, false
+	}
+	return p, true
 }
 
 // geminiAppProblem is gemini_app's own reading of a code: it runs on this Mac, through Gemini.app and its helper,

@@ -73,6 +73,16 @@
     "color": "#831843"
   },
   {
+    "file": "gemini_native",
+    "letters": "GN",
+    "color": "#DB2777"
+  },
+  {
+    "file": "gemini_native.zh",
+    "letters": "直",
+    "color": "#DB2777"
+  },
+  {
     "file": "gemini_tasks",
     "letters": "Ge",
     "color": "#1D4ED8"
