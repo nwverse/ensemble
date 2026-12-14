@@ -173,10 +173,11 @@ scripts/persona-test.sh        # 运行 Persona Hub 官方一致性校验（需�
 | **Muse 网页版** | `muse` | 浏览器 | 已配对电脑浏览器 | Settings › General › Usage | 主会话与侧边会话同步 | SSH 探针 / 对话辅助沙箱命令 |
 | **Cue（Manus）** | `cue` | 原生接口 | `x-manus-api-key`（直连 `api.manus.ai`） | 限流头 + 429 + 本地 5h/24h 发送统计 | 主任务可读写、子任务只读 | 轮询同步 |
 | **Groq** | `groq` | 原生接口 | `Authorization: Bearer`（直连 `api.groq.com`） | 每次响应 `x-ratelimit-*`（RPD / TPM）+ 429 | 本地保存历史（附带最近 20 轮上下文） | 同次请求同步返回 |
+| **Gemini 直连** | `gemini_native` | 服务端 | 粘贴 Google OAuth 登录凭据（客户端 + 1–8 个 refresh token，或 gemini-app2api 的 `state.json`），内存刷新；原生 gRPC over HTTP/2 直连 `robinfrontend-pa.googleapis.com` | 429 / `RESOURCE_EXHAUSTED` / 额度降级时按账号、按模型歇着；池内账号轮流用 | 临时对话、本地保存上下文；`gemini-neon` / `gemini-carbon` / `gemini-hydrogen` / `gemini-neon-search` / `nano-banana` | 同步回复；被降级的回答直接拒收 |
 | **Muse 自建转接** | `muse2api` | 原生接口 | 自建 [muse2api](https://github.com/czg86389-hub/muse2api) 服务密钥 | 429（`Retry-After`）+ 本地统计 | 本地保存历史 | 同次请求返回（最长 `110 s`） |
 | **演示账号** | `echo` | 纯内存 | `echo-*` 合成令牌（`-demo-echo` / `-demo`） | 合成测试数据 | 支持 `CreateSession` | 纯内存即时回显 |
 
-*说明：浏览器驱动平面（`gemini_tasks`、`aistudio`、`claude_duet`、`claude_chat`、`claude_work`、`claude_code`、`dots`、`chatgpt_work`、`chatgpt_chat`、`chatgpt_codex`、`muse`）需通过 Persona Hub 的远端浏览器驱动（`ego lite` / `browser.run`）运行。在无 Persona Hub 的独立 `serve` 模式下，原生 API 适配器（`cue`、`grok_bot`、`groq` 及可选 `muse2api`）通过禁止重定向的专用 HTTP 客户端直连上游（防止认证头跨域名泄露）；开启 `--demo` 时则自动注入 6 类个人 Agent 的纯内存模拟适配器以便本地预览与交互体验。*
+*说明：浏览器驱动平面（`gemini_tasks`、`aistudio`、`claude_duet`、`claude_chat`、`claude_work`、`claude_code`、`dots`、`chatgpt_work`、`chatgpt_chat`、`chatgpt_codex`、`muse`）需通过 Persona Hub 的远端浏览器驱动（`ego lite` / `browser.run`）运行。在无 Persona Hub 的独立 `serve` 模式下，原生 API 适配器（`cue`、`grok_bot`、`groq`、`gemini_native` 及可选 `muse2api`）通过禁止重定向的专用 HTTP 客户端直连上游（防止认证头跨域名泄露）；开启 `--demo` 时则自动注入 6 类个人 Agent 的纯内存模拟适配器以便本地预览与交互体验。*
 
 ---
 
@@ -233,6 +234,8 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 | `PERSONAL_AGENT_CLUB_MUSE2API_URL` | 自建 `muse2api` 转接服务地址（如 `http://<host>:18610`） |
 | `PERSONAL_AGENT_CLUB_MUSE2API_MODEL` | `muse2api` 请求的模型名（默认 `muse-spark`） |
 | `PERSONAL_AGENT_CLUB_GEMINI_APP` | 仅 macOS：[GeminiDock](https://github.com/hejingzhouai/geminidock) 编译出的 `gemini-ax-helper` 的绝对路径；设置后注册 `gemini_app`（在 Persona 里也可以填设置项 `gemini_app_helper`，两者都有时以环境变量为准；扩展需关闭沙箱运行），即在后台（零弹窗、不抢焦点）以任务模式驱动本机 Gemini 桌面版，在已连接的项目文件夹里干活。凭据填文件夹路径，或 `<账号别名>@<文件夹>`。详见 [docs/gemini-app.md](docs/gemini-app.md) |
+| `PERSONAL_AGENT_CLUB_GEMINI_NATIVE_CLIENT_ID` / `_CLIENT_SECRET` | 凭据里没写 OAuth 客户端时，`gemini_native` 用来刷新的 Google OAuth 客户端（Ensemble 不内置任何客户端）。详见 [docs/gemini-native.md](docs/gemini-native.md) |
+| `PERSONAL_AGENT_CLUB_GEMINI_NATIVE_MEDIA` | `gemini_native` 保存 Nano Banana 生成图片的目录（默认 `<用户缓存目录>/ensemble/gemini-native`；在 Persona 里是扩展数据目录下的 `gemini-native/`） |
 | `PERSONAL_AGENT_CLUB_GEMINI_APP_STATE` | `gemini_app` 会话池（`conv_pool.json`）所在目录（默认 `~/Library/Application Support/ensemble/gemini-app`） |
 
 ---

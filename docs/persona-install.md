@@ -25,6 +25,21 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## What 0.7.62 adds
+
+- **Gemini (native) (`gemini_native`).** The Gemini App reached directly over its own native protocol (gRPC over
+  HTTP/2 to `robinfrontend-pa.googleapis.com`), in pure Go: no browser, no Gemini.app, no extra process. Distilled
+  from [gemini-app2api](https://github.com/ShawTim/gemini-app2api) (MIT, v1.15.0). Pair it under 我的 AI 助手 › 添加账号
+  › 粘贴密钥 with a Google sign-in credential (JSON: an OAuth client and one or up to 8 refresh tokens, or
+  gemini-app2api's `state.json` as is; the first sync rewrites it into the minimal form, dropping that file's API
+  keys). Models per send: `gemini-neon` (default), `gemini-carbon`, `gemini-hydrogen`, `gemini-neon-search`
+  (Google Search / YouTube) and `nano-banana` (picture generation, saved under the extension data directory's
+  `gemini-native/` and listed as attachments). Every turn is a temporary chat; the accounts of one credential are
+  used in turn and one out of quota or signed out rests while the others answer. A downgraded answer is refused as
+  `MODEL_UNAVAILABLE`. The manifest's network list adds `robinfrontend-pa.googleapis.com` and
+  `lh3.googleusercontent.com`. **This is not a public Google API: use secondary or family-group accounts.** See
+  [gemini-native.md](gemini-native.md).
+
 ## What 0.7.61 adds
 
 - **Gemini for Mac (`gemini_app`, macOS only).** With `PERSONAL_AGENT_CLUB_GEMINI_APP` set to GeminiDock's compiled

@@ -64,6 +64,10 @@ func Configure(h Host, opts *core.Options, log *slog.Logger) error {
 		// account's sealed credentials are; providers adds the Persona directory.
 		cfg.PluginProtect = append(cfg.PluginProtect, h.DataDir)
 	}
+	if h.DataDir != "" && cfg.GeminiNativeMediaDir == "" {
+		// Generated pictures stay with the extension's own data.
+		cfg.GeminiNativeMediaDir = filepath.Join(h.DataDir, "gemini-native")
+	}
 	if h.KeyFile != "" {
 		cfg.PluginProtect = append(cfg.PluginProtect, filepath.Dir(h.KeyFile))
 	}

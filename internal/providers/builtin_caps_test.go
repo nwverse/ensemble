@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/cue"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
+	"github.com/nwverse/ensemble/internal/provider/gemininative"
 	"github.com/nwverse/ensemble/internal/provider/grokbot"
 	"github.com/nwverse/ensemble/internal/provider/groq"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
@@ -23,7 +24,7 @@ func builtins(t *testing.T) []provider.Provider {
 		t.Fatal(err)
 	}
 	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), groq.New(groq.Options{}), m,
-		echo.New(), geminiapp.New(geminiapp.Options{})}
+		echo.New(), geminiapp.New(geminiapp.Options{}), gemininative.New(gemininative.Options{})}
 	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteAIStudio} {
 		out = append(out, browser.New(site, nil))
 	}
@@ -77,6 +78,9 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 		"echo":     {provider.CapConfirmSend, provider.CapLiveState, provider.CapStart},
 		// The Gemini desktop app on a Mac: tasks it works on in a connected folder, started, followed and stopped.
 		"gemini_app": {provider.CapTurnState, provider.CapInterrupt, provider.CapStart},
+		// The Gemini App over its native protocol: temporary chats, the club keeps the transcript; a pasted
+		// credential is rewritten into the minimal one it needs.
+		"gemini_native": {provider.CapModels, provider.CapHistory, provider.CapCredentialPin},
 		"muse": slices.Concat([]C{provider.CapQuota, provider.CapPendingActions}, browserAlways,
 			[]C{provider.CapMCPSettings, provider.CapUnread}),
 		// Claude Duet adds the login's other claude.ai entries (entry_siblings).
@@ -146,7 +150,7 @@ func TestBuiltinLabels(t *testing.T) {
 		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label, "aistudio": browser.SiteAIStudio.Label,
 		"chatgpt_codex": browser.SiteChatGPTCodex.Label, "claude_chat": browser.SiteClaudeChat.Label,
 		"claude_work": browser.SiteClaudeWork.Label, "claude_code": browser.SiteClaudeCode.Label,
-		"gemini_app": "Gemini.app (macOS)"}
+		"gemini_app": "Gemini.app (macOS)", "gemini_native": "Gemini (native)"}
 	for _, a := range builtins(t) {
 		if got := provider.Describe(a).Label; got != want[a.Name()] {
 			t.Errorf("%s: label %q, want %q", a.Name(), got, want[a.Name()])
