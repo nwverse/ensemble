@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -127,6 +129,108 @@ func TestServeDemoModeEndToEnd(t *testing.T) {
 	callRPC("agentsrc.sessions", nil, &sessions)
 	if len(sessions.Sessions) < 7 {
 		t.Fatalf("expected >=7 demo sessions, got %d", len(sessions.Sessions))
+	}
+
+	// The demo's confirmation cards over HTTP: read, a stale fingerprint, allow, a second allow; the SSE stream says
+	// the session changed.
+	var benchKey string
+	for _, s := range sessions.Sessions {
+		if strings.HasSuffix(s.SessionKey, ":task-cjk-bench") {
+			benchKey = s.SessionKey
+			if s.Status != protocol.SessionStatusWaiting || s.PendingActionFingerprint == "" {
+				t.Fatalf("bench session is not waiting on a card: %+v", s)
+			}
+		}
+	}
+	if benchKey == "" {
+		t.Fatal("no task-cjk-bench session")
+	}
+	evReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/spaces/default/events", nil)
+	evReq.Header.Set("X-Ensemble-Web", "1")
+	evResp, err := browser.Do(evReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evResp.Body.Close()
+	if evResp.StatusCode != http.StatusOK || !strings.HasPrefix(evResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("events: HTTP %d %s", evResp.StatusCode, evResp.Header.Get("Content-Type"))
+	}
+	updated := make(chan string, 64)
+	go func() {
+		sc := bufio.NewScanner(evResp.Body)
+		event := ""
+		for sc.Scan() {
+			line := sc.Text()
+			if v, ok := strings.CutPrefix(line, "event: "); ok {
+				event = v
+			} else if v, ok := strings.CutPrefix(line, "data: "); ok && event == protocol.EventUpdated {
+				updated <- v
+			}
+		}
+	}()
+
+	var read struct {
+		Action *struct {
+			Command            string `json:"command"`
+			Fingerprint        string `json:"card_fingerprint"`
+			SafeEligible       bool   `json:"safe_eligible"`
+			SafeReason         string `json:"safe_reason"`
+			AutoConfirmRedline *struct {
+				Pass bool `json:"pass"`
+			} `json:"auto_confirm_redline"`
+		} `json:"action"`
+	}
+	callRPC(protocol.MethodClubActionsRead, map[string]any{"session_key": benchKey}, &read)
+	if read.Action == nil || read.Action.Command != "go test ./..." || !read.Action.SafeEligible || read.Action.SafeReason == "" ||
+		read.Action.AutoConfirmRedline == nil || !read.Action.AutoConfirmRedline.Pass || read.Action.Fingerprint == "" {
+		t.Fatalf("club.actions.read: %+v", read.Action)
+	}
+	resolveRPC := func(fp string) (int, string, protocol.ResolveActionResult) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"method": protocol.MethodClubActionsResolve,
+			"params": map[string]any{"session_key": benchKey, "decision": "allow", "card_fingerprint": fp}})
+		req, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/spaces/default/rpc", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Ensemble-Web", "1")
+		r, err := browser.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var env struct {
+			Result protocol.ResolveActionResult `json:"result"`
+			Error  *protocol.Error              `json:"error"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			t.Fatal(err)
+		}
+		reason := ""
+		if env.Error != nil {
+			reason = env.Error.Reason
+		}
+		return r.StatusCode, reason, env.Result
+	}
+	if code, reason, _ := resolveRPC("demo-stale"); code != http.StatusConflict || reason != protocol.ReasonFingerprintMismatch {
+		t.Fatalf("stale fingerprint: HTTP %d %s", code, reason)
+	}
+	if code, reason, res := resolveRPC(read.Action.Fingerprint); code != http.StatusOK || !res.Resolved || res.CardFingerprint != read.Action.Fingerprint {
+		t.Fatalf("allow: HTTP %d %s %+v", code, reason, res)
+	}
+	for seen := false; !seen; {
+		select {
+		case data := <-updated:
+			var ev protocol.UpdatedEvent
+			seen = json.Unmarshal([]byte(data), &ev) == nil && slices.Contains(ev.SessionKeys, benchKey)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no agentsrc.updated event for the resolved session")
+		}
+	}
+	if code, reason, _ := resolveRPC(read.Action.Fingerprint); code != http.StatusConflict || reason != protocol.ReasonNoPendingAction {
+		t.Fatalf("second resolve: HTTP %d %s", code, reason)
+	}
+	callRPC(protocol.MethodClubActionsRead, map[string]any{"session_key": benchKey}, &read)
+	if read.Action != nil {
+		t.Fatalf("card still pending after allow: %+v", read.Action)
 	}
 
 	cancel()
