@@ -98,6 +98,10 @@ type ListOptions struct {
 // RemotePage is one read of a session's messages.
 type RemotePage struct {
 	Messages []RemoteMessage
+	// Status is the session's run status as this read of it found it (the provider's raw status, as a listed
+	// session's Ref["status"] carries it, such as Gemini's "running", "waiting", "ready"); "" when the read does not
+	// say. It lets a sync of one session settle a task's status without listing the whole account.
+	Status string
 	// Raw are the provider's own responses, for replay and debugging; never shown to callers.
 	Raw []any
 }

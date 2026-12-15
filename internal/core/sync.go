@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -530,6 +531,14 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if err != nil {
 				return storeError{err}
 			}
+			settled, err := s.settleStatus(ctx, x.SessionKey, page.Status)
+			if err != nil {
+				return storeError{err}
+			}
+			if settled {
+				listChanged++
+				n++
+			}
 			s.mu.Lock()
 			s.fetchedAt[x.SessionKey] = s.now()
 			s.readAt[x.SessionKey] = s.fetchedAt[x.SessionKey]
@@ -630,6 +639,28 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		s.notify(changedKeys(listChanged, touched))
 	}
 	return nil
+}
+
+// settleStatus records on a task the run status a read of it found (provider.RemotePage.Status), so a task synced
+// by itself (a read, a send's follow-ups, a lazy refresh: syncs that do not list the account) does not keep the
+// status its start or its last listing gave it, such as a Gemini task left "running" hours after it was done. It
+// reports whether the session changed.
+func (s *Space) settleStatus(ctx context.Context, key, status string) (bool, error) {
+	if status == "" {
+		return false, nil
+	}
+	cur, ok, err := s.store.Session(ctx, key)
+	if err != nil || !ok || cur.Kind != protocol.KindTask || cur.Ref["status"] == status {
+		return false, err
+	}
+	ref := maps.Clone(cur.Ref)
+	if ref == nil {
+		ref = map[string]string{}
+	}
+	ref["status"] = status
+	cur.Ref = ref
+	n, err := s.store.UpsertSessions(ctx, []store.Session{cur}, s.now())
+	return n > 0, err
 }
 
 type storeError struct{ err error }

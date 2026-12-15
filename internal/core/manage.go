@@ -648,6 +648,9 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		code := provider.CodeOf(err)
 		s.log().Warn("start session failed", "space", s.name, "account", acct.AccountID, "provider", acct.Provider,
 			"code", code, "cause", provider.CauseOf(err), "http_status", providerHTTPStatus(err))
+		if code == provider.CodeStartUnconfirmed && !wantsHistory(adapter) {
+			s.listAfterUnconfirmedStart(acct.AccountID)
+		}
 		return protocol.Session{}, protocol.Failure(code, "start session failed: "+code).Because(code)
 	}
 	s.noteQuota(acct.AccountID, out.res.Quota)
@@ -681,6 +684,15 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 	v := sessionView(sess)
 	v.Quota = s.quotaView(acct, s.now())
 	return v, nil
+}
+
+// listAfterUnconfirmedStart lists the account again at the follow-up delays after a start that may have gone without
+// its answer (START_UNCONFIRMED): the session it may have opened has no row yet, and only a full sync lists it, which
+// with browser polling off (the default) nothing else would run.
+func (s *Space) listAfterUnconfirmedStart(id string) {
+	for _, d := range s.club.opts.FollowUps {
+		s.club.after(d, func() { s.sync(s.club.ctx, id, "") })
+	}
 }
 
 // InterruptSession stops the active turn of a session on a provider implementing provider.Interrupter.

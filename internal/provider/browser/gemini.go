@@ -480,6 +480,15 @@ const geminiTurnsJS = fitJS + `
     const turns = ((v && v[0]) || []).filter(t => Array.isArray(t) && Array.isArray(t[0]));
     if (!v || (!turns.length && !isMain)) throw new Error("no task");
     const running = ARGS.checkRunning && !isMain ? (await __tasks([2], 30)).some(t => t.id === task) : false;
+    // status is the task's status as the sidebar's filters say it (running, waiting, ready), so a read of this one
+    // conversation settles it without listing the whole account; "" for main or when not asked (checkRunning).
+    let status = "";
+    if (ARGS.checkRunning && !isMain) {
+      if (running) status = "running";
+      else if ((await __tasks([3, 5], 30)).some(t => t.id === task)) status = "waiting";
+      else if ((await __tasks([4], 30)).some(t => t.id === task)) status = "ready";
+    }
+    let newestAnswered = false;
     const all = [];
     turns.slice().reverse().forEach((t, i, arr) => {
       const at = __ms(t[4]);
@@ -535,12 +544,15 @@ const geminiTurnsJS = fitJS + `
         let n = 0;
         answer = answer.replace(/https?:\/\/googleusercontent\.com\/image_generation_content\/\d+/gi, () => "[图片 " + (++n) + "]");
       }
+      if (newest && cand && (typeof answer === "string" || images.length)) newestAnswered = true;
       if (cand && (typeof answer === "string" || images.length) && !(newest && running)) {
         const m = { id: String(cand[0] || turnId + ":a"), at: at + 1, owner: false, text: typeof answer === "string" ? answer : "" };
         if (images.length) m.images = images;
         all.push(m);
       }
     });
+    // Not running nor waiting by the sidebar (or past its newest 30) and its newest turn answered: done.
+    if (ARGS.checkRunning && !isMain && !status && newestAnswered) status = "ready";
     let part;
     if (ARGS.part) {
       const m = all.find(x => x.id === ARGS.part.id);
@@ -548,6 +560,15 @@ const geminiTurnsJS = fitJS + `
     }
     const { messages, omitted } = ARGS.part ? { messages: [], omitted: [] } : __fitBudget(all, ARGS.budget || 40000);
 `
+
+// geminiPageStatus is a read's task status as the page said it, "" for anything else.
+func geminiPageStatus(s string) string {
+	switch s {
+	case geminiRunning, geminiWaiting, geminiReady:
+		return s
+	}
+	return ""
+}
 
 func geminiTarget(session provider.SessionRef) string {
 	return strings.TrimPrefix(strings.TrimSpace(session.ExternalID), "c_")
@@ -567,11 +588,12 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 		Error    string          `json:"error"`
 		Messages []geminiMessage `json:"messages"`
 		Omitted  []geminiOmitted `json:"omitted"`
+		Status   string          `json:"status"`
 		AuthUser *int            `json:"authUser"`
 	}
 	script := geminiScriptFor(target, map[string]any{"task": id, "turns": turns, "checkRunning": true, "mainKey": target.mainKey, "budget": geminiReadBudget},
 		geminiTurnsJS+`
-    return { messages, omitted };
+    return { messages, omitted, status };
 `)
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return provider.RemotePage{}, err
@@ -669,7 +691,7 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 	if added {
 		slices.SortStableFunc(out, func(x, y provider.RemoteMessage) int { return cmp.Compare(x.Position, y.Position) })
 	}
-	return provider.RemotePage{Messages: out}, nil
+	return provider.RemotePage{Messages: out, Status: geminiPageStatus(r.Status)}, nil
 }
 
 // fetchMessageText completes one message the page could not answer in full: it reads parts of at most
