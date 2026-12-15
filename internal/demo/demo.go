@@ -7,6 +7,7 @@ package demo
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,8 @@ type demoSession struct {
 	messages  []provider.RemoteMessage
 	turn      provider.TurnState
 	model     string
+	// card is the session's synthetic in-page confirmation card, nil when none is pending (see actions.go).
+	card *demoCard
 }
 
 type demoSpec struct {
@@ -54,6 +57,8 @@ type demoSpec struct {
 	quotas      func(now time.Time) []provider.QuotaReading
 	sessions    func(now time.Time) []*demoSession
 	replyPrefix string
+	// cards says the adapter inspects and resolves in-page confirmation cards (PendingActionHandler).
+	cards bool
 }
 
 // Adapter is an in-memory simulated provider implementing Ensemble's full adapter capability surface.
@@ -76,6 +81,7 @@ var (
 	_ provider.SessionCreator            = (*Adapter)(nil)
 	_ provider.SessionCreatorWithOptions = (*Adapter)(nil)
 	_ provider.StartSupporter            = (*Adapter)(nil)
+	_ provider.PendingActionHandler      = (*Adapter)(nil)
 )
 
 func newAdapter(spec demoSpec, now func() time.Time) *Adapter {
@@ -171,7 +177,7 @@ func (a *Adapter) ListSessions(_ context.Context, cred string) ([]provider.Remot
 	}
 	out := make([]provider.RemoteSession, len(a.sessions))
 	for i, s := range a.sessions {
-		out[i] = s.remote
+		out[i] = s.listed(a.spec.name)
 	}
 	return out, nil
 }
@@ -433,9 +439,14 @@ func NewClub(ctx context.Context, version string, opts core.Options) (*core.Club
 	opts.Registry = reg
 	opts.OpenSpace = nil // strictly in-memory: never opens or mutates disk credentials
 	if opts.FollowUps == nil {
-		opts.FollowUps = []time.Duration{}
+		// One quick re-read after a send or a resolved card stores the synthetic receipt and the session's new status
+		// (and notifies subscribers again), as the real providers' follow-ups do.
+		opts.FollowUps = []time.Duration{demoFollowUp}
 	}
 	club := core.New(opts)
+	// The demo shows cards as an owner who opted in sees them: the dev-build tier of the safe whitelist and the
+	// auto-confirm red-line verdict. Only this in-memory demo club; nothing else's policy changes.
+	club.SetActionPolicy(core.ActionPolicy{DevBuild: true, AutoConfirm: true})
 	if err := suite.Seed(ctx, club, core.DefaultSpace); err != nil {
 		club.Close()
 		return nil, err
@@ -530,7 +541,12 @@ func annotateSessionModels(ctx context.Context, space *core.Space) error {
 		var updated []store.Session
 		for _, r := range rows {
 			if strings.Contains(r.ExternalID, "bench") {
-				r.Ref = map[string]string{"mode": "task", "model": "Gemini 2.5 Pro"}
+				ref := maps.Clone(r.Ref)
+				if ref == nil {
+					ref = map[string]string{}
+				}
+				ref["mode"], ref["model"] = "task", "Gemini 2.5 Pro"
+				r.Ref = ref
 			}
 			updated = append(updated, r)
 		}
@@ -564,6 +580,7 @@ func buildSpecs() []demoSpec {
 			currentMod:  "Gemini 2.5 Pro",
 			defaultMod:  "Gemini 2.5 Pro",
 			replyPrefix: "Gemini Tasks",
+			cards:       true,
 			models: []provider.ModelOption{
 				{ID: "gemini-2.5-pro", Name: "Gemini 2.5 Pro", Description: "Deep reasoning & autonomous cloud computer tasks", Current: true},
 				{ID: "gemini-2.5-flash", Name: "Gemini 2.5 Flash", Description: "Low-latency interactive iteration"},
@@ -636,9 +653,17 @@ func buildSpecs() []demoSpec {
 							Kind:           protocol.KindTask,
 							CanSend:        true,
 							LastActivityMs: msAgo(now, 8*time.Minute),
-							Ref:            map[string]string{"mode": "task", "computer": "running"},
+							Ref:            map[string]string{"mode": "task", "computer": "ready", "model": "Gemini 2.5 Pro"},
 						},
-						turn: provider.TurnState{Running: true, Composing: true},
+						turn: provider.TurnState{WaitingForUser: true},
+						card: &demoCard{
+							Kind:       provider.ActionKindRunCommand,
+							Title:      "Run command",
+							Command:    "go test ./...",
+							Summary:    "在云端沙箱运行 go test ./...，确认 CJK 分词改动未破坏其余包",
+							AllowLabel: "Allow",
+							DenyLabel:  "Don't allow",
+						},
 						initial: []provider.RemoteMessage{
 							{
 								ExternalID:   "gm-b1",
@@ -654,10 +679,10 @@ func buildSpecs() []demoSpec {
 									{
 										Type:    "tool-call",
 										Name:    "computer.bash",
-										Status:  "running",
+										Status:  "completed",
 										Summary: "go test -bench=BenchmarkSearchMixed100k -benchmem ./internal/store",
 									},
-									protocol.TextBlock("已完成 5 万条语料预热（P95 = 4.2ms，零堆外泄漏），正在生成 10 万条高并发读写混合曲线…"),
+									protocol.TextBlock("已完成 5 万条语料预热（P95 = 4.2ms，零堆外泄漏）。生成 10 万条混合曲线前，需要先跑一遍全量 `go test ./...` 确认分词改动没有破坏其他包，请确认是否允许执行。"),
 								},
 								CreateTimeMs: msAgo(now, 8*time.Minute),
 								Position:     2,
@@ -678,6 +703,7 @@ func buildSpecs() []demoSpec {
 			canStart:    true,
 			startKind:   protocol.KindMain,
 			replyPrefix: "Claude Duet",
+			cards:       true,
 			quotas: func(now time.Time) []provider.QuotaReading {
 				return []provider.QuotaReading{
 					{Kind: protocol.QuotaKindRequests, Window: "5h", Limit: 50, Remaining: 8, ResetsAt: msAhead(now, 42*time.Minute), SourceNote: "claude.ai /usage five_hour"},
@@ -694,6 +720,15 @@ func buildSpecs() []demoSpec {
 							CanSend:        true,
 							LastActivityMs: msAgo(now, 18*time.Minute),
 							Ref:            map[string]string{"repo": "nwverse/ensemble"},
+						},
+						turn: provider.TurnState{WaitingForUser: true},
+						card: &demoCard{
+							Kind:       provider.ActionKindRunCommand,
+							Title:      "Run command",
+							Command:    "git push --force origin main",
+							Summary:    "强制推送本地审阅修订到 origin/main（会改写远端主干历史）",
+							AllowLabel: "Allow",
+							DenyLabel:  "Don't allow",
 						},
 						initial: []provider.RemoteMessage{
 							{
@@ -722,7 +757,7 @@ func buildSpecs() []demoSpec {
 										Status:  "completed",
 										Summary: "Checked internal/serve/serve.go, auth.go & TestTCPNeedsTokens invariants",
 									},
-									protocol.TextBlock("审阅结论：\n1. **非 `-web` 模式完全不动**：`Addr != \"\" && Tokens == nil` 继续拒绝启动；\n2. **`-web` 仅对严格 Loopback 免文件启动**：绑定 `0.0.0.0` 或局域网网卡仍强制要求 `-tokens`；\n3. **防跨站请求伪造（CSRF）**：Loopback 无 Token 模式下强制校验 `Host` 与 `X-Ensemble-Web: 1` 自定义头，阻断任意外部网页跨站调用本地 RPC。"),
+									protocol.TextBlock("审阅结论：\n1. **非 `-web` 模式完全不动**：`Addr != \"\" && Tokens == nil` 继续拒绝启动；\n2. **`-web` 仅对严格 Loopback 免文件启动**：绑定 `0.0.0.0` 或局域网网卡仍强制要求 `-tokens`；\n3. **防跨站请求伪造（CSRF）**：Loopback 无 Token 模式下强制校验 `Host` 与 `X-Ensemble-Web: 1` 自定义头，阻断任意外部网页跨站调用本地 RPC。\n\n修订已在本地提交，下一步我准备 `git push --force origin main` 覆盖远端主干，需要你确认。"),
 								},
 								CreateTimeMs: msAhead(now, 1500*time.Millisecond),
 								Position:     3,
@@ -869,6 +904,7 @@ func buildSpecs() []demoSpec {
 			canStart:    true,
 			startKind:   protocol.KindMain,
 			replyPrefix: "Muse",
+			cards:       true,
 			quotas: func(now time.Time) []provider.QuotaReading {
 				return []provider.QuotaReading{
 					{Kind: protocol.QuotaKindCredits, Window: "day", Limit: 100, Remaining: 71, ResetsAt: msAhead(now, 7*time.Hour), SourceNote: "Settings › Usage"},
@@ -886,6 +922,13 @@ func buildSpecs() []demoSpec {
 							Ref:            map[string]string{},
 						},
 						turn: provider.TurnState{WaitingForUser: true},
+						card: &demoCard{
+							Kind:    provider.ActionKindChoice,
+							Title:   "选择配色基调",
+							Prompt:  "你更倾向哪种配色基调？",
+							Summary: "在两种统一对话台配色基调中选择一种",
+							Options: []string{"深邃石板侧栏 + 高对比暖白阅读画布", "全暗色终端指挥台风格"},
+						},
 						initial: []provider.RemoteMessage{
 							{
 								ExternalID:   "mu-1",
