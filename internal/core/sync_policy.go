@@ -128,22 +128,49 @@ func UserFacing(ctx context.Context) bool {
 // reverse MCP gateway). A manual refresh (club.sessions.refresh) ignores both, and is only debounced. started says
 // whether a refresh was started.
 func (s *Space) RefreshSession(ctx context.Context, key string, manual bool) (started bool, err error) {
+	done, err := s.refreshSession(ctx, key, manual)
+	return done != nil, err
+}
+
+// RefreshSessionWait is RefreshSession (not manual: the same switch and cooldown) for a caller that reads the
+// session right after, such as club_agent_read: it waits up to wait for the refresh it started to end, so what the
+// caller then reads from the store is what the service has now rather than what the last sync saw. Polling is off by
+// default for browser accounts and a send's follow-ups stop after 45 s, so without it a task that finished long after
+// it was started (a Gemini task runs for hours) would never be read again until the next send. started says whether
+// a refresh was started; one still running when wait passes goes on in the background.
+func (s *Space) RefreshSessionWait(ctx context.Context, key string, wait time.Duration) (started bool, err error) {
+	done, err := s.refreshSession(ctx, key, false)
+	if done == nil || err != nil {
+		return false, err
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return true, nil
+}
+
+// refreshSession is RefreshSession; the channel it answers closes when the refresh it started ends (nil: none).
+func (s *Space) refreshSession(ctx context.Context, key string, manual bool) (<-chan struct{}, error) {
 	if !manual && !s.club.LazySessionSync() {
-		return false, nil
+		return nil, nil
 	}
 	sess, err := s.requireSession(ctx, key)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	acct, ok, err := s.store.Account(ctx, sess.AccountID)
 	if err != nil || !ok {
-		return false, err
+		return nil, err
 	}
 	if acct.Status == protocol.AccountPaused {
-		return false, nil
+		return nil, nil
 	}
 	if !manual && acct.Status != protocol.AccountActive {
-		return false, nil // an account in error is retried by its own schedule, or by hand
+		return nil, nil // an account in error is retried by its own schedule, or by hand
 	}
 	cool := s.club.lazyCooldown()
 	if manual {
@@ -159,19 +186,59 @@ func (s *Space) RefreshSession(ctx context.Context, key string, manual bool) (st
 	}
 	if last > 0 && now-last < cool.Milliseconds() {
 		s.mu.Unlock()
-		return false, nil
+		return nil, nil
 	}
 	s.lazyAt[key] = now
 	s.lazyRuns++
 	s.mu.Unlock()
 	c := s.club
 	id := acct.AccountID
+	done := make(chan struct{})
 	c.goTracked(func() {
+		defer close(done)
 		s.sync(c.ctx, id, key)
 		// A tab opened only for this refresh goes as soon as the policy allows.
 		s.reapBrowserTabs(c.ctx, false)
 	})
-	return true, nil
+	return done, nil
+}
+
+// ListSyncCooldown is how old an account's last full sync (its sessions listed) may be before a listing of the
+// club's sessions (club_agents_list) syncs it again in the background.
+const ListSyncCooldown = 10 * time.Minute
+
+// RefreshStaleAccounts syncs in the background, stale-while-revalidate, every active account whose sessions were last
+// listed more than ListSyncCooldown ago (and not refreshed so since): the accounts the poll does not keep fresh, which
+// with browser polling off (the default) are every browser account. Only a full sync lists an account's sessions, so
+// without it a session made on the service itself, or one whose start was left unconfirmed (the message may have
+// gone), would never show up. Nothing while lazy session sync is off. It reports how many syncs it started.
+func (s *Space) RefreshStaleAccounts(ctx context.Context, ids []string) int {
+	if !s.club.LazySessionSync() {
+		return 0
+	}
+	now := s.now()
+	cool := ListSyncCooldown.Milliseconds()
+	n := 0
+	for _, id := range ids {
+		acct, ok, err := s.store.Account(ctx, id)
+		if err != nil || !ok || acct.Status != protocol.AccountActive || now-acct.LastSyncedAt < cool {
+			continue
+		}
+		s.mu.Lock()
+		if last := s.lazyAcctAt[id]; last > 0 && now-last < cool {
+			s.mu.Unlock()
+			continue
+		}
+		s.lazyAcctAt[id] = now
+		s.mu.Unlock()
+		n++
+		c := s.club
+		c.goTracked(func() {
+			s.sync(c.ctx, id, "")
+			s.reapBrowserTabs(c.ctx, false)
+		})
+	}
+	return n
 }
 
 // lazyRefreshes is how many refreshes RefreshSession started (tests).

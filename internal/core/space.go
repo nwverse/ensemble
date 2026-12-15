@@ -57,6 +57,7 @@ type Space struct {
 	readAt         map[string]int64 // when a sync last read each session's messages (fetchedAt also counts failed reads)
 	lazyAt         map[string]int64 // when RefreshSession last started a refresh of each session
 	lazyRuns       int              // refreshes RefreshSession started (tests)
+	lazyAcctAt     map[string]int64 // when RefreshStaleAccounts last started a sync of each account
 	watching       map[string]context.CancelFunc
 	live           map[string]*liveEntry
 	logins         map[string]*login
@@ -74,7 +75,7 @@ type Space struct {
 
 func newSpace(name string, c *Club, st store.Store, v vault.Vault) *Space {
 	return &Space{name: name, club: c, store: st, vault: v, syncing: map[string]*flight[struct{}]{},
-		bgSyncing: map[string]bool{}, refreshing: map[string]*flight[string]{}, historySends: map[string]*historySend{}, fetchedAt: map[string]int64{}, readAt: map[string]int64{}, lazyAt: map[string]int64{}, watching: map[string]context.CancelFunc{},
+		bgSyncing: map[string]bool{}, refreshing: map[string]*flight[string]{}, historySends: map[string]*historySend{}, fetchedAt: map[string]int64{}, readAt: map[string]int64{}, lazyAt: map[string]int64{}, lazyAcctAt: map[string]int64{}, watching: map[string]context.CancelFunc{},
 		live: map[string]*liveEntry{}, logins: map[string]*login{}, quota: map[string]*quotaState{},
 		quotaCheckedAt: map[string]int64{}}
 }
@@ -1336,6 +1337,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 	delete(s.quota, p.AccountID)
 	delete(s.quotaCheckedAt, p.AccountID)
 	delete(s.burstWrites, p.AccountID)
+	delete(s.lazyAcctAt, p.AccountID)
 	for _, sess := range acctSessions {
 		delete(s.fetchedAt, sess.SessionKey)
 		delete(s.readAt, sess.SessionKey)
