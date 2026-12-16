@@ -1,0 +1,1932 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "connector.schema.json",
+  "title": "Connector protocol",
+  "description": "The connectors extension point's calls (docs/protocol/connector-protocol.md, protocol 2): what the hub asks a connector program (connector.<method>) and what the program asks back (connector.secrets.*, connector.posts.*, connector.archive.chats, connector.credentials.gh_token, sent.record, the connector.changed event). Every params object carries contribution, the connector's id; results do not. Plugin-side: only the hub and the program speak it.",
+  "x-side": "plugin",
+  "x-methods": {
+    "connector.status": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorStatus"},
+    "connector.manifest": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorManifest"},
+    "connector.catalog.list": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorCatalog"},
+    "connector.catalog.call": {"from": "hub", "params": "ConnectorCatalogCallParams", "result": "ConnectorCallResult"},
+    "connector.tools.list": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorTools"},
+    "connector.tools.call": {"from": "hub", "params": "ConnectorCallParams", "result": "ConnectorCallResult"},
+    "connector.actions.list": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorTools"},
+    "connector.actions.describe": {"from": "hub", "params": "ConnectorCallParams", "result": "ConnectorDescribeResult"},
+    "connector.actions.do": {"from": "hub", "params": "ConnectorDoParams", "result": "ConnectorCallResult"},
+    "connector.recall": {"from": "hub", "params": "ConnectorRecallParams", "result": "ConnectorRecallResult"},
+    "connector.recall.can": {"from": "hub", "params": "ConnectorRecallCanParams", "result": "ConnectorRecallCanResult"},
+    "connector.recall.do": {"from": "hub", "params": "ConnectorRecallDoParams", "result": "ConnectorRecallDoResult"},
+    "connector.outbound.prepare": {"from": "hub", "params": "ConnectorOutboundPrepareParams", "result": "ConnectorOutboundPrepareResult"},
+    "connector.outbound.send": {"from": "hub", "params": "ConnectorOutboundSendParams", "result": "ConnectorOutboundSendResult"},
+    "connector.thread.page": {"from": "hub", "params": "ConnectorThreadParams", "result": "ConnectorThreadPage"},
+    "connector.thread.media": {"from": "hub", "params": "ConnectorMediaParams", "result": "ConnectorMedia"},
+    "connector.inbox.collect": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorCollectResult"},
+    "connector.inbox.reply": {"from": "hub", "params": "ConnectorInboxReply", "result": "Empty"},
+    "connector.inbox.settle": {"from": "hub", "params": "ConnectorSettleParams", "result": "ConnectorSettled"},
+    "connector.archive.changes": {"from": "hub", "params": "ConnectorChangesParams", "result": "ConnectorChangesResult"},
+    "connector.archive.media": {"from": "hub", "params": "ConnectorMediaParams", "result": "ConnectorMedia"},
+    "connector.history.chats": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorHistoryChats"},
+    "connector.archive.history": {"from": "hub", "params": "ConnectorHistoryParams", "result": "ConnectorHistoryPage"},
+    "connector.history.anchors": {"from": "hub", "params": "ConnectorHistoryAnchorsParams", "result": "ConnectorHistoryAnchors"},
+    "connector.items.list": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorItems"},
+    "connector.items.doc_title": {"from": "hub", "params": "ConnectorDocTitleParams", "result": "ConnectorDocTitle"},
+    "connector.snapshot.get": {"from": "hub", "params": "ConnectorSnapshotParams", "result": "ConnectorSnapshot"},
+    "connector.group.tool": {"from": "hub", "params": "ConnectorGroupToolParams"},
+    "connector.group.append": {"from": "hub", "params": "ConnectorGroupAppendParams", "result": "ConnectorInboxThing"},
+    "connector.group.fallback": {"from": "hub", "params": "ConnectorGroupFallbackParams", "result": "ConnectorGroupFallback"},
+    "connector.login.step": {"from": "hub", "params": "ConnectorLoginParams", "result": "ConnectorPrompt"},
+    "connector.logout": {"from": "hub", "params": "ConnectorParams", "result": "Empty"},
+    "connector.options.get": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorOptions"},
+    "connector.options.set": {"from": "hub", "params": "ConnectorOptionsParams", "result": "Empty"},
+    "connector.machines.online": {"from": "hub", "params": "ConnectorMachineParams", "result": "Empty"},
+    "connector.auth.get": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorAuth"},
+    "connector.auth.set": {"from": "hub", "params": "ConnectorAuthSource", "result": "ConnectorAuth"},
+    "connector.secrets.load": {"from": "program", "params": "ConnectorParams", "result": "ConnectorSecret"},
+    "connector.secrets.save": {"from": "program", "params": "ConnectorSecretSaveParams", "result": "Empty"},
+    "connector.secrets.delete": {"from": "program", "params": "ConnectorParams", "result": "Empty"},
+    "connector.posts.put": {"from": "program", "params": "ConnectorPostsPutParams", "result": "ConnectorPostsPut"},
+    "connector.items.put": {"from": "program", "params": "ConnectorItemsPutParams", "result": "ConnectorItemsPut"},
+    "connector.posts.comments": {"from": "program", "params": "ConnectorPostsCommentsParams", "result": "Empty"},
+    "connector.posts.pending": {"from": "program", "params": "ConnectorPostsPendingParams", "result": "ConnectorPostsPending"},
+    "connector.archive.chats": {"from": "program", "params": "ConnectorArchiveChatsParams", "result": "ConnectorArchivedChats"},
+    "connector.credentials.gh_token": {"from": "program", "params": "ConnectorGhTokenParams", "result": "ConnectorGhToken"},
+    "sent.record": {"from": "program", "params": "ConnectorSentRecordParams", "result": "Empty"}
+  },
+  "x-events": {
+    "connector.changed": {"from": "program", "params": "ConnectorChangedEvent"}
+  },
+  "$defs": {
+    "ConnectorCatalog": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConnectorCatalogSource"
+          }
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "description": "catalog.list: subscribable sources. An empty catalog is an empty sources list."
+    },
+    "ConnectorCatalogSource": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "icon": {
+          "$ref": "view.schema.json#/$defs/NavIcon"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*:[A-Za-z0-9][A-Za-z0-9.-]*$"
+        },
+        "min_interval_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "x-go-pointer": true
+        },
+        "max_calls_per_hour": {
+          "type": "integer",
+          "minimum": 1,
+          "x-go-pointer": true,
+          "description": "A shared connector/account budget, across all its sources."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConnectorCatalogTool"
+          }
+        },
+        "recipes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConnectorSubscriptionRecipe"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "tools"
+      ],
+      "description": "A stable source id, independent of its display name. Tool names are short and unique within this source."
+    },
+    "ConnectorCatalogTool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "input_schema": {
+          "description": "A JSON object containing the tool input schema."
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "annotations": {
+          "$ref": "#/$defs/ConnectorCatalogAnnotations"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema",
+        "read_only"
+      ]
+    },
+    "ConnectorCatalogAnnotations": {
+      "type": "object",
+      "properties": {
+        "read_only_hint": {
+          "type": "boolean",
+          "x-go-pointer": true
+        },
+        "destructive_hint": {
+          "type": "boolean",
+          "x-go-pointer": true
+        }
+      },
+      "description": "When present, hints must agree with read_only: true and destructive: false."
+    },
+    "ConnectorCatalogCallParams": {
+      "type": "object",
+      "properties": {
+        "contribution": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {}
+      },
+      "required": [
+        "contribution",
+        "source",
+        "tool"
+      ],
+      "description": "catalog.call: a source and one of its read-only short tool names. args is an object, default {}."
+    },
+    "ConnectorSubscriptionMode": {
+      "type": "string",
+      "enum": [
+        "items",
+        "snapshot",
+        "things"
+      ],
+      "description": "items: new items, each kept once; snapshot: the answer as one state, kept when it changes; things: the answer lists Inbox rows ready-made (ConnectorInboxThing), and the Inbox gets the latest answer's rows as they are, in its order."
+    },
+    "ConnectorSubscriptionGroup": {
+      "type": "string",
+      "enum": [
+        "source",
+        "thread"
+      ]
+    },
+    "ConnectorSubscriptionKind": {
+      "type": "string",
+      "enum": [
+        "sub_mail",
+        "sub_message",
+        "sub_notice",
+        "sub_deadline",
+        "sub_event",
+        "sub_update",
+        "sub_digest"
+      ]
+    },
+    "ConnectorSubscriptionFields": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "thread": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "title": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "sender": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "time": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "body": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "link": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "due_date": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "sender_id": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$",
+          "description": "The sender's stable id; without it the sender tag is the lowercased display name."
+        },
+        "chat": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$",
+          "description": "The conversation's stable id: the row gets a chat tag."
+        },
+        "chat_name": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$",
+          "description": "The conversation's name, the chat tag's name."
+        },
+        "seen": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$",
+          "description": "Whether the item was already seen in the source: true, a non-zero number, or true, 1, yes, read or seen in any case. The Inbox row is read when its newest item is; seen only ever turns on."
+        },
+        "reply_to": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$",
+          "description": "Where a reply goes and who sees it, in a line for people. With it, an item with an id can be replied to through the connector's inbox reply, with its thread (else its id) and its id as last."
+        }
+      },
+      "description": "Paths relative to one item. Only $, .field and [index] are supported; no expressions or recursive descent. sender_id, chat and chat_name name who and where for mutes and policies (the Inbox row's sender and chat tags), seen its read state, and reply_to where a reply goes; none of them is part of an item's content."
+    },
+    "ConnectorSubscriptionRecipe": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ConnectorSubscriptionMode"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {},
+        "cursor_arg": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next_cursor_path": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "page_arg": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next_page_path": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "items_path": {
+          "type": "string",
+          "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[[0-9]+\\])*$"
+        },
+        "fields": {
+          "$ref": "#/$defs/ConnectorSubscriptionFields"
+        },
+        "kind": {
+          "$ref": "#/$defs/ConnectorSubscriptionKind"
+        },
+        "group_by": {
+          "$ref": "#/$defs/ConnectorSubscriptionGroup"
+        }
+      },
+      "required": [
+        "mode",
+        "tool",
+        "kind",
+        "group_by"
+      ],
+      "description": "A pull recipe, not a schedule. In things mode the rows bring their own threads and kinds: group_by is thread, kind is a row's when it has none, and fields and pagination are not used. args is an object (default {}); strings may contain {{since}} or {{since_date}}. cursor_arg and next_cursor_path opt into cursor pagination; page_arg and optional next_page_path opt into page pagination (without next_page_path, a full requested page continues). items_path defaults to $; fields are relative to one item. Text results require snapshot mode. Runtime argument/schema and mapped-value validation belongs to the subscription runner."
+    },
+    "ConnectorErrorCode": {
+      "description": "error.code a program answers or gets besides the base ErrorCode: rate_limited (tools.call / actions.do, and the hub's answer to too many sent.record; data {retry_after} in seconds, fractional allowed), why credentials.gh_token has no token, and what recall answers: not_recallable (nothing was sent: the program cannot take that message back) and recall_unknown (the request may have taken effect). not_signed_in, offline and rate_limited also say that recall could not act now. not_read_only refuses a catalog.call outside the current read-only catalog.",
+      "type": "string",
+      "enum": ["rate_limited", "no_machine", "offline", "node_too_old", "no_gh", "not_signed_in", "not_recallable", "recall_unknown", "not_read_only"]
+    },
+    "ConnectorCapability": {
+      "description": "What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program without those methods, and the install preview says so. outbound_send is the program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is history.anchors, and history_local_anchors (needs history_anchors) promises a local-only anchor seed via history.anchors with fill \"local\". catalog lists subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses only that capability.",
+      "type": "string",
+      "enum": ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login",
+               "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history",
+               "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"]
+    },
+    "ConnectorState": {
+      "description": "ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's own (the user switched it off); a program never answers it.",
+      "type": "string",
+      "enum": ["ok", "starting", "not_configured", "not_signed_in", "no_permission", "rate_limited", "error", "disabled"]
+    },
+    "ConnectorScope": {
+      "description": "What changed (ConnectorChangedEvent.scope): the knowledge base's chats or items, or the inbox. Another scope is dropped and logged.",
+      "type": "string",
+      "enum": ["chats", "items", "inbox"]
+    },
+    "ConnectorTier": {
+      "description": "An inbox thing's tier by the connector's own rules: needs the user, worth knowing, noise. Empty leaves it to the model.",
+      "type": "string",
+      "enum": ["action", "fyi", "noise"]
+    },
+    "ConnectorDone": {
+      "description": "ConnectorInboxThing.done: the thread is over without the user (read), or the user answered (replied).",
+      "type": "string",
+      "enum": ["read", "replied"]
+    },
+    "ConnectorTagKey": {
+      "description": "ConnectorTag.key values the hub knows: the user can mute by repo, chat and sender. Others are kept for rules.",
+      "type": "string",
+      "enum": ["repo", "chat", "sender", "branch"]
+    },
+    "ConnectorPromptKind": {
+      "description": "ConnectorPrompt.kind besides fields to fill in (empty): a code to enter on a web page, or a URL to scan as a QR code. For both the app asks the same step again, without values, every interval seconds.",
+      "type": "string",
+      "enum": ["device_code", "qr"]
+    },
+    "ConnectorPostStatus": {
+      "description": "What connector.posts.put says of each post: first time in the archive, its comment count moved, or refused (no id, or another connector's). An empty string is a post seen unchanged.",
+      "type": "string",
+      "enum": ["new", "changed", "refused"]
+    },
+    "ConnectorGroupTool": {
+      "description": "The tools a grouping connector answers in group.tool (the model reads the conversation with them); another may answer unknown_method.",
+      "type": "string",
+      "enum": ["messages_before", "messages_around", "search"]
+    },
+    "ConnectorApprovalMode": {
+      "description": "How the hub's write gate authorized actions.do besides an ordinary phone card or connector_gate allow rule: auto_confirm means the hub accepted the short-lived credential actions.describe returned under an explicit hub-side guarded auto-confirm policy.",
+      "type": "string",
+      "enum": ["auto_confirm"]
+    },
+    "ConnectorAutoConfirm": {
+      "description": "Short-lived, single-use credential returned from actions.describe when the hub negotiated approval_protocol and the extension's own guard checks passed. Bound by the extension to the exact action and raw args JSON; ignored unless the hub also authorizes guarded auto-confirm for the call.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Opaque single-use approval token generated by the extension; never logged or persisted by the hub."
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "RFC 3339 timestamp after which the token is no longer valid."
+        }
+      },
+      "required": ["token", "expires_at"]
+    },
+
+    "Empty": {
+      "description": "An answer with nothing in it: {}.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "ConnectorInitParams": {
+      "description": "init, the bare opening of protocol 2 without the extension protocol (kept one release; the hub opens with initialize). Answered with ConnectorManifest.",
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "integer", "const": 2},
+        "config": {"description": "The connector's settings."}
+      },
+      "required": ["protocol"]
+    },
+    "ConnectorManifest": {
+      "description": "What the program says it is: init's answer, and connector.manifest's. The fields are ConnectorItem's (manifest.schema.json) with the protocol.",
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "integer"},
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "capabilities": {"type": "array", "items": {"type": "string"}},
+        "hosts": {"type": "array", "items": {"type": "string"}},
+        "agent_tools": {"type": "array", "items": {"type": "string"}},
+        "unlisted": {"type": "array", "items": {"type": "string"}},
+        "confirm_always": {"type": "array", "items": {"type": "string"}},
+        "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorWritePolicy"}},
+        "visible_writes": {"type": "array", "maxItems": 64, "description": "Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at most once).", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorVisibleWrite"}},
+        "handle_prefixes": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Connector-specific opaque internal handle prefixes containing at least one delimiter (_, -, or :) observed by Persona's visible-write boundary.",
+          "items": {"type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Za-z][A-Za-z0-9]*[_:-][A-Za-z0-9_:-]*$"}
+        },
+        "autolinks": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Destination-platform autolink prefixes exempted from bare-reference observations.",
+          "items": {"type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[!-~]{1,16}$"}
+        },
+        "poll_seconds": {"type": "integer", "minimum": 0},
+        "kinds": {"type": "array", "items": {"type": "string"}},
+        "history_page_limit": {"type": "integer", "minimum": 0, "maximum": 200, "description": "Maximum archive.history page size. Zero uses the profile default."},
+        "archive_sources": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+        "history_fill": {"type": "string", "description": "Optional current history read mode, for example local or ephemeral; runtime information, not a capability."},
+        "meta_description": {"type": "string", "maxLength": 4000},
+        "cli": {"type": "string"}
+      },
+      "required": ["protocol", "id", "name", "capabilities"]
+    },
+    "ConnectorParams": {
+      "description": "The params of a call without any of its own (status, tools.list, actions.list, inbox.collect, items.list, logout, options.get, auth.get; secrets.load, secrets.delete).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorStatus": {
+      "description": "connector.status: how the connector is doing, from memory (no network; the hub asks every 30 seconds). Only an ok connector offers tools.",
+      "type": "object",
+      "properties": {
+        "state": {"$ref": "#/$defs/ConnectorState"},
+        "account": {"type": "string", "description": "Who it reads as, for display."},
+        "via": {"type": "string", "description": "Where the sign-in comes from."},
+        "error": {"type": "string", "description": "One sentence for people when state is not ok (a neutral progress or wait sentence for starting or rate_limited, rather than an error); never a secret."},
+        "guide": {"type": "array", "items": {"type": "string"}, "description": "How to fix it, a step a sentence."},
+        "guide_url": {"type": "string", "format": "uri", "description": "Optional HTTPS page the App may open for the fix; never a secret."},
+        "missing_scopes": {"type": "array", "items": {"type": "string"}, "description": "Permissions the connector can identify as absent."},
+        "last_sync": {"type": "string", "format": "date-time"},
+        "last_event": {"type": "string", "format": "date-time"},
+        "sync_health": {"type": "array", "items": {"$ref": "#/$defs/SyncHealth"}, "description": "Latest observations of individual synchronization stages."}
+      },
+      "required": ["state"]
+    },
+    "SyncState": {
+      "description": "Synchronization outcome for one stage.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["healthy", "partial_failure", "reconnect", "disabled", "degraded"]
+    },
+    "SyncStage": {
+      "description": "Independently observed stage of a source's synchronization.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["inbox_accounts", "inbox_account", "inbox_folders", "inbox_summaries", "inbox_body",
+               "archive_accounts", "archive_account", "archive_folders", "archive_summaries", "archive_gap", "archive_body",
+               "full", "incremental", "subscription"]
+    },
+    "SyncReadCode": {
+      "description": "Redacted reason for a synchronization outcome.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["failed", "timeout", "rate_limited", "login_refused", "body_unavailable"]
+    },
+    "SyncSubject": {
+      "description": "Opaque account or binding identifier. It carries neither a display name nor an address.",
+      "type": "string",
+      "x-id": "SyncSubject"
+    },
+    "SyncHealth": {
+      "description": "Latest synchronization outcome for one stage of a source or one of its accounts or bindings.",
+      "type": "object",
+      "properties": {
+        "channel": {"type": "string", "description": "Stable channel slug without account information.", "pattern": "^[a-z0-9_-]{1,64}$"},
+        "coverage_14d": {"type": "number", "minimum": 0, "maximum": 1, "x-go-pointer": true, "description": "Fraction covered over the last fourteen days."},
+        "pending": {"type": "integer", "minimum": 0, "x-go-pointer": true},
+        "livelock": {"type": "boolean", "x-go-pointer": true},
+        "subject": {"$ref": "#/$defs/SyncSubject"},
+        "stage": {"$ref": "#/$defs/SyncStage"},
+        "state": {"$ref": "#/$defs/SyncState"},
+        "code": {"$ref": "#/$defs/SyncReadCode"},
+        "last_attempt_at": {"type": "string", "format": "date-time"},
+        "last_success_at": {"type": "string", "format": "date-time"},
+        "failure_since": {"type": "string", "format": "date-time"},
+        "failures": {"type": "integer", "minimum": 0, "description": "Consecutive blocking failures. A source can cap the count at its threshold."},
+        "sustained": {"type": "boolean", "description": "The stage has an active sustained outage or needs reconnection."},
+        "last_p0_at": {"type": "string", "format": "date-time", "description": "Latest P0 notification, if any."},
+        "last_p1_at": {"type": "string", "format": "date-time", "description": "Latest P1 notification, if any."}
+      },
+      "required": ["stage", "state"]
+    },
+    "ConnectorTool": {
+      "description": "A read tool (tools.list) or a write (actions.list): its name starts with <connector id>_.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "input_schema": {"description": "A JSON Schema with type object."},
+        "shell": {"type": "array", "items": {"type": "string"}, "description": "Words that run the tool in a shell instead (a gated command's); runtimes refuse them in an assistant conversation."},
+        "defer_loading": {
+          "type": "boolean",
+          "description": "Set by Persona itself on an assistant conversation's tool list: a rarely used tool is sent by name only and loaded with tool search when needed (#7317). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
+        },
+        "pinned_loading": {
+          "type": "boolean",
+          "description": "Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it."
+        },
+        "work_guide_tool": {
+          "type": "boolean",
+          "description": "Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
+        }
+      },
+      "required": ["name", "description", "input_schema"]
+    },
+    "ConnectorTools": {
+      "description": "tools.list and actions.list.",
+      "type": "object",
+      "properties": {
+        "tools": {"type": "array", "items": {"$ref": "#/$defs/ConnectorTool"}}
+      }
+    },
+    "ConnectorCallParams": {
+      "description": "tools.call, and actions.describe (what the phone's card says before a write).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "name": {"type": "string"},
+        "args": {},
+        "approval_protocol": {"type": "string", "description": "actions.describe only (tools.call never sets and ignores it): the guarded auto-confirm protocol the hub is willing to accept for this call when a hub-side policy matches (for example guarded-auto-confirm-v1). Absent when no policy applies or on older hubs."},
+        "track": {"type": "string", "description": "The calling conversation's track (#13246): its slug, main for the main track; absent when the hub cannot tell."},
+        "track_kind": {"type": "string", "description": "The track's kind; absent when not known (the main track)."},
+        "categories": {"type": "array", "items": {"type": "string"}, "description": "The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone confirms a write stays the hub's decision."},
+        "conversation_id": {"type": "string", "x-id": "ConnectorConversationID", "maxLength": 128, "description": "The calling assistant conversation's canonical logical id; absent when not known or not an assistant conversation."},
+        "origin_device_id": {"type": "string", "x-id": "ConnectorOriginDeviceID", "maxLength": 128, "description": "The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set exclusively by the hub from verified credentials."}
+      },
+      "required": ["contribution", "name"]
+    },
+    "ConnectorCallResult": {
+      "description": "tools.call and actions.do.",
+      "type": "object",
+      "properties": {
+        "text": {"type": "string"},
+        "images": {"type": "array", "items": {"$ref": "#/$defs/ConnectorToolImage"}, "description": "tools.call only (actions.do and catalog.call ignore it): pictures for the model after the text, on a hub whose initialize lists the capability tool_images (an older hub ignores them; the text must stand on its own). At most 16, each a whole JPEG, PNG or WebP of at most 1 MiB and 2000 pixels a side, together at most 4 MiB and 8 million pixels; the hub leaves out any over a limit and says so after the text."},
+        "views": {"type": "array", "maxItems": 4, "items": {"$ref": "view.schema.json#/$defs/View"}, "description": "tools.call only (actions.do and catalog.call ignore it): declarative Views rendered out-of-band inline on the tool call item in chat (never added to the model's context), on a hub whose initialize lists the capability tool_views. At most 4 views and 128 KiB JSON total; the text must still stand on its own."},
+        "message_ref": {"type": "string", "description": "actions.do only (tools.call ignores it): the id, on the other side, of the message the write made, when the service gave one (a comment's id, a mail's Message-ID, a chat message's id). The hub trims it and keeps it as the sent-as-user ledger row's message_ref; one longer than 200 characters is dropped (the row has none), not cut. Leave it out when there is none."}
+      }
+    },
+    "ConnectorToolImage": {
+      "description": "One picture of a tools.call answer (ConnectorCallResult.images).",
+      "type": "object",
+      "properties": {
+        "mime": {"type": "string", "description": "image/jpeg, image/png or image/webp: a hint, the hub reads the type from the bytes."},
+        "data": {"type": "string", "description": "The bytes, base64 (standard, with padding)."},
+        "caption": {"type": "string", "description": "One short line for the model and for people, shown before the picture (a time in a video, a picture's place in a post); the hub keeps the first 200 characters of its first line."}
+      },
+      "required": ["data"]
+    },
+    "ConnectorAction": {
+      "description": "A write as the card names it: visible says who will see it, and format how the card draws its text.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "visible": {"type": "string"},
+        "format": {"type": "string", "description": "\"markdown\": the card draws the text as Markdown, strictly (a link shows its address, a picture never loads). Empty or any other value: the text as written."}
+      }
+    },
+    "ConnectorDescribeResult": {
+      "description": "actions.describe: the card's action and its full content. No network; an error refuses the call before the user is asked.",
+      "type": "object",
+      "properties": {
+        "action": {"$ref": "#/$defs/ConnectorAction"},
+        "summary": {"type": "string"},
+        "auto_confirm": {"$ref": "#/$defs/ConnectorAutoConfirm", "description": "Optional short-lived single-use credential returned only when approval_protocol was negotiated and the extension's own guard checks passed. Ignored unless the hub also authorizes guarded auto-confirm for this call."}
+      },
+      "required": ["action", "summary"]
+    },
+    "ConnectorDoParams": {
+      "description": "actions.do, only once the hub's gate let the write through: the very args of the card, and the hub's id for this run (the same if it is ever sent again: the program runs it once).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "name": {"type": "string"},
+        "args": {},
+        "request_id": {"type": "string", "minLength": 1},
+        "approval_mode": {"$ref": "#/$defs/ConnectorApprovalMode", "description": "Present together with approval_token only when the hub gate let the write through via guarded auto-confirm; absent for phone-card approvals, connector_gate allow rules and user-initiated writes."},
+        "approval_token": {"type": "string", "minLength": 1, "maxLength": 512, "description": "The exact opaque token returned by actions.describe in auto_confirm.token, sent together with approval_mode only when the hub gate approved guarded auto-confirm."},
+        "track": {"type": "string", "description": "The calling conversation's track (#13246): its slug, main for the main track; absent when the hub cannot tell."},
+        "track_kind": {"type": "string", "description": "The track's kind; absent when not known (the main track)."},
+        "categories": {"type": "array", "items": {"type": "string"}, "description": "The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone confirms a write stays the hub's decision."},
+        "conversation_id": {"type": "string", "x-id": "ConnectorConversationID", "maxLength": 128, "description": "The calling assistant conversation's canonical logical id; absent when not known or not an assistant conversation."},
+        "origin_device_id": {"type": "string", "x-id": "ConnectorOriginDeviceID", "maxLength": 128, "description": "The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set exclusively by the hub from verified credentials."}
+      },
+      "required": ["contribution", "name", "request_id"]
+    },
+    "ConnectorRecallParams": {
+      "description": "recall: take back a message the connector's program sent in the user's name, which the sent-as-user ledger has a row of (docs/extensions/connectors.md \"Sent as the user\"). Only for a connector that declares the capability recall, and only once the user agreed on their own device; the program never starts one. The fields are the row's, as the hub kept them: nothing of what the message said. A repeat after success is a success too. Answer with ConnectorRecallResult (recalled true) only when the service confirms the message is no longer there, one that was already gone included; otherwise an error: not_recallable (it cannot, and nothing was sent), not_signed_in, offline or rate_limited (it cannot act now), recall_unknown (it may have gone through), any other error is the service refusing, with one sentence for people (no secret, no text of the message).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "action": {"type": "string", "description": "What wrote it: the tool's name (actions.do), sent.record, or, for a write the node's gate forwarded, \"METHOD /path\"."},
+        "message_ref": {"type": "string", "minLength": 1, "description": "The sent message's id on the other side, as the program gave it (actions.do or sent.record) or as the service's answer did (a write through the node's gate)."},
+        "target": {"type": "object", "description": "Where it went, as the ledger kept it (short values): the program's own for a send it recorded; for a write through the node's gate also method, path and command (the gate's name), and the ids its path names."},
+        "at": {"type": "string", "format": "date-time", "description": "When the ledger wrote the row, right after the send."}
+      },
+      "required": ["contribution", "action", "message_ref"]
+    },
+    "ConnectorRecallResult": {
+      "description": "Legacy recall's answer: recalled true is the program's word that the service confirmed the message is no longer there. Anything else (no recalled, false) is not taken for a yes: the hub then knows nothing, writes nothing and lets the user ask again.",
+      "type": "object",
+      "properties": {
+        "recalled": {"type": "boolean"}
+      },
+      "required": ["recalled"]
+    },
+    "ConnectorRecallCanParams": {
+      "description": "recall.can's read-only, memory-only preflight. The hub asks it immediately before recall.do, not for every row of a ledger page. age_seconds is the sent row's age, clamped at zero for a future timestamp.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "action": {"type": "string", "minLength": 1},
+        "age_seconds": {"type": "integer", "minimum": 0, "maximum": 3153600000}
+      },
+      "required": ["contribution", "action", "age_seconds"]
+    },
+    "ConnectorRecallCanResult": {
+      "description": "recall.can's answer. can false stops before any write and means not_recallable.",
+      "type": "object",
+      "properties": {
+        "can": {"type": "boolean"}
+      },
+      "required": ["can"]
+    },
+    "ConnectorRecallDoParams": {
+      "description": "recall.do takes back one message after the user agreed on their own full device. request_id is stable for this connector and external message: concurrent duplicates share one operation, and a confirmed success can be replayed after a lost answer. A failure or unknown outcome may be tried again explicitly. at is retained for connectors whose own recall window counts from the send. No message text, origin, approval record, account or credential is included.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "request_id": {"type": "string", "minLength": 1},
+        "action": {"type": "string", "minLength": 1},
+        "message_ref": {"type": "string", "minLength": 1},
+        "target": {"type": "object"},
+        "at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["contribution", "request_id", "action", "message_ref"]
+    },
+    "ConnectorRecallOutcome": {
+      "description": "recall.do's outcome. Only done and already_recalled say the message is known to be gone. unknown may have taken effect and is never success.",
+      "type": "string",
+      "enum": ["done", "already_recalled", "not_recallable", "unavailable", "refused", "unknown"]
+    },
+    "ConnectorRecallDoResult": {
+      "description": "recall.do's result. error is one human-readable sentence for a non-success status, never a secret or the message's text. An empty or unrecognized status is treated as unknown by the hub.",
+      "type": "object",
+      "properties": {
+        "status": {"$ref": "#/$defs/ConnectorRecallOutcome"},
+        "error": {"type": "string"}
+      },
+      "required": ["status"]
+    },
+    "ConnectorOutboundIdentity": {
+      "description": "Whether an outbound sender option delivers as a bot or as the owner's own user account.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["bot", "user"]
+    },
+    "ConnectorOutboundChatScope": {
+      "description": "Which conversation window an outbound sender option delivers into: a group chat, the owner's 1:1 direct chat with the recipient, a separate 1:1 chat between a bot and the recipient, or unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["group", "owner_dm", "bot_dm", "unknown"]
+    },
+    "ConnectorOutboundOutcome": {
+      "description": "outbound.send's outcome. Only sent and already_delivered confirm delivery. unknown means the request may have taken effect and is never treated as success or refusal.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["sent", "already_delivered", "refused", "unavailable", "unknown"]
+    },
+    "ConnectorOutboundMention": {
+      "description": "One validated @mention reference carried alongside outbound message text.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "maxLength": 128},
+        "name": {"type": "string", "maxLength": 200}
+      },
+      "required": ["ref"]
+    },
+    "ConnectorOutboundPrepareParams": {
+      "description": "outbound.prepare's read-only preflight before showing an outbound approval card or sender picker. Must never send a message or mutate remote state.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "channel": {"type": "string", "minLength": 1, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1, "maxLength": 256},
+        "text": {"type": "string", "maxLength": 16384},
+        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}},
+        "reply_to": {"type": "string", "maxLength": 256, "description": "Optional source message reference being replied to, so connectors can report quote-reply or thread-reply compatibility."},
+        "reply_in_thread": {"type": "boolean", "description": "Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must disable their options rather than posting a top-level message."},
+        "source_account": {"type": "string", "maxLength": 128, "description": "Optional originating account hint for multi-account connectors so options can be ordered or defaulted accurately."}
+      },
+      "required": ["contribution", "channel", "target", "text"]
+    },
+    "ConnectorOutboundOption": {
+      "description": "One sender option offered by a connector for an outbound approval card.",
+      "type": "object",
+      "properties": {
+        "option_key": {"type": "string", "minLength": 1, "maxLength": 128},
+        "label": {"type": "string", "minLength": 1, "maxLength": 120},
+        "detail": {"type": "string", "maxLength": 200},
+        "identity": {"$ref": "#/$defs/ConnectorOutboundIdentity"},
+        "chat_scope": {"$ref": "#/$defs/ConnectorOutboundChatScope"},
+        "resolved_target": {"type": "string", "maxLength": 256},
+        "resolved_name": {"type": "string", "maxLength": 200},
+        "disabled": {"type": "boolean"},
+        "unavailable_reason": {"type": "string", "maxLength": 240},
+        "hint": {"type": "string", "maxLength": 240}
+      },
+      "required": ["option_key", "label", "identity"]
+    },
+    "ConnectorOutboundPrepareResult": {
+      "description": "outbound.prepare's answer. supported false tells the hub this connector does not handle the channel and should be skipped silently.",
+      "type": "object",
+      "properties": {
+        "supported": {"type": "boolean"},
+        "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/ConnectorOutboundOption"}},
+        "canonical_target": {"type": "string", "maxLength": 256, "description": "Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to re-probe peer connectors in a second prepare phase."},
+        "reply_preview": {"type": "string", "maxLength": 240, "description": "Optional concise single-line preview of the replied-to message when reply_to was verified in this conversation."}
+      },
+      "required": ["supported"]
+    },
+    "ConnectorOutboundSendParams": {
+      "description": "outbound.send delivers one message after explicit owner approval on the chosen sender option. request_key is stable across retries of the same approval; the connector must deduplicate concurrent calls and replay a confirmed delivery without sending twice.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "request_key": {"type": "string", "minLength": 1, "maxLength": 200},
+        "option_key": {"type": "string", "minLength": 1, "maxLength": 128},
+        "channel": {"type": "string", "minLength": 1, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1, "maxLength": 256},
+        "resolved_target": {"type": "string", "maxLength": 256},
+        "text": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}},
+        "reply_to": {"type": "string", "maxLength": 256, "description": "Optional source message reference being replied to."},
+        "reply_in_thread": {"type": "boolean", "description": "Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must refuse rather than posting a top-level message."}
+      },
+      "required": ["contribution", "request_key", "option_key", "channel", "target", "text"]
+    },
+    "ConnectorOutboundSendResult": {
+      "description": "outbound.send's result. Only sent and already_delivered confirm delivery; an empty or unrecognized outcome is treated as unknown by the hub.",
+      "type": "object",
+      "properties": {
+        "outcome": {"$ref": "#/$defs/ConnectorOutboundOutcome"},
+        "message_ref": {"type": "string", "maxLength": 200},
+        "recall_action": {"type": "string", "maxLength": 200},
+        "target": {"type": "object", "additionalProperties": {"type": "string"}},
+        "reason": {"type": "string", "maxLength": 240}
+      },
+      "required": ["outcome"]
+    },
+
+    "ConnectorThreadParams": {
+      "description": "thread.page: one page of an inbox thread, oldest first; no before is the newest page.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "thread": {"type": "string"},
+        "before": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 50}
+      },
+      "required": ["contribution", "thread"]
+    },
+    "ConnectorThreadPage": {
+      "description": "thread.page's answer: before goes back one more page (none: the start).",
+      "type": "object",
+      "properties": {
+        "chat": {"$ref": "#/$defs/ConnectorThreadChat"},
+        "messages": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMessage"}},
+        "before": {"type": "string"}
+      },
+      "required": ["chat", "messages"]
+    },
+    "ConnectorThreadChat": {
+      "description": "The conversation the thread is. state … body_format are a pull request's or an issue's.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "kind": {"type": "string", "description": "dm, group, channel (bubbles); pr, issue."},
+        "url": {"type": "string"},
+        "avatar": {"type": "string", "description": "A media ref (thread.media)."},
+        "members": {"type": "integer"},
+        "reply": {"type": "string", "description": "The action that answers here, with {chat: <thread>, text, reply_to}; none when the user cannot."},
+        "state": {"type": "string", "description": "open, merged, closed or draft."},
+        "author": {"$ref": "#/$defs/ConnectorThreadPerson"},
+        "labels": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadLabel"}},
+        "branch": {"$ref": "#/$defs/ConnectorThreadBranch"},
+        "body": {"type": "string"},
+        "body_format": {"type": "string", "description": "Empty or markdown."}
+      },
+      "required": ["id", "name", "kind"]
+    },
+    "ConnectorThreadMessage": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"},
+        "sender": {"$ref": "#/$defs/ConnectorThreadPerson"},
+        "mine": {"type": "boolean"},
+        "event": {"type": "boolean", "description": "A line of the thread's own (joined, renamed, merged): no bubble."},
+        "text": {"type": "string"},
+        "format": {"type": "string", "description": "Empty or markdown."},
+        "media": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMedia"}},
+        "reply_to": {"$ref": "#/$defs/ConnectorThreadQuote"},
+        "edited": {"type": "boolean"},
+        "recalled": {"type": "boolean", "description": "The source took this message back. Text and media are usually empty; show it as recalled and do not treat it as a new reply."},
+        "url": {"type": "string"},
+        "kind": {"type": "string", "description": "Empty for a message; review, code (a comment on a line), check (CI)."},
+        "review": {"type": "string", "description": "approved, changes_requested, commented or dismissed."},
+        "code": {"$ref": "#/$defs/ConnectorThreadCode"},
+        "check": {"$ref": "#/$defs/ConnectorThreadCheck"}
+      },
+      "required": ["id", "at", "sender"]
+    },
+    "ConnectorThreadPerson": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "avatar": {"type": "string", "description": "A media ref."}
+      },
+      "required": ["name"]
+    },
+    "ConnectorThreadMedia": {
+      "description": "A picture, sticker, video, voice message or file: ref and thumb are media refs; a file or voice message is only described.",
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "description": "image, sticker, video, voice or file."},
+        "ref": {"type": "string"},
+        "thumb": {"type": "string"},
+        "mime": {"type": "string"},
+        "name": {"type": "string"},
+        "size": {"type": "integer", "x-go-type": "int64"},
+        "duration": {"type": "integer", "description": "Seconds."},
+        "width": {"type": "integer"},
+        "height": {"type": "integer"},
+        "emoji": {"type": "string", "description": "A sticker's."}
+      },
+      "required": ["kind"]
+    },
+    "ConnectorThreadQuote": {
+      "description": "The message another one answers, as much as the page could tell.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "from": {"type": "string"},
+        "text": {"type": "string"}
+      },
+      "required": ["id"]
+    },
+    "ConnectorThreadLabel": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "color": {"type": "string", "description": "Six hex digits."}
+      },
+      "required": ["name"]
+    },
+    "ConnectorThreadBranch": {
+      "type": "object",
+      "properties": {
+        "head": {"type": "string"},
+        "base": {"type": "string"}
+      },
+      "required": ["head", "base"]
+    },
+    "ConnectorThreadCode": {
+      "description": "The line a code comment is on, and the end of the diff before it.",
+      "type": "object",
+      "properties": {
+        "path": {"type": "string"},
+        "line": {"type": "integer"},
+        "hunk": {"type": "string"}
+      },
+      "required": ["path"]
+    },
+    "ConnectorThreadCheck": {
+      "description": "A CI run: success, failure, pending, skipped or cancelled, and a failed one's log end (at most 8 KB).",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "state": {"type": "string"},
+        "url": {"type": "string"},
+        "log": {"type": "string"}
+      },
+      "required": ["name", "state"]
+    },
+    "ConnectorMediaParams": {
+      "description": "thread.media and archive.media: a ref the connector made. Refs never change meaning (the app caches them for good).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "ref": {"type": "string"}
+      },
+      "required": ["contribution", "ref"]
+    },
+    "ConnectorMedia": {
+      "description": "Media bytes, base64: at most 4 MB from thread.media, 20 MB from archive.media.",
+      "type": "object",
+      "properties": {
+        "mime": {"type": "string"},
+        "data": {"type": "string", "description": "Base64."}
+      },
+      "required": ["mime", "data"]
+    },
+
+    "ConnectorCollectResult": {
+      "description": "inbox.collect, from memory: the threads that may need the user.",
+      "type": "object",
+      "properties": {
+        "things": {"type": "array", "items": {"$ref": "#/$defs/ConnectorInboxThing"}}
+      }
+    },
+    "ConnectorInboxThing": {
+      "description": "One thread that may need the user; the hub makes inbox items of them. With group it is a batch of a conversation's new messages instead (docs \"Event grouping\"); with id and meta it is an event (group.append's answer).",
+      "type": "object",
+      "properties": {
+        "thread": {"type": "string", "description": "The connector's stable key of the thread."},
+        "kind": {"type": "string", "description": "One of the manifest's kinds."},
+        "label": {"type": "string"},
+        "title": {"type": "string"},
+        "sender": {"type": "string"},
+        "preview_media": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMedia"}},
+        "preview": {"type": "string"},
+        "last_text": {"type": "string", "maxLength": 4000, "description": "The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short display line. Without it the hub matches against preview."},
+        "context": {"type": "string", "description": "The thread as text, for triage, drafting and the AI twin."},
+        "at": {"type": "string", "format": "date-time"},
+        "last": {"type": "string", "description": "Marks the newest move: a different last adds to the open item."},
+        "url": {"type": "string"},
+        "thread_state": {"type": "string", "description": "The observed lifecycle of a GitHub pull request: open, closed or merged."},
+        "head_oid": {"$ref": "#/$defs/ConnectorCommitOID", "description": "The pull request's current head when the source already read its details; absent means unknown and must not be inferred from prose."},
+        "open_url": {"type": "string", "description": "A link the system opens instead (sms:…)."},
+        "reply_to": {"type": "string", "description": "Where a reply goes and who sees it."},
+        "can_reply": {"type": "boolean"},
+        "avatar": {"type": "string", "maxLength": 2048, "description": "The thread's picture: one of the connector's own media refs (thread.media, as a ThreadChat's avatar) or an https address the hub fetches, either always naming the same bytes (docs \"Avatars\"). The other person of a private chat, a group's own. The Inbox row draws it; without one, the initial."},
+        "tier": {"type": "string", "description": "ConnectorTier, or empty for the model."},
+        "why": {"type": "string"},
+        "owner_assigned": {"type": "boolean", "description": "The selected card names the current user in a responsibility role. The built-in Lark source uses it to override sender mutes only; chat mutes and an already handled state still apply."},
+        "rules": {"type": "string", "maxLength": 4000, "description": "The user's own triage rules for this source or account; when set the model gets them instead of the hub's."},
+        "done": {"type": "string", "description": "ConnectorDone: ends the open item."},
+        "read": {"type": "boolean"},
+        "tags": {"type": "array", "items": {"$ref": "#/$defs/ConnectorTag"}},
+        "extra": {"$ref": "#/$defs/ConnectorThingExtra"},
+        "group": {"$ref": "#/$defs/ConnectorThingGroup"},
+        "id": {"type": "string"},
+        "meta": {"description": "An event's own state, kept and handed back by the hub as it is."},
+        "parent": {"$ref": "#/$defs/ConnectorThingParent"},
+        "release_entity": {"$ref": "#/$defs/ConnectorReleaseEntity"},
+        "release_legacy_threads": {"type": "array", "items": {"type": "string"}, "description": "Previous threads of this same connector, explicitly migrated to this release entity without replaying delivery ledgers."},
+        "owner_promise": {"$ref": "#/$defs/ConnectorOwnerPromise"},
+        "owner_response": {"$ref": "#/$defs/ConnectorOwnerResponse"},
+        "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
+      },
+      "required": ["thread", "kind"]
+    },
+    "ConnectorCommitOID": {
+      "type": "string",
+      "x-id": "ConnectorCommitOID",
+      "description": "An observed Git commit object ID (SHA), not an entity identifier; empty means unknown."
+    },
+    "ConnectorChannelID": {
+      "type": "string",
+      "x-id": "ConnectorChannelID",
+      "description": "A connector's own id of one of its conversations: stable for it, compared only with ids of the same connector."
+    },
+    "ConnectorChannelKind": {
+      "description": "What a channel is. A kind the hub does not know is kept as other.",
+      "type": "string",
+      "enum": ["direct", "group", "topic", "mail", "webhook", "schedule", "repo", "doc", "other"],
+      "x-enum": "closed"
+    },
+    "ConnectorThingChannel": {
+      "description": "The conversation of the connector a thing came from (a chat, a mailbox, a webhook), when one connector fronts several. The item keeps and lists it: the apps may group by it and an Inbox scope names it by id (docs \"Channels and scopes\"). One that does not hold (an id past 128 bytes, a name past 80 characters) is left out; the thing is still taken.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "x-id": "ConnectorChannelID", "minLength": 1, "maxLength": 128, "description": "Stable for the conversation within this connector."},
+        "kind": {"$ref": "#/$defs/ConnectorChannelKind"},
+        "name": {"type": "string", "maxLength": 80, "description": "What people read; the apps show the id without one."}
+      },
+      "required": ["id", "kind"]
+    },
+    "ConnectorOwnerPromise": {
+      "description": "A follow-up the owner promised in a reply in a selected Lark group's topic, on a thing of kind owner_promise (docs/assistant/inbox.md \"Owner promise reminders in selected Lark groups\"). Only the built-in lark-cli source sends it: the hub ignores it from an extension, and reminds the owner privately when no to-do covers the promise.",
+      "type": "object",
+      "properties": {
+        "chat_id": {"type": "string", "x-id": "ConnectorLarkChatID", "description": "The group chat the reply is in."},
+        "topic_id": {"type": "string", "x-id": "ConnectorLarkTopicID", "description": "The topic the reply is in."},
+        "request_id": {"type": "string", "x-id": "ConnectorLarkMessageID", "description": "The request the reply answers, when the connector could verify it: a to-do made from that request covers the promise."},
+        "model": {"type": "boolean", "description": "The reply is not an explicit promise: the Inbox triage model decides, from the request (needs request_id and the thing's context), whether it is one."}
+      },
+      "required": ["chat_id", "topic_id"]
+    },
+    "ConnectorOwnerResponse": {
+      "description": "What the owner did in the source after the thread's newest incoming messages, as evidence (docs/assistant/inbox.md \"Handled elsewhere\"): a reply (with done replied) or a reaction (on an ordinary thing, no done). The hub asks the Inbox triage model what it means for an open Needs you item instead of filing it on the report; a hub that does not know the field ignores it.",
+      "type": "object",
+      "properties": {
+        "kind": {"$ref": "#/$defs/ConnectorOwnerResponseKind"},
+        "text": {"type": "string", "description": "The owner's reply text, for a reply; the hub keeps the first 1000 characters."},
+        "reaction": {"type": "string", "description": "The reaction type, for a reaction (for example OK)."},
+        "on": {"type": "string", "description": "The message the reply answers or the reaction is on, when known."},
+        "at": {"type": "string", "format": "date-time", "description": "When the owner responded, when known."},
+        "position": {"type": "string", "description": "A stable mark of this response: the hub records it once it files the item, so moving the item back is never undone by the same response."}
+      },
+      "required": ["kind", "position"]
+    },
+    "ConnectorOwnerResponseKind": {
+      "description": "What the owner did: reply (wrote in the thread) or reaction (reacted to a message).",
+      "type": "string",
+      "enum": ["reply", "reaction"],
+      "x-enum": "closed"
+    },
+    "ConnectorLarkChatID": {
+      "type": "string",
+      "x-id": "ConnectorLarkChatID",
+      "description": "A Lark group chat's ID."
+    },
+    "ConnectorLarkTopicID": {
+      "type": "string",
+      "x-id": "ConnectorLarkTopicID",
+      "description": "A topic's ID within a Lark group chat."
+    },
+    "ConnectorLarkMessageID": {
+      "type": "string",
+      "x-id": "ConnectorLarkMessageID",
+      "description": "A Lark message's ID."
+    },
+    "ConnectorTag": {
+      "type": "object",
+      "properties": {
+        "key": {"type": "string", "description": "ConnectorTagKey, or the connector's own."},
+        "value": {"type": "string"},
+        "name": {"type": "string"}
+      },
+      "required": ["key", "value"]
+    },
+    "ConnectorThingExtra": {
+      "description": "Fields beyond the generic thing: rule_tier for a fallback connector; the rest only for a connector taking over one of the hub's own (lark, github).",
+      "type": "object",
+      "properties": {
+        "source": {"type": "string"},
+        "account": {"type": "string"},
+        "account_name": {"type": "string"},
+        "legacy_id": {"type": "string"},
+        "avatar": {"type": "string"},
+        "count": {"type": "integer"},
+        "started_at": {"type": "string", "format": "date-time"},
+        "rule_tier": {"type": "string"},
+        "lark": {},
+        "doc": {},
+        "moment": {}
+      }
+    },
+    "ConnectorThingGroup": {
+      "description": "A batch to relate: its id (the same each time the batch is handed again) and its new messages' ids.",
+      "type": "object",
+      "properties": {
+        "batch": {"type": "string"},
+        "new": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["batch", "new"]
+    },
+    "ConnectorReleaseID": {
+      "type": "string",
+      "x-id": "ConnectorReleaseID",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "The original provider release identifier, kept as a string: leading zeroes and values larger than a JavaScript integer are preserved."
+    },
+    "ConnectorReleaseEntity": {
+      "type": "object",
+      "description": "A verified release identity. All four nonempty strings participate in identity; scope is the provider namespace, workspace or service. Omit when unverified or ambiguous. Older hosts ignore it.",
+      "required": ["platform", "site", "scope", "id"],
+      "properties": {
+        "platform": {"type": "string"},
+        "site": {"type": "string"},
+        "scope": {"type": "string"},
+        "id": {"$ref": "#/$defs/ConnectorReleaseID"}
+      }
+    },
+    "ConnectorThingParent": {
+      "description": "What the thing grew out of: kind inbox (an item's id), todo (a todo's id), session (a coding Agent's <machine>/<session>) or agent (a personal Agent's <source>:<sessionKey>).",
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string"},
+        "id": {"type": "string"}
+      },
+      "required": ["kind", "id"]
+    },
+    "ConnectorInboxReply": {
+      "description": "inbox.reply: the user pressed Send, itself the confirmation. client_id makes a retry go out once; changes move a document row's status first (text may then be empty).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "thread": {"type": "string"},
+        "item_id": {"type": "string"},
+        "last": {"type": "string"},
+        "text": {"type": "string"},
+        "mentions": {"type": "array", "items": {"$ref": "#/$defs/ConnectorInboxMention"}},
+        "client_id": {"type": "string"},
+        "changes": {"type": "array", "items": {"$ref": "#/$defs/ConnectorStatusChange"}}
+      },
+      "required": ["contribution", "thread"]
+    },
+    "ConnectorInboxMention": {
+      "description": "Binds an exact @name in the reply's text to a verified external user id, for connectors that support real @ mentions.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "x-id": "ConnectorMentionUserID"},
+        "name": {"type": "string"}
+      },
+      "required": ["id", "name"]
+    },
+    "ConnectorMentionUserID": {
+      "type": "string",
+      "x-id": "ConnectorMentionUserID",
+      "description": "A person's user ID on the connector's own service, as verified for a real @ mention."
+    },
+    "ConnectorConversationID": {
+      "type": "string",
+      "x-id": "ConnectorConversationID",
+      "maxLength": 128,
+      "description": "Canonical logical id of the calling assistant conversation."
+    },
+    "ConnectorOriginDeviceID": {
+      "type": "string",
+      "x-id": "ConnectorOriginDeviceID",
+      "maxLength": 128,
+      "description": "Hub-authenticated paired device ID (for example dev_...) that originated the current user turn."
+    },
+    "ConnectorStatusChange": {
+      "type": "object",
+      "properties": {
+        "ref": {"type": "string"},
+        "field": {"type": "string"},
+        "value": {"type": "string"}
+      },
+      "required": ["ref", "field", "value"]
+    },
+    "ConnectorSettleParams": {
+      "description": "inbox.settle: the threads of the items the hub still has open.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "threads": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["contribution", "threads"]
+    },
+    "ConnectorSettled": {
+      "description": "inbox.settle's answer: why each thread that is over is (the hub files them done).",
+      "type": "object",
+      "properties": {
+        "settled": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+
+    "ConnectorGroupToolParams": {
+      "description": "group.tool: one of ConnectorGroupTool for the model, args as the model wrote them. Answered with any JSON.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "thread": {"type": "string"},
+        "name": {"type": "string"},
+        "args": {}
+      },
+      "required": ["contribution", "thread", "name"]
+    },
+    "ConnectorGroupAppendParams": {
+      "description": "group.append (meta): add messages to one event, an existing one (event and its meta) or a new one (event empty, meta null: meta is always there) that may continue a done one. Answered with the event as a ConnectorInboxThing with id and meta.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "thread": {"type": "string"},
+        "event": {"type": "string"},
+        "meta": {},
+        "messages": {"type": "array", "items": {"type": "string"}},
+        "continues": {"type": "string"}
+      },
+      "required": ["contribution", "thread", "event", "meta", "messages"]
+    },
+    "ConnectorGroupFallbackParams": {
+      "description": "group.fallback: group a batch by structure, with the conversation's events.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "thread": {"type": "string"},
+        "batch": {"type": "string"},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/ConnectorGroupEvent"}}
+      },
+      "required": ["contribution", "thread", "batch", "events"]
+    },
+    "ConnectorGroupEvent": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "meta": {},
+        "done": {"type": "boolean"}
+      },
+      "required": ["id", "meta", "done"]
+    },
+    "ConnectorGroupFallback": {
+      "description": "group.fallback's answer: each new message exactly once, in an open event given (assign) or a new one (new).",
+      "type": "object",
+      "properties": {
+        "assign": {"type": "array", "items": {"$ref": "#/$defs/ConnectorGroupAssign"}},
+        "new": {"type": "array", "items": {"$ref": "#/$defs/ConnectorGroupNew"}}
+      },
+      "required": ["assign", "new"]
+    },
+    "ConnectorGroupAssign": {
+      "type": "object",
+      "properties": {
+        "message": {"type": "string"},
+        "event": {"type": "string"}
+      },
+      "required": ["message", "event"]
+    },
+    "ConnectorGroupNew": {
+      "type": "object",
+      "properties": {
+        "key": {"type": "string"},
+        "messages": {"type": "array", "items": {"type": "string"}},
+        "rule_tier": {"type": "string"},
+        "title": {"type": "string"}
+      },
+      "required": ["key", "messages"]
+    },
+
+    "ConnectorChangesParams": {
+      "description": "archive.changes: the program's own cursor, kept and handed back as it is (empty the first time).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "cursor": {"type": "string"},
+        "limit": {"type": "integer"}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorChangesResult": {
+      "description": "archive.changes' answer: what moved since the cursor, where to go on from, and whether another call has more now.",
+      "type": "object",
+      "properties": {
+        "batches": {"type": "array", "items": {"$ref": "#/$defs/ConnectorChatBatch"}},
+        "next": {"type": "string"},
+        "more": {"type": "boolean"}
+      }
+    },
+    "ConnectorChatBatch": {
+      "description": "One conversation's new messages, oldest first, archived as the chat <source>-<chat.id>: no source is the connector's id, else one of the manifest's archive_sources.",
+      "type": "object",
+      "properties": {
+        "source": {"type": "string"},
+        "chat": {"$ref": "#/$defs/ConnectorArchiveChat"},
+        "messages": {"type": "array", "items": {"$ref": "#/$defs/ConnectorArchiveMessage"}}
+      }
+    },
+    "ConnectorArchiveChat": {
+      "description": "A batch's conversation. The flags are what the owner set at the source (none: not set, or the program cannot tell); the knowledge base's selection matches its rules on them and on kind, and a flag a program never reports never matches its rule.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "kind": {"type": "string", "description": "The selection's kind rules match dm, group, bot, official (an official or service account) and system (the service's own notices). A chat source should report one of these five; an empty or unrecognized kind from a chat source is treated as group by the hub (fail closed). A non-chat source may report other kinds (mail, issue, pr, subscription…), which match no kind rule and keep the pre-selection full archive."},
+        "bot": {"type": "boolean", "description": "The other side is a bot, an app or an AI agent (a dm with a bot, or a group that is only bots), whatever kind says. The daily-batch counterpart of ConnectorHistoryChat.bot; a source that cannot tell leaves it out."},
+        "topic": {"type": "boolean"},
+        "muted": {"type": "boolean", "description": "The owner muted it (a source's automatic muting of large groups included)."},
+        "collapsed": {"type": "boolean", "description": "The owner folded it away (a chat box, folded groups)."},
+        "done": {"type": "boolean", "description": "The owner marked it done."},
+        "updated_at": {"type": "string", "format": "date-time"},
+        "state": {"type": "string", "enum": ["open", "merged", "closed"], "description": "Where the conversation stands at the source, as the source records it (a pull request or issue: open, merged or closed); omitted when the source has no such state. A fact, not the owner's done flag: the selection does not read it; the knowledge base keeps it on the chat, finishes projects whose chats have all ended and leaves ended chats out of the assistant's snapshot."},
+        "state_at": {"type": "string", "format": "date-time", "description": "When the conversation got to state; omitted when unknown."},
+        "source_url": {"type": "string", "description": "Stable HTTP(S) link to the conversation at its source, when available."}
+      },
+      "required": ["id", "name", "kind"]
+    },
+    "ConnectorArchiveMessage": {
+      "description": "One archived message. The archive only appends: a message without at, or without text and media, is dropped.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "position": {"type": "string"},
+        "sender_id": {"type": "string"},
+        "sender_name": {"type": "string"},
+        "sender_type": {"$ref": "#/$defs/ConnectorArchiveSenderType", "description": "Sender class as the source reports it: \"user\" is a person, \"bot\" is a bot/app account and \"agent\" is an AI agent. Omit it or send an empty string when the source does not report the class; the hub treats an unreported class as a human sender (fail open). The knowledge base mentions rule can ignore bot/agent senders (selection rule ignore_bot_senders)."},
+        "mine": {"type": "boolean"},
+        "mentioned": {"type": "boolean", "description": "The owner is mentioned by name in it (an @-mention of the owner, or the owner's display names): the program decides, on archive.changes batches and history pages alike. An @all alone is mentioned_all."},
+        "mentioned_all": {"type": "boolean", "description": "It mentions everyone in the chat (an @all / @everyone). Reported apart from mentioned: whether it counts as a mention is the knowledge base's selection (include_all)."},
+        "type": {"type": "string", "description": "TEXT, POST, IMAGE, FILE, CARD, SYSTEM…"},
+        "text": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"},
+        "media": {"type": "array", "items": {"type": "string"}, "description": "Refs for archive.media."},
+        "sender_handles": {"type": "array", "items": {"$ref": "kb.schema.json#/$defs/KBHandle"}, "description": "Raw identity clues; the hub keeps only their HMAC."},
+        "reactions": {"type": "array", "items": {"$ref": "#/$defs/ConnectorMessageReaction"}, "description": "Current emoji reactions on this message when reported by the source."},
+        "reactions_updated": {"type": "boolean", "description": "When true on an already-archived message ID, instructs the knowledge base to refresh the message's reaction continuation line in place."}
+      },
+      "required": ["id"]
+    },
+    "ConnectorReactionUserID": {
+      "type": "string",
+      "x-id": "ConnectorReactionUserID",
+      "description": "A person's user ID on the connector's own service, as reported on an emoji reaction."
+    },
+    "ConnectorReactionOperator": {
+      "description": "One person who placed an emoji reaction on an archived message.",
+      "type": "object",
+      "properties": {
+        "user_id": {"type": "string", "x-id": "ConnectorReactionUserID"},
+        "user_name": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ConnectorMessageReaction": {
+      "description": "One emoji reaction type and its operators on an archived message.",
+      "type": "object",
+      "properties": {
+        "key": {"type": "string"},
+        "label": {"type": "string"},
+        "count": {"type": "integer", "minimum": 0},
+        "operators": {"type": "array", "items": {"$ref": "#/$defs/ConnectorReactionOperator"}}
+      },
+      "required": ["key"]
+    },
+    "ConnectorArchiveSenderType": {
+      "description": "An archived message's sender class as the source reports it: \"user\" is a person, \"bot\" is a bot/app account and \"agent\" is an AI agent.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["user", "bot", "agent"]
+    },
+    "ConnectorHistoryChats": {
+      "description": "history.chats: the conversations the connector can import the history of. Read-only.",
+      "type": "object",
+      "properties": {
+        "chats": {"type": "array", "items": {"$ref": "#/$defs/ConnectorHistoryChat"}}
+      },
+      "required": ["chats"]
+    },
+    "ConnectorHistoryChat": {
+      "description": "One conversation to import: estimate is roughly how many messages it has (0 or none: unknown); source is the name it is filed under, as a batch's (none: the connector's id). id alone names it, unique across the connector's sources.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "kind": {"type": "string", "enum": ["dm", "group", "bot", "official", "system"]},
+        "muted": {"type": "boolean", "description": "As an archive chat's muted, collapsed and done."},
+        "collapsed": {"type": "boolean"},
+        "done": {"type": "boolean"},
+        "bot": {"type": "boolean"},
+        "estimate": {"type": "integer", "minimum": 0},
+        "source": {"type": "string"}
+      },
+      "required": ["id", "name", "kind"]
+    },
+    "ConnectorHistoryParams": {
+      "description": "archive.history: one page of a conversation, older than before, newer than after, or around a position (at most one; none: the newest page). Positions and cursors are the program's own strings. limit is a hint (the hub sends at most 200; 0 or none: the program's default) and a program may answer more.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "chat": {"type": "string"},
+        "before": {"type": "string"},
+        "after": {"type": "string"},
+        "around": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 200}
+      },
+      "required": ["contribution", "chat"]
+    },
+    "ConnectorHistoryPage": {
+      "description": "archive.history returns messages oldest first. Pace takes precedence. A deferral suppresses unreadable search recovery. A deferred range waits for a mode change or manual requeue unless retry requests bounded repeats at the same cursor. Positive remaining estimates unresolved positions. Fill reports the read mode. For an empty history_around_incomplete response, proven_lo and proven_hi certify one continuous, fully deleted inclusive interval containing the requested anchor. An empty page with more and an advancing older cursor crosses deleted positions, including a history_cursor_unknown deferral without retry. An empty backward page without a cursor retains the legacy start signal.",
+      "type": "object",
+      "properties": {
+        "messages": {"type": "array", "items": {"$ref": "#/$defs/ConnectorArchiveMessage"}},
+        "local_only": {"type": "boolean", "description": "The entire page required no upstream calls. Omit when uncertain."},
+        "older": {"type": "string"},
+        "newer": {"type": "string"},
+        "more": {"type": "boolean"},
+        "unreadable": {"type": "boolean"},
+        "cached_anchors_allowed": {"type": "boolean", "description": "On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached search hits for this account and chat. Omit or return false when restricted or uncertain."},
+        "deferred": {"type": "boolean", "description": "The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the conversation done."},
+        "deferred_reason": {"type": "string", "description": "Stable machine code for a deferred page, for example local_gap."},
+        "fill": {"type": "string", "description": "The history read mode that produced this page, when reported."},
+        "retry": {"type": "boolean"},
+        "remaining": {"type": "integer", "minimum": 0, "x-go-type": "int64"},
+        "proven_lo": {"type": "integer", "minimum": 0, "x-go-type": "int64", "x-go-pointer": true},
+        "proven_hi": {"type": "integer", "minimum": 0, "x-go-type": "int64", "x-go-pointer": true},
+        "pace": {"$ref": "#/$defs/ConnectorPace"}
+      }
+    },
+    "ConnectorPace": {
+      "description": "How fast the program may be read: retry_after_ms is ask again no sooner (a rate limit), stop is wait for a person (an expired sign-in, a refusal); reason is for people and never a secret. The hub never sends a read that timed out again.",
+      "type": "object",
+      "properties": {
+        "retry_after_ms": {"type": "integer", "minimum": 0},
+        "stop": {"type": "boolean"},
+        "reason": {"type": "string"}
+      }
+    },
+    "ConnectorHistoryAnchorsParams": {
+      "description": "history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's. fill is an optional read mode hint (for example \"local\" for a local-only cache seed, only sent when history_local_anchors is declared).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "chat": {"type": "string"},
+        "since": {"type": "string", "format": "date-time"},
+        "until": {"type": "string", "format": "date-time"},
+        "cursor": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 200},
+        "fill": {"type": "string"}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorHistoryAnchors": {
+      "description": "history.anchors' answer: next is the cursor for the next call, more says there are more. fill reports the anchor read mode that produced this page (for example \"local\") when known.",
+      "type": "object",
+      "properties": {
+        "monotonic_order": {"type": "string", "enum": ["desc", "asc"], "description": "Certified timestamp order across every page of this window, without rewinds."},
+        "anchors": {"type": "array", "items": {"$ref": "#/$defs/ConnectorHistoryAnchor"}},
+        "next": {"type": "string"},
+        "more": {"type": "boolean"},
+        "fill": {"type": "string"},
+        "pace": {"$ref": "#/$defs/ConnectorPace"}
+      }
+    },
+    "ConnectorHistoryAnchor": {
+      "description": "One message the owner sent (mine) or was mentioned in (mention), at position in chat: the hub reads the page around it. message is the hit itself, the only way to keep one from a conversation that is unreadable now; a search hit may have no sender_id. source is the name the conversation is filed under, as a chat's source (a conversation the account left is often missing from history.chats).",
+      "type": "object",
+      "properties": {
+        "chat": {"type": "string"},
+        "source": {"type": "string"},
+        "position": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"},
+        "mine": {"type": "boolean"},
+        "mention": {"type": "boolean"},
+        "message": {"$ref": "#/$defs/ConnectorArchiveMessage"}
+      },
+      "required": ["chat", "position"]
+    },
+    "ConnectorItems": {
+      "description": "items.list: the knowledge base's documents, meetings and events.",
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/ConnectorKBItem"}}
+      },
+      "required": ["items"]
+    },
+    "ConnectorKBItem": {
+      "description": "One knowledge-base item. The fields after where are the knowledge base's own (its tagging); a program leaves them out.",
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "enum": ["docs", "meetings", "events"]},
+        "source": {"type": "string", "description": "The connector the item belongs to. A program may leave it out: the knowledge base sets it to the calling connector's id, whatever the program sends."},
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "url": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"},
+        "where": {"type": "string", "description": "Where it came from (a chat id, calendar…)."},
+        "projects": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": "string"},
+        "seen": {"type": "string", "format": "date-time"},
+        "signals": {"type": "array", "items": {"type": "string", "enum": ["mentions", "comment_mentions", "authored", "viewed"]}, "uniqueItems": true, "description": "Why it concerns the owner, as far as the program can tell: mentions (the document mentions the owner), comment_mentions (a comment or reply on it does), authored (the owner owns it), viewed (the owner opened it recently). The knowledge base's selection keeps documents by them; leave out what the program cannot tell."},
+        "canonical_key": {"type": "string", "description": "The content's identity across sources (feishu_doc:<obj_token>): items from two sources with the same key are kept once, with both in sources."},
+        "aliases": {"type": "array", "items": {"type": "string"}, "description": "Other ids other sources store the same content under (a wiki node token)."},
+        "revision": {"type": "integer", "description": "Only grows: an item handed over with a lower revision than the stored one does not replace it."},
+        "body_state": {"type": "string", "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]},
+        "body_bytes": {"type": "integer", "minimum": 0},
+        "body_fetched_at": {"type": "string", "format": "date-time"},
+        "body_source_updated_at": {"type": "string", "format": "date-time"},
+        "body_hash": {"type": "string"},
+        "content": {"type": "string", "description": "The item's text (a document as Markdown, a meeting's transcript), bounded by the source."},
+        "summary": {"type": "string", "description": "The document's summary, as kb.get shows it."},
+        "category": {"type": "string", "description": "The document's information category, a lowercase slug (a value that is not one is left out). health, finance, relationships, emotion and legal_id make it sensitive."},
+        "sensitive": {"type": "boolean", "description": "The document carries sensitive information: reads follow sensitive-information gating."},
+        "modified_at": {"type": "string", "format": "date-time", "description": "When the content last changed at the source (kb.recent's by_modified)."},
+        "writer": {"$ref": "#/$defs/ConnectorKBDocWriter", "description": "The store's: who owns a controlled document (kb.put_doc). A connector's is ignored."},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/ConnectorKBSourceRef"}, "description": "Every place the content was read from."},
+        "importance": {"type": "string"},
+        "relevance": {"type": "integer"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "locked": {"type": "boolean"},
+        "tagged_at": {"type": "string", "format": "date-time"},
+        "pinned": {"type": "string"},
+        "locked_fields": {"type": "array", "items": {"type": "string"}},
+        "provenance": {"type": "object", "additionalProperties": {"$ref": "#/$defs/ConnectorKBProvenance"}, "description": "The store's: which extension holds a locked field. A connector's is ignored."},
+        "excluded": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}, "description": "The store's: the links the user removed, by list. A connector's is ignored."}
+      },
+      "required": ["kind", "id", "title"]
+    },
+    "ConnectorKBSourceRef": {
+      "description": "One place a knowledge-base item was read from.",
+      "type": "object",
+      "properties": {
+        "channel": {"type": "string"},
+        "binding": {"type": "string"},
+        "account": {"type": "string"},
+        "entry": {"type": "string"},
+        "seen_at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["channel"]
+    },
+    "ConnectorKBProvenance": {
+      "description": "Who holds a locked field of a knowledge-base entity, and from what (kb.schema.json KBProvenance).",
+      "type": "object",
+      "properties": {
+        "by": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/ConnectorKBEvidence"}}
+      },
+      "required": ["by", "at"]
+    },
+    "ConnectorKBDocWriter": {
+      "description": "Who owns a controlled knowledge-base document and the digest of its last write (kb.put_doc).",
+      "type": "object",
+      "properties": {
+        "by": {"type": "string"},
+        "sum": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["by", "sum", "at"]
+    },
+    "ConnectorKBEvidence": {
+      "type": "object",
+      "properties": {
+        "chat": {"type": "string"},
+        "day": {"type": "string"},
+        "n": {"type": "integer"},
+        "note": {"type": "string"}
+      },
+      "required": ["chat", "day"]
+    },
+    "ConnectorDocTitleParams": {
+      "description": "items.doc_title: the title of a document link in a chat.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "required": ["contribution", "url"]
+    },
+    "ConnectorDocTitle": {
+      "description": "items.doc_title's answer: empty when it cannot be read.",
+      "type": "object",
+      "properties": {
+        "title": {"type": "string"}
+      },
+      "required": ["title"]
+    },
+    "ConnectorSnapshotParams": {
+      "description": "snapshot.get: the user's time zone (none: the program's own). The hub waits at most 3 seconds.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "tz": {"type": "string"}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorSnapshot": {
+      "description": "snapshot.get's answer: the unread chats and the rest of today's meetings (not declined, by start); a part not known is left out.",
+      "type": "object",
+      "properties": {
+        "chats": {"$ref": "#/$defs/ConnectorSnapshotChats"},
+        "meetings": {"type": "array", "items": {"$ref": "#/$defs/ConnectorSnapshotMeeting"}}
+      }
+    },
+    "ConnectorSnapshotChats": {
+      "type": "object",
+      "properties": {
+        "at_me": {"type": "array", "items": {"$ref": "#/$defs/ConnectorSnapshotChat"}},
+        "other": {"type": "array", "items": {"$ref": "#/$defs/ConnectorSnapshotChat"}}
+      },
+      "required": ["at_me", "other"]
+    },
+    "ConnectorSnapshotChat": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "unread": {"type": "integer"},
+        "preview": {"type": "string", "description": "The newest text's start, for a chat that @ the user."}
+      },
+      "required": ["name", "unread"]
+    },
+    "ConnectorSnapshotMeeting": {
+      "type": "object",
+      "properties": {
+        "start": {"type": "string", "format": "date-time"},
+        "end": {"type": "string", "format": "date-time"},
+        "title": {"type": "string"}
+      },
+      "required": ["start", "end", "title"]
+    },
+
+    "ConnectorLoginParams": {
+      "description": "login.step: step empty starts over; values are the fields of the step before.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "step": {"type": "string"},
+        "values": {"type": "object", "additionalProperties": {"type": "string"}}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorPrompt": {
+      "description": "Where a sign-in stands: the next step to fill in, a code or QR code to wait on, or done. error is what was wrong with the values just given (the same step again).",
+      "type": "object",
+      "properties": {
+        "step": {"type": "string"},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/ConnectorField"}},
+        "kind": {"type": "string", "description": "ConnectorPromptKind, or empty for fields."},
+        "url": {"type": "string"},
+        "user_code": {"type": "string"},
+        "interval": {"type": "integer", "description": "Seconds between asks of a device_code or qr step."},
+        "qr": {"$ref": "#/$defs/ConnectorQRCode"},
+        "link": {"type": "string", "description": "An absolute URL where this step's action is completed; empty means no link."},
+        "link_text": {"type": "string", "description": "The label for the optional link."},
+        "hint": {"type": "string"},
+        "error": {"type": "string"},
+        "done": {"type": "boolean"},
+        "account": {"type": "string", "description": "Who is signed in, once done."}
+      }
+    },
+    "ConnectorField": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "label": {"type": "string"},
+        "secret": {"type": "boolean"},
+        "placeholder": {"type": "string"}
+      },
+      "required": ["name", "label"]
+    },
+    "ConnectorQRCode": {
+      "description": "A qr step's code, size rows of size 0 / 1: the hub fills it in on the way to the app; a program leaves it out.",
+      "type": "object",
+      "properties": {
+        "size": {"type": "integer"},
+        "rows": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["size", "rows"]
+    },
+    "ConnectorOptions": {
+      "description": "options.get's answer: the connector's own settings the user changes in the app.",
+      "type": "object",
+      "properties": {
+        "options": {}
+      }
+    },
+    "ConnectorOptionsParams": {
+      "description": "options.set: the user changed them (an error refuses them), and after every start the ones accepted before.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "options": {}
+      },
+      "required": ["contribution", "options"]
+    },
+    "ConnectorMachineParams": {
+      "description": "machines.online: one of the user's computers just connected. The hub does not wait for the answer.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "machine": {"type": "string"}
+      },
+      "required": ["contribution", "machine"]
+    },
+    "ConnectorAuthSource": {
+      "description": "auth.set: where the sign-in comes from, as the user chose (after every start too; the program does not keep it).",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "source": {"type": "string"},
+        "machine": {"type": "string"},
+        "machine_name": {"type": "string"}
+      },
+      "required": ["contribution", "source"]
+    },
+    "ConnectorAuth": {
+      "description": "auth.get and auth.set's answer. scopes only when known (scopes_known).",
+      "type": "object",
+      "properties": {
+        "source": {"type": "string"},
+        "machine": {"type": "string"},
+        "scopes": {"type": "array", "items": {"type": "string"}},
+        "scopes_known": {"type": "boolean"}
+      },
+      "required": ["source", "scopes_known"]
+    },
+
+    "ConnectorSecret": {
+      "description": "connector.secrets.load's answer: the connector's own state (a session, a token), sealed in the hub's database. No data: nothing stored.",
+      "type": "object",
+      "properties": {
+        "data": {"type": "string", "description": "Base64."}
+      }
+    },
+    "ConnectorSecretSaveParams": {
+      "description": "connector.secrets.save: replaces what is stored.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "data": {"type": "string", "description": "Base64."}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorGhTokenParams": {
+      "description": "connector.credentials.gh_token: a computer's gh token, for an extension granted gh_login. Kept in memory only.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "machine": {"type": "string"},
+        "host": {"type": "string"}
+      },
+      "required": ["contribution", "machine"]
+    },
+    "ConnectorSentRecordParams": {
+      "description": "sent.record: the program of a connector that declares sends_as_user (manifest connectors[].sends_as_user) tells the hub about a message it sent in the user's name outside the hub's write gate, for the sent-as-user ledger (docs/extensions/connectors.md \"Sent as the user\"). Only a connector of the caller's own that declares it may: else permission_denied. The hub sets the row's origin (the extension; session_id and machine_id are kept beside it) and how it was let through (kind auto, with setting) itself. Errors: permission_denied, invalid_params, rate_limited (data {retry_after} in seconds: 60 calls at once per extension, then one a second, whether or not they were allowed), and no_database on a hub without a database; a ledger that cannot be written is an error with a message and no code. Recording is best effort: it never undoes the send.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "target": {"type": "object", "description": "Where it went: an object of short values (a chat, a thread, recipients…). Strings are cut to 200 characters; a value that is not a string, a number, a boolean or a list of up to 10 strings is dropped, and so is an empty string. The hub keeps 20 keys at most, in key order, each name cut to 64 characters. Anything but an object is invalid_params."},
+        "text": {"type": "string", "description": "What it said; may be empty, but it must be there (else invalid_params). The hub keeps the first 4000 characters."},
+        "summary": {"type": "string", "description": "One line saying what it was: the first line is kept, cut to 300 characters. Without it the hub makes one from the connector and the target."},
+        "session_id": {"type": "string", "description": "The Persona conversation that asked for the send, when one did. The extension's own word, which the hub cannot check; cut to 200 characters."},
+        "machine_id": {"type": "string", "description": "The computer that conversation ran on, when it names one. The extension's own word, which the hub cannot check; cut to 200 characters."},
+        "message_ref": {"type": "string", "description": "The sent message's id on the other side, when the service gave one. The hub trims it; one longer than 200 characters is dropped (the row has none), not cut."},
+        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."},
+        "authored": {"type": "string", "enum": ["model", "model_edited", "owner"], "description": "Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The extension's own word, which the hub cannot check; a value outside the list is invalid_params."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as a bidi override) is invalid_params."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions: tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it."}
+      },
+      "required": ["contribution", "target", "text"]
+    },
+    "ConnectorGhToken": {
+      "type": "object",
+      "properties": {
+        "token": {"type": "string"}
+      },
+      "required": ["token"]
+    },
+    "ConnectorPostsPutParams": {
+      "description": "connector.posts.put (archive): a feed's public posts into the knowledge base's post archive, at most 200 a call.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "posts": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/ConnectorPostPut"}}
+      },
+      "required": ["contribution", "posts"]
+    },
+    "ConnectorPostPut": {
+      "description": "A post, with its comments when they were read this time: no comments keeps the archived ones; an empty list is none.",
+      "type": "object",
+      "properties": {
+        "post": {"$ref": "#/$defs/ConnectorPost"},
+        "comments": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/$defs/ConnectorPostComment"}, "x-go-pointer": true}
+      },
+      "required": ["post"]
+    },
+    "ConnectorPost": {
+      "description": "One public post. feed names the archive's heading; text over 64 KB is cut.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "feed": {"type": "string"},
+        "author": {"type": "string"},
+        "author_id": {"type": "string"},
+        "anonymous": {"type": "boolean"},
+        "categories": {"type": "array", "items": {"type": "string"}},
+        "text": {"type": "string"},
+        "images": {"type": "integer"},
+        "reactions": {"type": "integer"},
+        "comment_count": {"type": "integer"},
+        "at": {"type": "string", "format": "date-time"},
+        "mine": {"type": "boolean"}
+      },
+      "required": ["id", "text", "comment_count", "at"]
+    },
+    "ConnectorPostComment": {
+      "description": "A comment as it is to be written: the connector names the user and hides who is anonymous.",
+      "type": "object",
+      "properties": {
+        "author": {"type": "string"},
+        "reply_to": {"type": "string"},
+        "text": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["text", "at"]
+    },
+    "ConnectorPostsPut": {
+      "description": "connector.posts.put's answer: ConnectorPostStatus (or empty) for each post, in order.",
+      "type": "object",
+      "properties": {
+        "statuses": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["statuses"]
+    },
+    "ConnectorItemsPutParams": {
+      "description": "connector.items.put (archive): a connector's documents, meetings and calendar events into the knowledge base's unified item store, at most 200 a call, in the same shape connector.items.list returns. The hub binds the items' source to the calling connector's id; a source the program sends is replaced.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "items": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/ConnectorKBItem"}}
+      },
+      "required": ["contribution", "items"]
+    },
+    "ConnectorItemsPut": {
+      "description": "connector.items.put's durable acknowledgment: counts of the single ingestion core for this batch. written is newly stored, updated is an existing item changed and rewritten, skipped is an item not written (idempotent unchanged, a selection or ownership gate, a stale revision or an expired document).",
+      "type": "object",
+      "properties": {
+        "written": {"type": "integer", "minimum": 0},
+        "updated": {"type": "integer", "minimum": 0},
+        "skipped": {"type": "integer", "minimum": 0}
+      },
+      "required": ["written", "updated", "skipped"]
+    },
+    "ConnectorPostsCommentsParams": {
+      "description": "connector.posts.comments: replace one of its archived posts' comments, read when it had comment_count.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "id": {"type": "string"},
+        "comment_count": {"type": "integer"},
+        "comments": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/$defs/ConnectorPostComment"}}
+      },
+      "required": ["contribution", "id", "comment_count", "comments"]
+    },
+    "ConnectorPostsPendingParams": {
+      "description": "connector.posts.pending: the posts whose comments to read again.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 500}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorPostsPending": {
+      "description": "Newest first, at most 500.",
+      "type": "object",
+      "properties": {
+        "posts": {"type": "array", "items": {"$ref": "#/$defs/ConnectorPendingPost"}}
+      },
+      "required": ["posts"]
+    },
+    "ConnectorPendingPost": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "comment_count": {"type": "integer"},
+        "at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["id", "comment_count", "at"]
+    },
+    "ConnectorArchiveChatsParams": {
+      "description": "connector.archive.chats: the chats archived under one of its sources (none: its id), to go on from where they are.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "source": {"type": "string"}
+      },
+      "required": ["contribution"]
+    },
+    "ConnectorArchivedChats": {
+      "type": "object",
+      "properties": {
+        "chats": {"type": "array", "items": {"$ref": "#/$defs/ConnectorArchivedChat"}}
+      },
+      "required": ["chats"]
+    },
+    "ConnectorArchivedChat": {
+      "description": "A chat's id at the source, and how far it was archived.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "cursor": {"type": "string"},
+        "last_at": {"type": "string", "format": "date-time"},
+        "messages": {"type": "integer"}
+      },
+      "required": ["id", "messages"]
+    },
+    "ConnectorChangedEvent": {
+      "description": "The event connector.changed: chats, items or the inbox changed; the hub reads them soon.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "scope": {"$ref": "#/$defs/ConnectorScope"}
+      },
+      "required": ["contribution", "scope"]
+    }
+  }
+}

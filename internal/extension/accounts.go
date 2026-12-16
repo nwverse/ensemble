@@ -194,8 +194,8 @@ var retryableLogin = []string{"NETWORK_ERROR", "UPSTREAM_ERROR", "RATE_LIMITED"}
 // accountsPage is the accounts UI. runtimeOn says whether the main assistant bridge runs (the setting
 // assistant_runtime), which decides whether an account's 主助手 switch does anything.
 // gw is the reverse MCP gateway's database (the hand-off watcher's handle; nil: no gateway page actions).
-func accountsPage(club *core.Club, hub *atomic.Pointer[ext.Hub], drv browser.Driver, runtimeOn *atomic.Bool, inboxCfg func() inboxConfig, gw *handoffWatch) ext.Page {
-	a := &accounts{club: club, hub: hub, browser: drv, runtimeOn: runtimeOn, inboxCfg: inboxCfg, terms: newTermState(), gwState: newGWState()}
+func accountsPage(club *core.Club, hub *atomic.Pointer[ext.Hub], drv browser.Driver, runtimeOn *atomic.Bool, inboxCfg func() inboxConfig, gw *handoffWatch, caps *atomic.Pointer[hubCaps]) ext.Page {
+	a := &accounts{club: club, hub: hub, browser: drv, runtimeOn: runtimeOn, inboxCfg: inboxCfg, terms: newTermState(), gwState: newGWState(), caps: caps}
 	if gw != nil {
 		a.gw, a.gwState = gw, gw.jobs
 	}
@@ -266,8 +266,9 @@ type accounts struct {
 	inboxCfg  func() inboxConfig
 	terms     *termState
 	termExec  termRunner
-	gw        gwStore  // the reverse MCP gateway's database (mcp_gateway_page.go)
-	gwState   *gwState // the gateway page's issued codes and automated pairing job, in memory
+	gw        gwStore                  // the reverse MCP gateway's database (mcp_gateway_page.go)
+	gwState   *gwState                 // the gateway page's issued codes and automated pairing job, in memory
+	caps      *atomic.Pointer[hubCaps] // what this hub run offers the terminal page (webshell.go)
 }
 
 func (a *accounts) runtimeEnabled() bool { return a.runtimeOn == nil || a.runtimeOn.Load() }
@@ -2281,7 +2282,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		}
 		return done(l.t("已向这个助手发送唤醒消息，让云端电脑重新上线（电脑编号 "+mid+"）", "Wake message sent to reconnect the cloud computer ("+mid+")."))
 	case actTermSaveSSH, actTermClearSSH, actTermProbe, actTermStage, actTermPreset, actTermExec, actTermCancel, actTermChatStage, actTermChatSend,
-		actTermComputerRefresh, actTermComputerStage, actTermComputerPreset, actTermComputerRun:
+		actTermComputerRefresh, actTermComputerStage, actTermComputerPreset, actTermComputerRun, actTermMachineExec:
 		return a.handleTerminalAction(ctx, r, l, st, done, refuse, failed)
 	}
 	return nil, nil

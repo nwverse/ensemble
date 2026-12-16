@@ -176,7 +176,10 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	var eventsOK atomic.Bool
 	waits := newWaitWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
 	handoffs := newHandoffWatch(club, hubEvent(hubPtr.Load, eventsOK.Load), push)
-	page := accountsPage(club, &hubPtr, driver, &runtimeOn, inboxCfg, handoffs)
+	var caps atomic.Pointer[hubCaps]
+	caps.Store(&hubCaps{})
+	page := accountsPage(club, &hubPtr, driver, &runtimeOn, inboxCfg, handoffs, &caps)
+	shells := newWebShells(club, hubPtr.Load)
 	tool := toolsHandler(club, driver, panel, waits, handoffs)
 	return ext.Program{
 		ID:       ID,
@@ -184,6 +187,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 		Manifest: json.RawMessage(pac.Manifest),
 		Init: func(ctx context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
 			hubPtr.Store(hub)
+			c := hubCapsOf(init)
+			caps.Store(&c)
+			go func() { <-ctx.Done(); shells.closeAll(5 * time.Second) }() // the program is stopping: hang up its terminals
 			var cfg Config
 			if err := init.Config(&cfg); err != nil {
 				return nil, err
@@ -299,6 +305,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 		},
 		UI: map[string]ext.Page{HomeUI: page, HomeCardUI: page, AccountsUI: page, InboxItemUI: in.itemPage()},
 		Namespaces: map[string]ext.Handler{
+			// The interactive WebShell (terminal_sessions, webshell_pty.go): the hub calls it only for a session the
+			// owner confirmed on a full device.
+			ext.TerminalNamespace: shells.handler(),
 			ext.ConnectorNamespace: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				if ext.Contribution(params) == InboxConnector {
 					return in.handler()(ctx, method, params)

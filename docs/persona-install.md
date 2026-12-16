@@ -25,6 +25,30 @@ shasum -a 256 -c personal-agent-club-<version>.tar.gz.sha256   # or: sha256sum -
 To hold the program to the hub's own checks without a hub (manifest and package as at install, handshake, error
 codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on `PATH` (or `PERSONAD=/path/to/personad`).
 
+## Persona terminals on the Remote terminal page (unreleased, nwverse/persona#16741)
+
+A Persona hub that offers the `terminal_sessions` extension point gives the Remote terminal page three entries in
+place of the old list of blockers. Each one only appears as far as the hub supports it; an older hub keeps the page as
+it was and says Persona needs an update.
+- **Interactive web terminal.** For an account with a saved SSH target (Grok Bot: its cloud sandbox), a row opens
+  `persona://ext-terminal/personal-agent-club/acct.<account>`. The app asks the owner first, then the program runs
+  `ssh -tt` (or `tailscale ssh`) to that target in a real pseudo-terminal (`creack/pty`, `internal/extension/webshell_pty.go`)
+  and the hub relays keystrokes and output to that one full device. Full-screen programs work; resizing reaches the
+  remote side; closing hangs up the shell. At most four at once. No password or key is stored: the login uses this
+  computer's own keys or Tailscale identity, or the owner types it into the terminal.
+- **The computer's own terminal.** For the Persona computer an account works on (the one its browser runs on, or its
+  cloud computer once paired), a row opens `persona://terminal/<machine>`; after the owner confirms, Persona opens its
+  own Terminal page for that computer. Nothing passes through Ensemble.
+- **One command on the computer without SSH (`machines.exec`).** A command field sends one bounded command (at most
+  30 seconds, 16 KB of output) to Persona, which shows the owner an approval card on the phone and runs it on that
+  computer only after approval, recording each run or refusal in the extension audit. The page answers at once and
+  shows the outcome under Recent runs when it arrives.
+
+New permission: `machines.exec` (granted by name only; every command still needs the owner's approval). New
+contribution: `terminal_sessions` (`ssh`). The extension's sandbox must be off for SSH targets, as for the existing
+SSH runner. The Go SDK under `sdk/go` is the copy `scripts/gen/sync-sdk.sh` made from Persona (`sdk/VERSION`), which
+`go.mod` replaces `github.com/nwverse/persona/sdk/go` with until Persona publishes it.
+
 ## What 0.7.62 adds
 
 - **Gemini (native) (`gemini_native`).** The Gemini App reached directly over its own native protocol (gRPC over

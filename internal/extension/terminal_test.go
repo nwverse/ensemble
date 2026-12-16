@@ -292,10 +292,16 @@ func TestTerminalSSHReadOnlyProbeAndTwoStepConfirmation(t *testing.T) {
 		t.Fatalf("exhausted grok chat send was not blocked: toast=%q sent=%d", grokBlocked.Toast, len(grok.sentText))
 	}
 
-	// 6. Non-terminal hosted service (Claude Duet): clearly marked unsupported + blockers + no SSH form.
+	// 6. Non-terminal hosted service (Claude Duet): clearly marked unsupported, no SSH form, and no Persona terminal
+	// entries without an SSH target or a computer of its own (nwverse/persona#16741 removed the old blocker list).
 	duetView := renderTerm(duetAcct.AccountID)
 	duetTxt := text(duetView)
-	for _, want := range []string{"不支持终端", "托管网页服务", "nwverse/persona#16741", "卡点 1", "卡点 2", "卡点 3"} {
+	for _, bad := range []string{"卡点", "交互式网页终端", "电脑的终端"} {
+		if strings.Contains(duetTxt, bad) {
+			t.Errorf("duet terminal view shows %q:\n%s", bad, duetTxt)
+		}
+	}
+	for _, want := range []string{"不支持终端", "托管网页服务"} {
 		if !strings.Contains(duetTxt, want) {
 			t.Errorf("duet terminal view lacks %q:\n%s", want, duetTxt)
 		}
