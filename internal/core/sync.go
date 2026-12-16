@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -456,7 +457,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if freshRows, err := s.store.AccountSessions(ctx, id); err == nil {
 				latestBefore = freshRows
 			}
-			if listChanged, err = s.store.UpsertSessions(ctx, keptPendingActions(keptModels(keptAvatars(knownRanks(sessionRows(acct, remote), remote, before), remote, before), latestBefore), latestBefore), s.now()); err != nil {
+			if listChanged, err = s.store.UpsertSessions(ctx, keptReadStatus(keptPendingActions(keptModels(keptAvatars(knownRanks(sessionRows(acct, remote), remote, before), remote, before), latestBefore), latestBefore), latestBefore), s.now()); err != nil {
 				return storeError{err}
 			}
 			if sessions, err = s.store.AccountSessions(ctx, id); err != nil {
@@ -531,7 +532,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if err != nil {
 				return storeError{err}
 			}
-			settled, err := s.settleStatus(ctx, x.SessionKey, page.Status)
+			settled, err := s.settleStatus(ctx, x.SessionKey, page)
 			if err != nil {
 				return storeError{err}
 			}
@@ -641,26 +642,113 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 	return nil
 }
 
-// settleStatus records on a task the run status a read of it found (provider.RemotePage.Status), so a task synced
-// by itself (a read, a send's follow-ups, a lazy refresh: syncs that do not list the account) does not keep the
-// status its start or its last listing gave it, such as a Gemini task left "running" hours after it was done. It
-// reports whether the session changed.
-func (s *Space) settleStatus(ctx context.Context, key, status string) (bool, error) {
+// settleStatus records on a session the run status a read of it found (provider.RemotePage.Status), so a session
+// synced by itself (a read, a send's follow-ups, a lazy refresh: syncs that do not list the account) does not keep the
+// status its start or its last listing gave it, such as a Gemini task left "running" hours after it was done. A task
+// takes it as its own status. Any other session (a Claude Duet channel, whose listing says no status) takes it only
+// from a read that found background tasks it started (RemotePage.Tasks, kept in Ref "tasks"), or to settle a status
+// an earlier read set; it is marked as the read's (Ref "status_by": "read") so a later listing keeps it
+// (keptReadStatus). It reports whether the session changed.
+func (s *Space) settleStatus(ctx context.Context, key string, page provider.RemotePage) (bool, error) {
+	status := page.Status
 	if status == "" {
 		return false, nil
 	}
 	cur, ok, err := s.store.Session(ctx, key)
-	if err != nil || !ok || cur.Kind != protocol.KindTask || cur.Ref["status"] == status {
+	if err != nil || !ok {
 		return false, err
+	}
+	var tasks string
+	if cur.Kind != protocol.KindTask {
+		if page.Tasks == nil && cur.Ref["status_by"] != statusByRead {
+			return false, nil // a read that names no task says nothing of a chat's run (Gemini's side chats)
+		}
+		tasks = encodeTasks(page.Tasks)
+		if cur.Ref["status"] == status && cur.Ref["status_by"] == statusByRead && cur.Ref["tasks"] == tasks {
+			return false, nil
+		}
+	} else if cur.Ref["status"] == status {
+		return false, nil
 	}
 	ref := maps.Clone(cur.Ref)
 	if ref == nil {
 		ref = map[string]string{}
 	}
 	ref["status"] = status
+	if cur.Kind != protocol.KindTask {
+		ref["status_by"] = statusByRead
+		if tasks != "" {
+			ref["tasks"] = tasks
+		} else {
+			delete(ref, "tasks")
+		}
+	}
 	cur.Ref = ref
 	n, err := s.store.UpsertSessions(ctx, []store.Session{cur}, s.now())
 	return n > 0, err
+}
+
+// statusByRead marks a session's Ref "status" as one a read of the session found rather than its listing.
+const statusByRead = "read"
+
+// maxRefTasks is how many background tasks a session's Ref "tasks" keeps (the newest).
+const maxRefTasks = 10
+
+// encodeTasks is tasks as a session's Ref "tasks" keeps them (JSON, the newest maxRefTasks; "" for none).
+func encodeTasks(tasks []provider.RemoteTask) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(tasks[:min(len(tasks), maxRefTasks)])
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// SessionTasks are the background tasks a read of the session last found (Ref "tasks"), newest first.
+func SessionTasks(ref map[string]string) []provider.RemoteTask {
+	raw := strings.TrimSpace(ref["tasks"])
+	if raw == "" {
+		return nil
+	}
+	var out []provider.RemoteTask
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return nil
+	}
+	return out
+}
+
+// keptReadStatus keeps what a read of a session found of its run (Ref "status" marked status_by=read, and its
+// "tasks") when a listing, which does not say it, rewrites the session's ref: a Claude Duet channel's listing reads
+// no tasks, so without it every listing would drop a channel back from "running" while its task still works.
+func keptReadStatus(rows []store.Session, before []store.Session) []store.Session {
+	had := map[string]store.Session{}
+	for _, x := range before {
+		if x.Ref["status_by"] == statusByRead && x.Ref["status"] != "" {
+			had[x.SessionKey] = x
+		}
+	}
+	if len(had) == 0 {
+		return rows
+	}
+	for i := range rows {
+		x, ok := had[rows[i].SessionKey]
+		if !ok || strings.TrimSpace(rows[i].Ref["status"]) != "" {
+			continue // nothing kept, or the listing says it afresh
+		}
+		ref := maps.Clone(rows[i].Ref)
+		if ref == nil {
+			ref = map[string]string{}
+		}
+		for _, k := range []string{"status", "status_by", "tasks"} {
+			if v := x.Ref[k]; v != "" {
+				ref[k] = v
+			}
+		}
+		rows[i].Ref = ref
+	}
+	return rows
 }
 
 type storeError struct{ err error }

@@ -194,7 +194,7 @@ func TestSessionSyncSettlesStatusOnlyOnTasksAndOnlyWhenSaid(t *testing.T) {
 	if side.Status != "" {
 		t.Fatalf("side chat status = %q, want none", side.Status)
 	}
-	if changed, err := fx.space.settleStatus(ctx, SessionKey("tasksite", fx.acct, "t_long"), "running"); err != nil || changed {
+	if changed, err := fx.space.settleStatus(ctx, SessionKey("tasksite", fx.acct, "t_long"), provider.RemotePage{Status: "running"}); err != nil || changed {
 		t.Fatalf("settling the status it already has = %v, %v", changed, err)
 	}
 }

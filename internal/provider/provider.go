@@ -95,6 +95,24 @@ type ListOptions struct {
 	Priority bool
 }
 
+// RemoteTask is a background task a session started (a Claude Duet channel's task): its id, title, raw status and
+// link, as far as the service says them.
+type RemoteTask struct {
+	ID     string `json:"id,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Status string `json:"status,omitempty"`
+	URL    string `json:"url,omitempty"`
+}
+
+// TaskActive says whether a background task's raw status is one of a task still at work (queued or running).
+func TaskActive(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "in_progress", "working", "busy", "active", "started", "starting", "queued", "pending", "executing", "processing":
+		return true
+	}
+	return false
+}
+
 // RemotePage is one read of a session's messages.
 type RemotePage struct {
 	Messages []RemoteMessage
@@ -102,6 +120,9 @@ type RemotePage struct {
 	// session's Ref["status"] carries it, such as Gemini's "running", "waiting", "ready"); "" when the read does not
 	// say. It lets a sync of one session settle a task's status without listing the whole account.
 	Status string
+	// Tasks are the background tasks the session started that this read found (Claude Duet's channel tasks), newest
+	// first, each with its own raw status; nil when the read does not say. Status is "running" while one of them is.
+	Tasks []RemoteTask
 	// Raw are the provider's own responses, for replay and debugging; never shown to callers.
 	Raw []any
 }

@@ -117,10 +117,11 @@ func TestClaudeDuetSite(t *testing.T) {
 			{"id": "chan_old", "title": "old", "last": "2026-11-20T00:00:00Z"},
 			{"id": "chan_new", "title": "new", "last": "2026-11-25T00:00:00Z"},
 		}},
-		"__timeline(ARGS.chan, ARGS.limit)": map[string]any{"messages": []map[string]any{
+		"__timelineRead(ARGS.chan, ARGS.limit)": map[string]any{"messages": []map[string]any{
 			{"id": "cmsg_1", "role": "user", "text": "ping", "created_at": "2026-11-25T00:00:00Z"},
 			{"id": "cmsg_2", "role": "assistant", "text": "pong", "created_at": "2026-11-25T00:00:05Z"},
-		}},
+		}, "cardTasks": []map[string]any{{"id": "task_1", "title": "Design", "status": "running"}},
+			"tasks": []map[string]any{{"id": "task_1", "status": "in_progress", "url": "https://claude.ai/code/task_1"}}},
 		"since: startedAt": map[string]any{"sent": true, "clicked": true, "id": "cmsg_3"},
 	})
 	a := New(SiteClaudeDuet, d)
@@ -152,6 +153,11 @@ func TestClaudeDuetSite(t *testing.T) {
 	}
 	if !strings.Contains(d.gotReqs[len(d.gotReqs)-1].Script, `"limit":50`) {
 		t.Fatal("the read limit is not clamped to 50")
+	}
+	// The channel's background task (the endpoint's state, the card's title) makes the read say running.
+	if page.Status != "running" || len(page.Tasks) != 1 || page.Tasks[0].Status != "in_progress" || page.Tasks[0].Title != "Design" ||
+		page.Tasks[0].URL != "https://claude.ai/code/task_1" {
+		t.Fatalf("ListMessages status %q tasks %+v", page.Status, page.Tasks)
 	}
 	res, err := a.Send(ctx, cred, sessions[2].SessionRef(), provider.Outgoing{Text: "hi"}, provider.SendContext{})
 	if err != nil || res.Status != provider.Sent || res.ExternalID != "cmsg_3" {

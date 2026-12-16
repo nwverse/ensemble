@@ -128,7 +128,7 @@ func UserFacing(ctx context.Context) bool {
 // reverse MCP gateway). A manual refresh (club.sessions.refresh) ignores both, and is only debounced. started says
 // whether a refresh was started.
 func (s *Space) RefreshSession(ctx context.Context, key string, manual bool) (started bool, err error) {
-	done, err := s.refreshSession(ctx, key, manual)
+	done, err := s.refreshSession(ctx, key, manual, false)
 	return done != nil, err
 }
 
@@ -138,8 +138,13 @@ func (s *Space) RefreshSession(ctx context.Context, key string, manual bool) (st
 // default for browser accounts and a send's follow-ups stop after 45 s, so without it a task that finished long after
 // it was started (a Gemini task runs for hours) would never be read again until the next send. started says whether
 // a refresh was started; one still running when wait passes goes on in the background.
+//
+// Its cooldown is the plain lazy one even for an account paired with the reverse MCP gateway: the caller asked for
+// the session's content now, and what such an agent posts in its own conversation (a Claude Duet background task's
+// result, posted to the channel hours later) never comes through the gateway's callbacks, so PairedLazySyncCooldown
+// would answer two reads a minute apart from a store that missed it.
 func (s *Space) RefreshSessionWait(ctx context.Context, key string, wait time.Duration) (started bool, err error) {
-	done, err := s.refreshSession(ctx, key, false)
+	done, err := s.refreshSession(ctx, key, false, true)
 	if done == nil || err != nil {
 		return false, err
 	}
@@ -153,8 +158,9 @@ func (s *Space) RefreshSessionWait(ctx context.Context, key string, wait time.Du
 	return true, nil
 }
 
-// refreshSession is RefreshSession; the channel it answers closes when the refresh it started ends (nil: none).
-func (s *Space) refreshSession(ctx context.Context, key string, manual bool) (<-chan struct{}, error) {
+// refreshSession is RefreshSession; the channel it answers closes when the refresh it started ends (nil: none). read
+// (RefreshSessionWait) keeps the plain cooldown for an account paired with the reverse MCP gateway.
+func (s *Space) refreshSession(ctx context.Context, key string, manual, read bool) (<-chan struct{}, error) {
 	if !manual && !s.club.LazySessionSync() {
 		return nil, nil
 	}
@@ -175,7 +181,7 @@ func (s *Space) refreshSession(ctx context.Context, key string, manual bool) (<-
 	cool := s.club.lazyCooldown()
 	if manual {
 		cool = ManualRefreshDebounce
-	} else if s.club.mcpPairedAccount(ctx, acct.AccountID) {
+	} else if !read && s.club.mcpPairedAccount(ctx, acct.AccountID) {
 		cool = max(cool, PairedLazySyncCooldown)
 	}
 	now := s.now()

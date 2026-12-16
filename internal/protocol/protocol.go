@@ -311,6 +311,19 @@ type Session struct {
 	// addition; TurnStoppedEarly: the agent stopped before it was done, and waits for the owner to say whether to
 	// go on). The session's Status is then idle.
 	LastTurnError string `json:"lastTurnError,omitempty"`
+	// BackgroundTasks are the background tasks the session started as its last read found them (a Claude Duet
+	// channel's tasks), newest first (club's own addition). Status is running while one of them is at work.
+	BackgroundTasks []BackgroundTask `json:"backgroundTasks,omitempty"`
+}
+
+// BackgroundTask is a background task a session started: its id, title, raw status, whether it is still at work, and
+// its link, as far as the service says them.
+type BackgroundTask struct {
+	ID     string `json:"id,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Status string `json:"status,omitempty"`
+	Active bool   `json:"active,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 // TurnStoppedEarly is Session.LastTurnError (and LiveState.LastTurnError) for an agent that stopped working on its
