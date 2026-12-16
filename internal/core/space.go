@@ -325,6 +325,10 @@ func sessionView(r store.Session) protocol.Session {
 	if status != protocol.SessionStatusRunning && status != protocol.SessionStatusWaiting {
 		v.LastTurnError = strings.TrimSpace(r.Ref["last_turn_error"])
 	}
+	for _, t := range SessionTasks(r.Ref) {
+		v.BackgroundTasks = append(v.BackgroundTasks, protocol.BackgroundTask{ID: t.ID, Title: t.Title, Status: t.Status,
+			Active: provider.TaskActive(t.Status), URL: t.URL})
+	}
 	if r.PlatformUnreadKnown {
 		n := r.PlatformUnread
 		v.PlatformUnreadCount, v.PlatformUnreadAtMs = &n, r.PlatformUnreadAt

@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,13 +133,14 @@ const __api = async (path) => {
   return r.json();
 };
 // __duetMain is the main chat's channel, named by the requests a page at /duet made ("" when none did).
-const __duetMain = async () => {
+// keep leaves the page's resource timings for a later read (a read that only peeks at the main chat).
+const __duetMain = async (keep) => {
   const ids = [];
   for (const e of performance.getEntriesByType("resource")) {
     const m = String(e.name).match(/\/v1\/code\/aibo\/channels\/(chan_[A-Za-z0-9]+)\//);
     if (m && !ids.includes(m[1])) ids.push(m[1]);
   }
-  if (ids.length > 0 && typeof performance.clearResourceTimings === "function") {
+  if (!keep && ids.length > 0 && typeof performance.clearResourceTimings === "function") {
     performance.clearResourceTimings();
   }
   for (const id of ids) {
@@ -152,16 +154,110 @@ const __duetMain = async () => {
   }
   return "";
 };
-const __timeline = async (chan, limit) => {
-  const t = await __api("/v1/code/channels/" + encodeURIComponent(chan) + "/timeline?limit=" + limit);
-  const all = [];
-  for (const m of (t.data || []).slice().reverse()) {
-    const body = String(m.body || "").trim();
-    if (!body) continue;
-    if (body.startsWith("{")) { try { JSON.parse(body); continue; } catch (e) {} }
-    all.push({ id: m.id, role: m.author_account_id ? "user" : "assistant", text: body.slice(0, 8000), created_at: m.created_at || "" });
+// __duetLinks are the http(s) links in v (a card, a task), depth-first, at most 8.
+const __duetLinks = (v, out = [], depth = 0) => {
+  if (out.length >= 8 || depth > 4 || v == null) return out;
+  if (typeof v === "string") {
+    for (const m of v.match(/https?:\/\/[^\s"'<>)\]]+/g) || []) if (!out.includes(m) && out.length < 8) out.push(m);
+  } else if (Array.isArray(v)) {
+    for (const x of v) __duetLinks(x, out, depth + 1);
+  } else if (typeof v === "object") {
+    for (const k of Object.keys(v)) __duetLinks(v[k], out, depth + 1);
   }
-  return all;
+  return out;
+};
+const __duetStr = (o, keys) => {
+  for (const k of keys) if (o && typeof o[k] === "string" && o[k].trim()) return o[k].trim();
+  return "";
+};
+// __duetTask is a background task as a timeline card or the tasks endpoint gives it ({id, title, status, url}), null
+// when v does not look like one.
+const __duetTask = (v) => {
+  if (!v || typeof v !== "object") return null;
+  const t = (v.task && typeof v.task === "object") ? { ...v, ...v.task } : v;
+  const id = __duetStr(t, ["task_id", "id", "uuid"]);
+  const status = __duetStr(t, ["status", "state", "task_status", "phase"]).toLowerCase();
+  const kind = __duetStr(t, ["type", "kind", "card_type"]).toLowerCase();
+  if (!status || !(id || kind.includes("task"))) return null;
+  if (id && !/task/i.test(id) && !kind.includes("task") && !v.task) return null;
+  const links = __duetLinks(t);
+  return { id: id || "", title: __duetStr(t, ["title", "name", "summary", "description"]).slice(0, 200), status,
+    url: __duetStr(t, ["url", "link", "html_url", "task_url"]) || links[0] || "" };
+};
+// __duetCard is a card body's text: its title and text, and the links it carries ("" when it says nothing).
+const __duetCard = (card) => {
+  if (!card || typeof card !== "object") return "";
+  const parts = [];
+  const title = __duetStr(card, ["title", "name", "heading", "label"]);
+  if (title) parts.push(title);
+  const text = __duetStr(card, ["markdown", "text", "body", "content", "summary", "description", "message"]);
+  if (text && text !== title) parts.push(text);
+  const task = __duetTask(card);
+  if (task && task.status) parts.push("状态: " + task.status);
+  const links = __duetLinks(card).filter(u => !text.includes(u));
+  if (links.length > 0) parts.push(links.join("\n"));
+  return parts.length > 0 ? "[卡片] " + parts.join("\n") : "";
+};
+// __timelineRead reads a channel's timeline, newest first, page after page (next_cursor) until it has limit messages
+// or 6 pages: tool activity rows count towards the endpoint's limit but are not messages, so one page of them must
+// not hide a message posted before them. A card ({"card": …}, such as a background task's result) is a message of
+// its own (its text and links); the tasks the cards name are answered too, newest state first.
+const __timelineRead = async (chan, limit) => {
+  const all = [], tasks = [], seen = new Set();
+  let cursor = "";
+  for (let page = 0; page < 6 && all.length < limit; page++) {
+    let t;
+    try {
+      t = await __api("/v1/code/channels/" + encodeURIComponent(chan) + "/timeline?limit=" + limit +
+        (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+    } catch (e) {
+      if (page === 0 || String(e.message) === "auth") throw e;
+      break; // a later page that does not answer: what the first ones read stands
+    }
+    for (const m of (t.data || [])) {
+      const body = String(m.body || "").trim();
+      if (!body || seen.has(m.id)) continue;
+      seen.add(m.id);
+      let text = body;
+      if (body.startsWith("{")) {
+        let j = null;
+        try { j = JSON.parse(body); } catch (e) {}
+        if (j && typeof j === "object") {
+          const task = j.card ? __duetTask(j.card) : (/task/i.test(String(j.kind || j.type || "")) ? __duetTask(j) : null);
+          if (task) tasks.push(task);
+          text = j.card ? __duetCard(j.card) : "";
+          if (!text) continue; // tool activity ({"kind":"activity"…}) is not a message
+        }
+      }
+      all.push({ id: m.id, role: m.author_account_id ? "user" : "assistant", text: text.slice(0, 8000), created_at: m.created_at || "" });
+    }
+    cursor = t.next_cursor || "";
+    if (!cursor || (t.data || []).length === 0) break;
+  }
+  return { messages: all.slice(0, Math.max(limit, 1)).reverse(), tasks };
+};
+const __timeline = async (chan, limit) => (await __timelineRead(chan, limit)).messages;
+// __duetTasks are the background tasks a channel started (GET /v1/code/aibo/channels/<chan>/tasks, and for a side
+// channel the main chat's, kept to those naming this channel). null when no endpoint answered: unknown, not none.
+const __duetTasks = async (chan, main) => {
+  const read = async (c) => {
+    try {
+      const r = await __api("/v1/code/aibo/channels/" + encodeURIComponent(c) + "/tasks");
+      const list = Array.isArray(r) ? r : (r && (r.data || r.tasks || r.items)) || [];
+      return Array.isArray(list) ? list : [];
+    } catch (e) {
+      if (String(e.message) === "auth") throw e;
+      return null;
+    }
+  };
+  const own = await read(chan);
+  let mainList = null;
+  if (main && main !== chan) {
+    mainList = await read(main);
+    if (mainList) mainList = mainList.filter(t => t && JSON.stringify(t).includes(chan));
+  }
+  if (own === null && mainList === null) return null;
+  return [...(own || []), ...(mainList || [])].map(t => __duetTask({ type: "task", ...t })).filter(Boolean);
 };
 `
 
@@ -395,11 +491,17 @@ func (duetSite) listMessages(ctx context.Context, a *Adapter, credential string,
 		pre = fmt.Sprintf(duetMainChanJS, sitePrelude, duetPrelude)
 	}
 	script := duetScriptPre(duetOrigin+"/duet", map[string]any{"chan": ch, "main": main, "limit": clampLimit(opts.Limit, 50)}, pre, `
-    return { messages: __fit(await __timeline(ARGS.chan, ARGS.limit), 40000) };
+    const read = await __timelineRead(ARGS.chan, ARGS.limit);
+    let main = "";
+    if (!ARGS.main) { try { main = await __duetMain(true); } catch (e) { if (String(e.message) === "auth") throw e; } }
+    const listed = await __duetTasks(ARGS.chan, main);
+    return { messages: __fit(read.messages, 40000), cardTasks: read.tasks, tasks: listed };
 `)
 	var r struct {
-		Error    string        `json:"error"`
-		Messages []siteMessage `json:"messages"`
+		Error     string        `json:"error"`
+		Messages  []siteMessage `json:"messages"`
+		CardTasks []duetTask    `json:"cardTasks"`
+		Tasks     *[]duetTask   `json:"tasks"`
 	}
 	if err := a.run(ctx, credential, script, &r); err != nil {
 		return provider.RemotePage{}, err
@@ -407,7 +509,9 @@ func (duetSite) listMessages(ctx context.Context, a *Adapter, credential string,
 	if err := dotsError(r.Error); err != nil {
 		return provider.RemotePage{}, err
 	}
-	return siteMessagesPage(r.Messages), nil
+	page := siteMessagesPage(r.Messages)
+	page.Status, page.Tasks = duetTaskStatus(r.CardTasks, r.Tasks)
+	return page, nil
 }
 
 func (duetSite) send(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, msg provider.Outgoing) (provider.SendResult, error) {
@@ -611,4 +715,58 @@ type claudeCreditWindow struct {
 	UsedDollars      *float64 `json:"used_dollars"`
 	RemainingDollars *float64 `json:"remaining_dollars"`
 	State            string   `json:"state"`
+}
+
+// duetTask is a background task as the Duet read script answers it (a timeline card's, or the tasks endpoint's).
+type duetTask struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	URL    string `json:"url"`
+}
+
+// duetTaskStatus is a channel read's run status and its tasks: the tasks endpoint's (listed: nil when it did not
+// answer) win over the timeline's cards (newest first; a task's newest card is its state), and the read says
+// "running" while any of them is at work (provider.TaskActive), "ready" once every one known has ended, "" when it
+// knows of none.
+func duetTaskStatus(cards []duetTask, listed *[]duetTask) (string, []provider.RemoteTask) {
+	var out []provider.RemoteTask
+	at := map[string]int{}
+	add := func(t duetTask) {
+		t.Status = strings.TrimSpace(t.Status)
+		if t.Status == "" {
+			return
+		}
+		rt := provider.RemoteTask{ID: strings.TrimSpace(t.ID), Title: strings.TrimSpace(t.Title), Status: t.Status, URL: strings.TrimSpace(t.URL)}
+		if rt.ID != "" {
+			if i, ok := at[rt.ID]; ok {
+				// Seen already (the endpoint's, or a newer card): its status stands, a title or link it lacks is
+				// taken from this one.
+				out[i].Title, out[i].URL = cmp.Or(out[i].Title, rt.Title), cmp.Or(out[i].URL, rt.URL)
+				return
+			}
+			at[rt.ID] = len(out)
+		}
+		out = append(out, rt)
+	}
+	if listed != nil {
+		for _, t := range *listed {
+			add(t)
+		}
+	}
+	for _, t := range cards {
+		add(t)
+	}
+	if len(out) == 0 {
+		if listed != nil {
+			return "ready", nil
+		}
+		return "", nil
+	}
+	for _, t := range out {
+		if provider.TaskActive(t.Status) {
+			return "running", out
+		}
+	}
+	return "ready", out
 }
