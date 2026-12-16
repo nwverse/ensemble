@@ -49,7 +49,7 @@ contribution: `terminal_sessions` (`ssh`). The extension's sandbox must be off f
 SSH runner. The Go SDK under `sdk/go` is the copy `scripts/gen/sync-sdk.sh` made from Persona (`sdk/VERSION`), which
 `go.mod` replaces `github.com/nwverse/persona/sdk/go` with until Persona publishes it.
 
-## What 0.7.63 adds
+## What 0.7.63 and 0.7.64 add
 
 - **Persona terminals on the Remote terminal page.** The interactive web terminal, the computer's own terminal and
   `machines.exec` described above; they need a Persona hub that offers `terminal_sessions` and the `machines.exec` scope
