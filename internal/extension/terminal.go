@@ -348,6 +348,21 @@ func (ts *termState) addHistory(acctID string, rec termRunRecord) {
 	ts.history[acctID] = list
 }
 
+// replaceHistory puts rec in place of the account's pending record of mode run at ranAt (a machines.exec the owner was
+// asked to approve), or adds it when that record has scrolled out.
+func (ts *termState) replaceHistory(acctID string, ranAt int64, mode string, rec termRunRecord) {
+	ts.mu.Lock()
+	for i, old := range ts.history[acctID] {
+		if old.RanAt == ranAt && old.Transport == mode && old.Unconfirmed {
+			ts.history[acctID][i] = rec
+			ts.mu.Unlock()
+			return
+		}
+	}
+	ts.mu.Unlock()
+	ts.addHistory(acctID, rec)
+}
+
 func (ts *termState) getHistory(acctID string) []termRunRecord {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -576,29 +591,9 @@ func (a *accounts) terminalView(ctx context.Context, r *ext.UIRequest, l lang, s
 		})
 	}
 
-	// Section 6: Blockers & Persona core interfaces needed (always visible so limits are transparent).
-	sections = append(sections, wire.Section{
-		Title: l.t("为什么还不能直接打开交互式网页终端", "Why an interactive webshell is not embedded yet"),
-		Footer: l.t("相关进展与接口提案持续跟踪在 nwverse/persona#16741。",
-			"Tracked with interface proposals in nwverse/persona#16741."),
-		Items: []wire.Component{
-			{
-				Type:     "row",
-				Title:    l.t("卡点 1 · 无法直跳 Persona 终端页", "Blocker 1 · No terminal deep link"),
-				Subtitle: l.t("Persona 已有原生电脑终端页，但暂未向扩展开放带确认的跳转入口（例如 /machines/<id>/terminal）。", "Persona already has a native computer terminal tab, but extensions cannot open it via a confirmed deep link yet."),
-			},
-			{
-				Type:     "row",
-				Title:    l.t("卡点 2 · 缺少沙箱内受控命令接口", "Blocker 2 · No owner-gated machines.exec"),
-				Subtitle: l.t("运行在沙箱中的扩展不能直接访问远端主机，需要 Persona 本体提供经主人逐次确认的单次命令执行能力。", "Sandboxed extensions need an owner-confirmed machines.exec capability from Persona core to run commands on a paired computer."),
-			},
-			{
-				Type:     "row",
-				Title:    l.t("卡点 3 · 扩展页不支持实时交互终端组件", "Blocker 3 · No interactive PTY component"),
-				Subtitle: l.t("当前扩展页面是声明式组件，不能承载实时双向终端流（如 vim / top / 动态沙箱隧道）。", "Extension pages are declarative and cannot stream live interactive PTY sessions yet."),
-			},
-		},
-	})
+	// Section 6: Persona's own terminal entries (nwverse/persona#16741): the interactive WebShell, the computer's
+	// native terminal, and machines.exec (webshell.go).
+	sections = append(sections, a.terminalPersonaSections(ctx, l, space, acct, saved, hasSSH)...)
 
 	v.Sections = sections
 	return v
@@ -1345,6 +1340,9 @@ func (a *accounts) handleTerminalAction(ctx context.Context, r *ext.UIRequest, l
 			StagedAt:  now,
 		})
 		return done(l.t("已准备好命令，请核对后点「确认在云电脑执行」", "Command staged; review it and tap Confirm and run on cloud computer"))
+
+	case actTermMachineExec:
+		return a.runMachineExec(ctx, r, l, space, acct, done, refuse)
 
 	case actTermComputerRun:
 		if acct.Provider != providerGemini {

@@ -3,6 +3,7 @@ module github.com/nwverse/ensemble
 go 1.27.3
 
 require (
+	github.com/creack/pty v1.1.24
 	github.com/google/uuid v1.6.0
 	github.com/nwverse/persona/sdk/go v0.0.0-20261203185732-5d379a9a5e5f
 	golang.org/x/net v0.58.0
@@ -20,3 +21,6 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+// The extension SDK copied by persona scripts/gen/sync-sdk.sh (sdk/VERSION names the commit).
+replace github.com/nwverse/persona/sdk/go => ./sdk/go

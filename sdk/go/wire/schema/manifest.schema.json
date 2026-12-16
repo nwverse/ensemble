@@ -1,0 +1,1707 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "manifest.schema.json",
+  "title": "Extension manifest",
+  "description": "persona-extension.json (read as persona-plugin.json before the rename, #1844) at the root of an extension's package. The hub reads it strictly: a field it does not know anywhere fails the install. Rules a schema cannot say (a gate file inside the package, ids unique across extensions, a name listed twice, what a version range admits) stay the hub's.",
+  "$ref": "#/$defs/Manifest",
+  "$defs": {
+    "ID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+    "Host": {
+      "description": "A host name, lowercase, no scheme, port or path; *. may start it.",
+      "type": "string", "maxLength": 253,
+      "pattern": "^(\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "ExactHost": {"description": "A host name, lowercase, no scheme, port, path or wildcard.", "type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+    "NetworkEntry": {
+      "description": "A host name as Host; config:<field> for the address the user writes in configuration field <field>; or config:<list>[].<field> for that address in every entry of an entry list (format uri). Add :http to either config: form to allow HTTP too; otherwise HTTPS only.",
+      "type": "string", "maxLength": 253,
+      "pattern": "^((\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?|config:[a-z_][a-z0-9_]{0,63}(\\[\\]\\.[a-z_][a-z0-9_]{0,63})?(:http)?)$"
+    },
+    "ActivationEvent": {"type": "string", "enum": ["on_startup", "on_call", "on_http"]},
+    "VersionRange": {
+      "description": ">=X.Y.Z, <X.Y.Z, or both with spaces between; empty is any version.",
+      "type": "string",
+      "pattern": "^(\\s*(>=|<)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\s+(>=|<)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?)*\\s*)?$"
+    },
+    "Manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest_version": {"type": "integer", "const": 1},
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "\\S"},
+        "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"},
+        "description": {"type": "string"},
+        "publisher": {"type": "string"},
+        "homepage": {"type": "string",
+          "pattern": "^https://([A-Za-z0-9._~!$&'()*+,;=:%@-]*@)?[^\\x00-\\x20\\x7f/?#@\\\\^`{|}]+([/?#][^\\x00-\\x1f\\x7f]*)?$"},
+        "icon": {"type": "string", "const": "assets/icon.png", "description": "Source-only square PNG artwork: 256–4096 pixels, at most 2 MiB. Catalog entry icon carries this path; strip it from packaged and runtime manifests for compatibility."},
+        "categories": {
+          "description": "Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions.",
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"}
+        },
+        "tags": {
+          "description": "What the market shows and searches (docs \"Extension market\"): at most 16, each 1 to 24 characters. Packages and indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry carries them instead.",
+          "type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 24}
+        },
+        "clients": {
+          "description": "Client platforms this extension's UI supports. Omitted means all platforms.",
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"$ref": "view.schema.json#/$defs/Platform"}
+        },
+        "engines": {"$ref": "#/$defs/Engines"},
+        "runtime": {"$ref": "#/$defs/Runtime"},
+        "node": {"$ref": "#/$defs/NodeRuntime"},
+        "activation_events": {"type": "array", "items": {"$ref": "#/$defs/ActivationEvent"}},
+        "contributes": {"$ref": "#/$defs/Contributes"},
+        "conversation_scopes": {
+          "description": "Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must belong to this installation.",
+          "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "workspace.schema.json#/$defs/ConversationScope"}
+        },
+        "off_by_default": {"description": "Contributions (\"<point>/<id>\") that start switched off: at install, and at an upgrade the ones the version before did not have (docs \"Contribution switches\"). Not a connector or a channel bound to one (their switch is the connector's). Hubs before it refuse the manifest.", "type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9_.-]+/[a-z0-9][a-z0-9_-]*$"}},
+        "depends": {
+          "description": "Extensions it needs installed and on (docs \"Dependencies\"): while one is missing, off or too old it waits in needs_setup.",
+          "type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/Dependency"}
+        },
+        "exports": {"$ref": "#/$defs/Exports"},
+        "extension_pack": {
+          "description": "An extension pack (docs \"Extension packs\"): installing it installs these. A pack has no runtime and no contributes of its own.",
+          "type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/PackMember"}
+        },
+        "configuration": {"description": "The configuration's JSON Schema, in the settings-form subset (docs \"Configuration: the form subset\"). Capable clients draw declared entry lists after opting in; other clients receive compatibility projections."},
+        "secrets": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/SecretSpec"}},
+        "setup_guide": {"$ref": "#/$defs/SetupGuideSpec"},
+        "settings_check": {"type": "boolean", "description": "The program checks a change of its settings or secrets before the hub saves it (settings.check)."},
+        "permissions": {"$ref": "#/$defs/Permissions"},
+        "tools": {
+          "description": "Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs \"Command-line programs (tools)\", #4507). Installing them is a permission. Hubs before them refuse the manifest.",
+          "type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ToolSpec"}
+        },
+        "auth": {"$ref": "#/$defs/AuthSpec"},
+        "host_integrations": {
+          "description": "Configured host CLI integrations the program may use through a bounded, read-only typed RPC. IDs never name an executable; writes and arbitrary command lines are not part of this contract.",
+          "type": "array", "maxItems": 1, "items": {"$ref": "#/$defs/HostIntegrationSpec"}
+        },
+        "upgrade": {"$ref": "#/$defs/UpgradeSpec"}
+      },
+      "required": ["manifest_version", "id", "name", "version"],
+      "allOf": [{"properties": {"configuration": {"properties": {
+        "x-speech-provider": {"$ref": "transcription.schema.json#/$defs/SpeechProvider"}
+      }}}}],
+      "anyOf": [
+        {"not": {"anyOf": [{"required": ["runtime"]}, {"required": ["node"]}]}},
+        {"required": ["engines"], "properties": {"engines": {"anyOf": [{"required": ["extension_protocol"]}, {"required": ["plugin_protocol"]}]}}}
+      ]
+    },
+    "HostIntegrationSpec": {
+      "description": "A configured CLI integration, selected by a closed ID rather than by an extension-provided executable.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "enum": ["lark-cli"]},
+        "version": {"$ref": "#/$defs/VersionRange"}
+      },
+      "required": ["id", "version"]
+    },
+    "ToolSpec": {
+      "description": "One command-line program. Exactly one of archive and npm.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$", "description": "The command put on PATH."},
+        "title": {"type": "string"},
+        "version": {"type": "string", "minLength": 1, "maxLength": 64, "description": "What is installed, for people."},
+        "requires": {"type": "array", "items": {"type": "string"}, "description": "Other tools of the manifest installed (and on PATH) first."},
+        "check": {"$ref": "#/$defs/ToolCheck"},
+        "archive": {"type": "object", "additionalProperties": {"$ref": "#/$defs/ToolArchive"}, "description": "By <GOOS>-<GOARCH>."},
+        "npm": {"$ref": "#/$defs/ToolNPM"}
+      },
+      "required": ["name", "version"]
+    },
+    "ToolCheck": {
+      "description": "A copy on the hub's PATH (outside the home directory) is used instead of installing one when <name> <args> prints a version (the first x.y.z) of at least min_version.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "args": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "Default --version."},
+        "min_version": {"type": "string", "pattern": "[0-9]+\\.[0-9]+\\.[0-9]+"}
+      }
+    },
+    "ToolArchive": {
+      "description": "A download: a .tar.gz, .tgz or .zip with the program at path, or the program itself.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {"type": "string", "pattern": "^https://"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "path": {"type": "string"},
+        "mirrors": {"type": "array", "maxItems": 4, "items": {"type": "string", "pattern": "^https://"}}
+      },
+      "required": ["url", "sha256"]
+    },
+    "ToolNPM": {
+      "description": "An npm package unpacked as published: no install scripts, no dependencies (a bundled package).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {"type": "string"},
+        "version": {"type": "string"},
+        "integrity": {"type": "string", "pattern": "^sha(256|512)-"},
+        "registry": {"type": "string", "pattern": "^https://", "description": "Default https://registry.npmjs.org."},
+        "bin": {"type": "string", "description": "The key of package.json's bin; default the tool's name."}
+      },
+      "required": ["package", "version", "integrity"]
+    },
+    "AuthMode": {
+      "description": "A sign-in flow the extension supports: steps (fields, device_code, qr) or loopback_oauth (client-owned localhost HTTP callback).",
+      "type": "string",
+      "enum": ["steps", "loopback_oauth"],
+      "x-enum": "closed"
+    },
+    "AuthSpec": {
+      "description": "The extension signs in: its program answers auth.status, auth.step and auth.logout (docs \"Sign-in (auth)\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 40},
+        "description": {"type": "string"},
+        "page": {"type": "string", "description": "An extension_page (plugin_page) ui contribution: its own sign-in page for apps that do not know auth; apps that do leave it out of its pages."},
+        "flows": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/AuthMode"},
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "description": "Sign-in flows the extension supports; absent means [\"steps\"]."
+        }
+      },
+      "required": ["title"]
+    },
+    "UpgradeSpec": {
+      "description": "What the extension asks of the hub around an automatic upgrade (docs \"Backup before an upgrade\"). The hub snapshots the data directory before every automatic upgrade whether or not this is there. Hubs before it refuse the manifest.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backup": {"type": "string", "enum": ["auto", "required"], "description": "auto (the default): the upgrade goes ahead when the snapshot fails; required: no snapshot, no upgrade."},
+        "prepare": {"type": "boolean", "description": "Before the snapshot the hub calls upgrade.prepare on the installed version's program; an error stops the upgrade."},
+        "health_check": {"type": "boolean", "description": "Once the new version is up the hub calls its upgrade.health; an error rolls the upgrade back and restores the snapshot."}
+      }
+    },
+    "Dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "version": {"$ref": "#/$defs/VersionRange", "description": "A range of its versions: >=1.2.0, <2.0.0, or both with a space between."}
+      },
+      "required": ["id"]
+    },
+    "Exports": {
+      "description": "Extension points it opens to other extensions: they contribute under contributes[\"<this id>.<point id>\"] and depend on it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extension_points": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/ExportedPoint"}}
+      },
+      "required": ["extension_points"]
+    },
+    "ExportedPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "version": {"type": "integer", "minimum": 1},
+        "description": {"type": "string"},
+        "schema": {"description": "Each contribution's JSON Schema, in the configuration's subset (docs \"Configuration: the form subset\"); id is always there and required."}
+      },
+      "required": ["id", "version"]
+    },
+    "PackMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "market": {"type": "string", "description": "The address of the market it comes from (github:owner/repo, https://…), as the hub registered it; empty: the pack's own market, else the first registered market that has it."},
+        "version": {"$ref": "#/$defs/VersionRange", "description": "A range of its versions, as in depends."}
+      },
+      "required": ["id"]
+    },
+    "Engines": {
+      "description": "What the extension runs on. extension_protocol is plugin_protocol's new name; a hub reads either.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "persona": {"type": "string", "description": "A range of hub build numbers (\">=202611050000 <202701010000\").",
+          "pattern": "^(\\s*(>=|<)\\+?0*[1-9][0-9]*(\\s+(>=|<)\\+?0*[1-9][0-9]*)*\\s*)?$"},
+        "extension_protocol": {"type": "integer", "const": 1},
+        "plugin_protocol": {"type": "integer", "const": 1}
+      }
+    },
+    "Runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"type": "string", "enum": ["process", "deno"], "description": "Default process preserves executable packages. deno requires a self-contained source bundle and verified independent Linux isolation."},
+        "source": {"$ref": "#/$defs/SourceRuntime"},
+        "command": {"$ref": "#/$defs/Command"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}, "propertyNames": {"$ref": "#/$defs/EnvName"}},
+        "rpc": {"type": "string", "enum": ["stdio", "none"]},
+        "http": {"type": "boolean"},
+        "resources": {"$ref": "#/$defs/Resources"}
+      },
+      "allOf": [
+        {"oneOf": [
+          {"required": ["command"], "not": {"required": ["source"]}, "properties": {"mode": {"enum": ["process"]}}},
+          {"required": ["mode", "source"], "properties": {"mode": {"const": "deno"}, "rpc": {"const": "stdio"}, "http": {"const": false}}, "not": {"anyOf": [{"required": ["command"]}, {"required": ["args"]}, {"required": ["env"]}]}}
+        ]},
+        {"description": "command: a package path, or one per <os>-<arch>.", "properties": {"command": {"anyOf": [
+          {"$ref": "#/$defs/PackagePath"},
+          {"type": "object", "minProperties": 1, "propertyNames": {"pattern": "^[a-z0-9]+-[a-z0-9]+$"}, "additionalProperties": {"$ref": "#/$defs/PackagePath"}}
+        ]}}},
+        {"description": "rpc none needs http: the hub could not talk to it otherwise.", "anyOf": [{"properties": {"rpc": {"const": "stdio"}}}, {"required": ["http"], "properties": {"http": {"const": true}}}]}
+      ]
+    },
+    "PackagePath": {
+      "description": "A path inside the package: relative, / only, clean (no . or .. part, no // or trailing /).",
+      "type": "string", "minLength": 1, "not": {"pattern": "^/|\\\\|(^|/)\\.\\.?(/|$)|//|/$"}
+    },
+    "EnvName": {
+      "description": "An environment variable name; not the hub's (PERSONA_*) nor the dynamic loader's (LD_*, DYLD_*).",
+      "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "not": {"pattern": "^(PERSONA_|LD_|DYLD_)"}
+    },
+    "SourceRuntime": {
+      "type": "object", "additionalProperties": false,
+      "description": "entry is offline build input only; bundle is the signed self-contained artifact, verified again on each start. No runtime dependency resolution.",
+      "properties": {
+        "entry": {"type": "string", "pattern": "^[a-zA-Z0-9_/-]+\\.tsx?$"},
+        "bundle": {"type": "string", "pattern": "^[a-zA-Z0-9_/-]+\\.mjs$"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      },
+      "required": ["entry", "bundle", "sha256"]
+    },
+    "Resources": {
+      "description": "The most a program may use when the hub runs it in a sandbox (docs/extensions/extensions.md \"Sandbox\"): memory in MB, CPU in percent of one core. Unset: 1024 MB, 100%.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory_mb": {"type": "integer", "minimum": 64, "maximum": 8192},
+        "cpu_percent": {"type": "integer", "minimum": 10, "maximum": 800}
+      }
+    },
+    "Command": {
+      "description": "A path in the package, or one per platform ({\"linux-amd64\": \"bin/x\"}).",
+      "x-untagged": true,
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "additionalProperties": {"type": "string"}}
+      ]
+    },
+    "NodeRuntime": {
+      "description": "The extension's program on computers (docs/extensions/extensions.md \"Programs running on computers\"): one per platform (darwin-* / linux-*), on the machines picked in the configuration field `machines` (an array of format machine, x-os the programs' systems).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {"$ref": "#/$defs/Command"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}, "propertyNames": {"$ref": "#/$defs/EnvName"}},
+        "machines": {"type": "string", "minLength": 1},
+        "rpc": {"type": "string", "enum": ["stdio", "none"]},
+        "http": {"type": "boolean"},
+        "keep_running": {"type": "string", "enum": ["lease", "always"]},
+        "secrets": {"type": "array", "items": {"type": "string"}},
+        "permissions": {"$ref": "#/$defs/NodePermissions"}
+      },
+      "required": ["command", "machines"],
+      "allOf": [
+        {"description": "command: one package path per darwin-<arch> / linux-<arch>, not the hub's own binary.", "properties": {"command": {
+          "type": "object", "minProperties": 1, "propertyNames": {"pattern": "^(darwin|linux)-[a-z0-9]+$"},
+          "additionalProperties": {"$ref": "#/$defs/PackagePath", "not": {"const": "personad"}}
+        }}},
+        {"description": "rpc none needs http: the hub could not talk to it otherwise.", "anyOf": [{"properties": {"rpc": {"const": "stdio"}}}, {"required": ["http"], "properties": {"http": {"const": true}}}]}
+      ]
+    },
+    "NodePermissions": {
+      "description": "What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy permissions.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "network": {"type": "array", "items": {"$ref": "#/$defs/Host"}},
+        "files": {"type": "boolean"},
+        "macos_privacy": {"type": "boolean"}
+      }
+    },
+    "SecretSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "title": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "description": {"type": "string"},
+        "section": {"type": "string", "enum": ["", "connection", "channel", "inbox", "advanced"], "description": "Optional settings section, using the same vocabulary as configuration fields. An empty string is equivalent to omission."},
+        "required": {"type": "boolean"},
+        "hint": {"description": "last4: once set, the settings show its last four characters.", "enum": ["last4"]}
+      },
+      "required": ["name", "title"]
+    },
+    "SetupGuideSpec": {
+      "description": "Plain-text instructions for setting up the extension, in the order its author declares.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S"},
+        "summary": {"type": "string", "maxLength": 500},
+        "steps": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"$ref": "#/$defs/SetupGuideStep"}}
+      },
+      "required": ["title", "steps"]
+    },
+    "SetupGuideStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S"},
+        "description": {"type": "string", "maxLength": 1000},
+        "url": {"type": "string", "maxLength": 2048, "description": "An absolute HTTPS link with a host and no credentials, whitespace, or backslashes.",
+          "pattern": "^https://[^\\x00-\\x20\\x7f:/?#@\\\\][^\\x00-\\x20\\x7f/?#@\\\\]*([/?#][^\\x00-\\x20\\x7f\\\\]*)?$"},
+        "link_label": {"type": "string", "maxLength": 80}
+      },
+      "required": ["title"]
+    },
+    "Permissions": {
+      "description": "A closed vocabulary: a permission the hub does not know fails the install.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "browser": {"$ref": "#/$defs/BrowserPermission"},
+        "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
+        "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
+        "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.exec|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
+        "launcher_keys": {"type": "boolean"},
+        "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
+        "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
+        "agent_runtimes": {"type": "boolean", "description": "Its program is an agent runtime that connects to this machine's node; in a sandbox it gets a socket in its run directory (PERSONA_RUNTIME_SOCKET) that leads to the node's runtime.sock only. Needs runtime."},
+        "routine_facts": {"type": "boolean", "description": "The routine sends its local date and language to this extension and may include its facts and report sections in the briefing."},
+        "meeting_audio": {"type": "boolean", "description": "The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio."},
+        "error_reports": {"type": "boolean", "description": "It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens, user names, machine names or IP addresses). Needed by contributes.error_reports."},
+        "storage": {"$ref": "#/$defs/StoragePermission"},
+        "secrets": {"$ref": "#/$defs/SecretsPermission"},
+        "auth_relay": {"type": "boolean", "description": "It is handed the authorization links the user's Agents stop at (only links its contributes.auth_relay names, printed by the Agent's own command) to complete them with the account it is signed in with. Needed by contributes.auth_relay."}
+      }
+    },
+    "BrowserPermission": {
+      "description": "Sites the extension may open with browser.run. Exact HTTPS origins only: no user information, path, query, fragment or host wildcard. Hubs normalize the scheme and host to lowercase, drop a trailing slash and the default port 443. This does not grant network access to the extension's own program.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sites": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]://(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]+\\])(:(443|([1-9][0-9]{0,3})|([1-5][0-9]{4})|(6[0-4][0-9]{3})|(65[0-4][0-9]{2})|(655[0-2][0-9])|(6553[0-5])))?/?$"
+          }
+        }
+      },
+      "required": ["sites"]
+    },
+    "SecretsPermission": {
+      "description": "Read, write and delete only these exact installation-owned secret names. No wildcards, user-supplied credentials or business storage access.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {"type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$"}}
+      },
+      "required": ["keys"]
+    },
+    "StoragePermission": {
+      "description": "Default-deny installation-scoped business data, separate from credentials. Only declared logical keys or literal prefixes ending in *; no filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require their flags.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {"type": "array", "maxItems": 128, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "patterns": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 2, "maxLength": 128}},
+        "queues": {"type": "boolean"},
+        "blobs": {"type": "boolean"}
+      }
+    },
+    "Contributes": {
+      "description": "Contributions by extension point. A point this hub does not know installs with a warning, not taking effect.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": true,
+      "properties": {
+        "connectors": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ConnectorItem"}},
+        "voice": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "transcription": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "meeting_audio": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/MeetingAudioItem"}},
+        "speech": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "computer": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "browser": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "iphone": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/NamedItem"}},
+        "quota": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/QuotaItem"}},
+        "usage": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UsageItem"}},
+        "providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ProviderItem"}},
+        "model_channels": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ModelChannelItem"}},
+        "api": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/APIItem"}},
+        "assistant": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AssistantItem"}},
+        "mcp_servers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/MCPServerItem"}},
+        "mcp_tools": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/MCPToolItem"}},
+        "prompt_sections": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"$ref": "#/$defs/PromptSectionItem"}},
+        "ui": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UIItem"}},
+        "track_kinds": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TrackKindItem"}},
+        "agent_sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AgentSourceItem"}},
+        "channel": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ChannelItem"}},
+        "events": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/EventsItem"}},
+        "shortcuts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ShortcutItem"}},
+        "skills": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/SkillItem"}},
+        "prompts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/PromptItem"}},
+        "themes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ThemeItem"}},
+        "looks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/LookItem"}},
+        "triage_templates": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TriageTemplateItem"}},
+        "agent_filters": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AgentFilterItem"}},
+        "tunnels": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TunnelItem"}},
+        "routine_facts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RoutineFactsItem"}},
+        "schedules": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/ScheduleItem"}},
+        "notification_categories": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/NotificationCategoryItem"}},
+        "inbox_scopes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/InboxScopeItem"}},
+        "error_reports": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ErrorReportsItem"}},
+        "auth_relay": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AuthRelayItem"}},
+        "secret_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/SecretProviderItem"}},
+        "lark_token_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/LarkTokenProviderItem"}},
+        "repository_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RepositoryProviderItem"}},
+        "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
+        "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
+        "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
+        "web_shells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebShellItem"}},
+        "web_surfaces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebSurfaceItem"}},
+        "cloud_hosts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CloudHostItem"}},
+        "code_intelligence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CodeIntelligenceItem"}},
+        "terminal_sessions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TerminalSessionItem"}},
+        "messaging": {"type": "array", "minItems": 1, "items": {"$ref": "messaging.schema.json#/$defs/MessagingItem"}}
+      }
+    },
+    "SkillItem": {
+      "description": "A skill (docs \"Declarative contributions\"): a directory of the package with SKILL.md, put in with the assistant's skills. With source data (docs \"Assistant content from the data directory\"): a directory of the extension's data directory whose subdirectories with a SKILL.md are skills its program writes (Markdown files only, 256 KB and 32 skills per extension).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "maxLength": 40, "description": "What the extension's contributions list calls it; the id when absent."},
+        "dir": {"type": "string", "description": "The directory, relative to the package (or to the data directory with source data)."},
+        "source": {"$ref": "#/$defs/ContentSource"},
+        "programs": {
+          "type": "object", "minProperties": 1, "maxProperties": 2,
+          "propertyNames": {"$ref": "#/$defs/SkillProgramName"},
+          "additionalProperties": {
+            "type": "object", "minProperties": 1,
+            "propertyNames": {"pattern": "^(darwin|linux|windows)-[a-z0-9]+$"},
+            "additionalProperties": {"$ref": "#/$defs/PackagePath", "not": {"const": "personad"}},
+            "description": "One program's builds: a package path per platform, not the hub's own binary."
+          },
+          "description": "Programs the skill runs, by name (docs \"Programs in a skill\", #16265): each one package path per darwin-<arch>, linux-<arch> or windows-<arch>. The assistant's computer gets only its own platform's, at bin/<name> in the skill (bin/<name>.exe on Windows). At most 2; not with source data. Hubs before them refuse the manifest."
+        },
+        "agents": {
+          "type": "boolean",
+          "description": "The Agents Persona starts on every computer get the skill too, in their plugin beside the built-in skills (docs \"Skills for Agents on every computer\", #16265); without it, only the assistant does. Part of what the owner agrees to. Takes effect only for a package from the official market or one under extension dev. Not with source data. Hubs before it refuse the manifest."
+        }
+      },
+      "required": ["id", "dir"],
+      "allOf": [
+        {"description": "programs: not for a skill from the data directory.", "anyOf": [
+          {"not": {"required": ["programs"]}},
+          {"not": {"required": ["source"], "properties": {"source": {"const": "data"}}}}
+        ]},
+        {"description": "agents: not for a skill from the data directory.", "anyOf": [
+          {"not": {"required": ["agents"], "properties": {"agents": {"const": true}}}},
+          {"not": {"required": ["source"], "properties": {"source": {"const": "data"}}}}
+        ]}
+      ]
+    },
+    "SkillProgramName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "not": {"pattern": "^(con|prn|aux|nul|com[0-9]|lpt[0-9])$"},
+      "description": "A skill program's name: its file in the skill's bin directory; not a name Windows keeps for a device."
+    },
+    "WebShellID": {
+      "type": "string",
+      "x-id": "WebShellID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one web_shells contribution within its extension."
+    },
+    "WebShellItem": {
+      "description": "A static Web/Desktop frontend bundle (docs \"Web shells\", #15396): a package directory containing index.html and static assets, served on the hub origin only when the user explicitly selects it, with a guaranteed ?shell=builtin fallback.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/WebShellID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40, "description": "Display name shown in Settings › Appearance."},
+        "description": {"type": "string", "maxLength": 200, "description": "Short summary of the layout or workflow this shell provides."},
+        "dir": {"type": "string", "description": "Directory inside the package containing index.html and static assets."}
+      },
+      "required": ["id", "name", "dir"]
+    },
+    "WebSurfaceID": {
+      "type": "string",
+      "x-id": "WebSurfaceID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one web_surfaces contribution within its extension."
+    },
+    "WebSurfaceItem": {
+      "description": "A read-only Web surface for the credential-free HTML runtime. Settings v2 must be enabled on the owning manager.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/WebSurfaceID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40},
+        "description": {"type": "string", "maxLength": 200},
+        "dir": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$",
+          "description": "A package-relative directory of local files, including index.html."
+        }
+      },
+      "required": ["id", "name", "dir"]
+    },
+    "ContentSource": {
+      "description": "Where a skill's or a prompt's files are: package (the default) or data, the extension's data directory, which its program writes and upgrades keep.",
+      "type": "string",
+      "enum": ["package", "data"]
+    },
+    "PromptKind": {"type": "string", "enum": ["instructions", "quick", "project_context", "inbox_context"]},
+    "PromptItem": {
+      "description": "A prompt: instructions (a .md of the package, or with source data of the data directory, added to the assistant's CLAUDE.md), quick (a template the apps offer in the message box), project_context (a directory of the data directory whose <project slug>.md files go into a new Agent's project background) or inbox_context (a .md of the data directory added to the Inbox's triage and draft prompts).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "kind": {"$ref": "#/$defs/PromptKind"},
+        "source": {"$ref": "#/$defs/ContentSource"},
+        "file": {"type": "string", "description": "instructions: the .md file (with source data: at most 6 KB, adopted at most once a day); inbox_context: the .md file (1 KB used)."},
+        "dir": {"type": "string", "description": "project_context: the directory of <project slug>.md files (1.5 KB of each used)."},
+        "never_quote": {"type": "string", "description": "inbox_context: a text file of sentences, one a line, a draft must not repeat word for word (64 KB used); only checked, never in a prompt."},
+        "title": {"type": "string", "maxLength": 40, "description": "quick: what the apps show."},
+        "text": {"type": "string", "maxLength": 4000, "description": "quick: what goes into the message box."}
+      },
+      "required": ["id", "kind"]
+    },
+    "ThemeColors": {
+      "description": "A scheme's role colors, #RRGGBB: accent (required), positive, caution, danger, ai.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accent": {"$ref": "#/$defs/HexColor"},
+        "positive": {"$ref": "#/$defs/HexColor"},
+        "caution": {"$ref": "#/$defs/HexColor"},
+        "danger": {"$ref": "#/$defs/HexColor"},
+        "ai": {"$ref": "#/$defs/HexColor"}
+      },
+      "required": ["accent"]
+    },
+    "HexColor": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+    "ThemeItem": {
+      "description": "A theme with role colors for light and dark. Themes declaring static content tokens are offered only in Settings v2.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 20},
+        "light": {"$ref": "#/$defs/ThemeColors"},
+        "dark": {"$ref": "#/$defs/ThemeColors"},
+        "tokens": {"$ref": "#/$defs/ThemeTokens"}
+      },
+      "required": ["id", "name", "light", "dark"]
+    },
+    "ThemeTokens": {
+      "description": "Settings v2 tokens for ordinary content and message bubbles. Persona owns the appearance and placement of approval cards, identity chrome, and recovery controls.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "colors": {"$ref": "#/$defs/ThemeTokenColors"},
+        "radii": {"$ref": "#/$defs/ThemeTokenRadii"},
+        "shadow": {"$ref": "#/$defs/ThemeShadow"},
+        "border_strength": {"$ref": "#/$defs/ThemeBorderStrength"},
+        "density": {"$ref": "#/$defs/ThemeDensity"},
+        "typography": {"$ref": "#/$defs/ThemeTypography"},
+        "bubble_style": {"$ref": "#/$defs/ThemeBubbleStyle"}
+      }
+    },
+    "ThemeTokenColors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "light": {"$ref": "#/$defs/ThemeTokenPalette"},
+        "dark": {"$ref": "#/$defs/ThemeTokenPalette"}
+      },
+      "required": ["light", "dark"]
+    },
+    "ThemeTokenPalette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content": {"$ref": "#/$defs/ThemeTextSurface"},
+        "bubble": {"$ref": "#/$defs/ThemeTextSurface"}
+      },
+      "required": ["content"]
+    },
+    "ThemeTextSurface": {
+      "description": "An opaque surface and its text colors. The hub requires each text color to have at least 4.5:1 contrast against this surface.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": {"$ref": "#/$defs/HexColor"},
+        "text": {"$ref": "#/$defs/HexColor"},
+        "muted_text": {"$ref": "#/$defs/HexColor"}
+      },
+      "required": ["surface", "text"]
+    },
+    "ThemeTokenRadii": {
+      "description": "Panel and message-bubble corner radii in logical pixels.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "panel": {"type": "integer", "minimum": 0, "maximum": 24},
+        "bubble": {"type": "integer", "minimum": 0, "maximum": 24}
+      },
+      "required": ["panel", "bubble"]
+    },
+    "ThemeShadow": {"type": "string", "enum": ["none", "subtle", "raised"]},
+    "ThemeBorderStrength": {"type": "string", "enum": ["subtle", "standard", "strong"]},
+    "ThemeDensity": {"type": "string", "enum": ["compact", "comfortable", "spacious"]},
+    "ThemeTypography": {"type": "string", "enum": ["system", "sans", "serif"]},
+    "ThemeBubbleStyle": {"type": "string", "enum": ["filled", "outlined", "plain"]},
+    "LookID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$", "description": "A look's id: also a persona package's (the apps cache by it)."},
+    "BuiltinLook": {"type": "string", "enum": ["persona"], "description": "The look every app draws itself: Mochi (the default)."},
+    "LookTexts": {
+      "description": "A text in the other languages, by code (docs/protocol/i18n.md): only zh-Hans, en and ja, each 1 to 40 characters (the hub checks).",
+      "type": "object",
+      "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 40}
+    },
+    "LookAvatarDark": {
+      "description": "The face on dark backgrounds; what it leaves out is the light one's.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sizes": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Side in pixels → a square PNG of the package."},
+        "svg": {"type": "string", "description": "An SVG of the package (the hub cleans it)."}
+      }
+    },
+    "LookAvatar": {
+      "description": "The face: square PNGs by their side in pixels (16 to 1024, at least one), an SVG, and the same for dark mode.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sizes": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Side in pixels → a square PNG of the package."},
+        "svg": {"type": "string", "description": "An SVG of the package (the hub cleans it: no scripts, nothing from outside it)."},
+        "safe": {"type": "number", "minimum": 0, "maximum": 1, "description": "The share of the circle what matters stays inside."},
+        "dark": {"$ref": "#/$defs/LookAvatarDark"}
+      },
+      "required": ["sizes"]
+    },
+    "LookPalette": {
+      "description": "An appearance's colors, #RRGGBB (docs/apple/persona.md \"Color scheme\", the apps' PersonaPalette).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "primary": {"$ref": "#/$defs/HexColor"},
+        "secondary": {"$ref": "#/$defs/HexColor"},
+        "accent": {"$ref": "#/$defs/HexColor"},
+        "bubble": {"$ref": "#/$defs/HexColor"},
+        "bubble_text": {"$ref": "#/$defs/HexColor"}
+      }
+    },
+    "LookColors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "light": {"$ref": "#/$defs/LookPalette"},
+        "dark": {"$ref": "#/$defs/LookPalette"}
+      }
+    },
+    "LookDotState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string", "description": "An APNG (or a still PNG) of the package."},
+        "fps": {"type": "number", "minimum": 0}
+      },
+      "required": ["file"]
+    },
+    "LookDotStates": {
+      "description": "The dot's states; idle is required.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "idle": {"$ref": "#/$defs/LookDotState"},
+        "thinking": {"$ref": "#/$defs/LookDotState"},
+        "working": {"$ref": "#/$defs/LookDotState"},
+        "needs_you": {"$ref": "#/$defs/LookDotState"},
+        "offline": {"$ref": "#/$defs/LookDotState"}
+      },
+      "required": ["idle"]
+    },
+    "LookDot": {
+      "description": "The animated dot in the Persona tab's top bar; without it the hub takes the largest avatar PNG as idle.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {"type": "integer", "minimum": 16, "maximum": 512, "description": "The frames' side in pixels."},
+        "states": {"$ref": "#/$defs/LookDotStates"}
+      },
+      "required": ["states"]
+    },
+    "LookItem": {
+      "description": "A look (docs/extensions/extensions.md \"Avatars\"): Persona's name, face, colors and dot, served as a persona package. app_icon_fallback is the built-in icon used where only the app's own icons can be shown.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/LookID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 20},
+        "names": {"$ref": "#/$defs/LookTexts"},
+        "subtitle": {"type": "string", "maxLength": 40},
+        "subtitles": {"$ref": "#/$defs/LookTexts"},
+        "avatar": {"$ref": "#/$defs/LookAvatar"},
+        "colors": {"$ref": "#/$defs/LookColors"},
+        "dot": {"$ref": "#/$defs/LookDot"},
+        "app_icon_fallback": {"$ref": "#/$defs/BuiltinLook"}
+      },
+      "required": ["id", "name", "avatar", "app_icon_fallback"]
+    },
+    "TriageTemplateItem": {
+      "description": "A template of an inbox source's triage rules (triage_rules): settings offer it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40},
+        "text": {"type": "string", "minLength": 1, "maxLength": 4000}
+      },
+      "required": ["id", "title", "text"]
+    },
+    "AuthRelayItem": {
+      "description": "Authorization links it completes for the user's Agents (auth_relay.complete): links on these hosts and paths, https only. Needs the program to speak the protocol and permissions.auth_relay.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "What it completes, in a few words (shown in the extension's details)."},
+        "hosts": {"type": "array", "description": "The pages' exact host names.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/ExactHost"}},
+        "paths": {"type": "array", "description": "The pages' exact paths (a trailing / is ignored).", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 256, "pattern": "^/[^?#\\s]*$"}}
+      },
+      "required": ["id", "hosts", "paths"]
+    },
+    "SecretProviderItem": {
+      "description": "Secret values it supplies for references of its schemes (op://vault/item/field): the manager calls secrets.describe and secrets.resolve when a setting holds such a reference or the user approves handing one to an Agent run. Needs the program to speak the protocol. A scheme another installed extension claims fails the install.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Whose secrets these are, in a few words (1Password): the settings say From <name>."},
+        "schemes": {"type": "array", "description": "The reference schemes it resolves, without :// (op).", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9+.-]{0,15}$", "not": {"enum": ["http", "https", "file", "data", "persona", "about", "javascript"]}}}
+      },
+      "required": ["id", "name", "schemes"]
+    },
+    "LarkTokenProviderItem": {
+      "description": "Access tokens for the user's Feishu / Lark apps, supplied instead of the app secret: when an app's token source is this contribution, the manager calls lark_tokens.tenant, lark_tokens.user and lark_tokens.endpoint (protocol.schema.json) for that app and the hub never reads or sends its secret. The install's permission summary says that Persona gives it the authorization codes and refresh tokens of the accounts the user connects; a kind added on upgrade asks again. Needs the program to speak the protocol.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/LarkTokenContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$", "description": "Whose tokens these are, in a few words: the bot's settings list it by this name."},
+        "kinds": {"type": "array", "description": "The clouds whose apps it supplies tokens for: feishu (Feishu and private deployments) and lark (Lark).", "minItems": 1, "maxItems": 2, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/LarkTokenKind"}}
+      },
+      "required": ["id", "name", "kinds"]
+    },
+    "LarkTokenContributionID": {
+      "type": "string",
+      "x-id": "LarkTokenContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one lark_token_providers contribution within its extension; a setting names it <extension id>/<contribution id>."
+    },
+    "LarkTokenKind": {
+      "description": "A cloud a lark_token_providers contribution supplies tokens for: feishu (Feishu, and an app on a private deployment) or lark (Lark).",
+      "type": "string",
+      "enum": ["feishu", "lark"],
+      "x-enum": "closed"
+    },
+    "RepositoryProviderItem": {
+      "description": "A code-hosting source on the exact hosts it names, for the repository catalog and a to-do's repositories and links there: the manager asks the program (repo.parse, repo.check, repo.link, repo.describe; repository.schema.json) and re-checks every answer. Needs the program to speak the protocol. A host another installed extension claims, on or off, fails the install, and so does one host in two items.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "What the source is called (Acme Code): the catalog and a to-do's repositories show it. Not only spaces, no control characters."},
+        "hosts": {"type": "array", "description": "The exact host names whose addresses it reads (code.example.com): lowercase, no scheme, port, path or wildcard, not an IP address, and not a host the built-in GitHub and GitLab read.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "not": {"anyOf": [{"enum": ["github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"]}, {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}]}}},
+        "link_kinds": {"type": "array", "description": "What it calls the link kinds it names (each at most once; the others keep their usual words). Only relabels: the kinds stay issue and pull_request.", "maxItems": 2, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/RepositoryLinkLabel"},
+          "not": {"minItems": 2, "anyOf": [{"items": {"properties": {"kind": {"const": "issue"}}}}, {"items": {"properties": {"kind": {"const": "pull_request"}}}}]}},
+        "capabilities": {"type": "array", "description": "What else the program answers (#11584): pr_status, the state of a pull request for delivery checks (repo.pr_status). Without it the manager reads repo.describe's state. Each at most once.", "maxItems": 1, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/RepositoryCapability"}}
+      },
+      "required": ["id", "name", "hosts"]
+    },
+    "TextLookupContributionID": {
+      "type": "string",
+      "x-id": "TextLookupContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Identifies one text_lookup dictionary within its extension."
+    },
+    "TextLookupItem": {
+      "description": "A dictionary the apps ask for the meaning of a word the user taps (text_lookup.state, text_lookup.lookup, text_lookup.save, text_lookup.remove). Needs the program to speak the protocol. Only English (languages [\"en\"]) for now.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/TextLookupContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "What the dictionary is called, in a few words."},
+        "languages": {"type": "array", "description": "The languages it looks up. Only \"en\" is accepted for now; omitted means [\"en\"].", "minItems": 1, "maxItems": 1, "items": {"type": "string", "enum": ["en"]}}
+      },
+      "required": ["id"]
+    },
+    "CodeIntelligenceContributionID": {
+      "type": "string",
+      "x-id": "CodeIntelligenceContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Identifies one code_intelligence provider within its extension."
+    },
+    "CodeIntelCapability": {
+      "description": "A question a code_intelligence provider answers about a file the built-in file viewer shows: definition, implementation, references, hover, symbols (the file's outline). workspace_symbols and call_hierarchy are reserved: a manifest may name them, the manager does not ask for them yet.",
+      "type": "string",
+      "enum": ["definition", "implementation", "references", "hover", "symbols", "workspace_symbols", "call_hierarchy"],
+      "x-enum": "closed"
+    },
+    "CodeIntelligenceItem": {
+      "description": "A provider of code intelligence for the built-in file viewer (docs/extensions/extensions.md \"Code intelligence for the file viewer\"): where a name is defined or implemented, where it is used, what it is, and a file's outline, on a computer's files. The manager asks the program (code_intel.status, code_intel.definition, code_intel.implementation, code_intel.references, code_intel.hover, code_intel.symbols; code_intelligence.schema.json). Needs the program to speak the protocol.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/CodeIntelligenceContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "What the provider is called, in a few words."},
+        "capabilities": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/CodeIntelCapability"},
+          "description": "The questions it answers, each once."},
+        "languages": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_+.-]{0,31}$"},
+          "description": "The language ids it knows (go, typescript, python, rust…), as the Language Server Protocol names them. Omitted says nothing."}
+      },
+      "required": ["id", "capabilities"]
+    },
+    "DiskOffloadItem": {
+      "description": "A provider that moves items from a computer to storage elsewhere, lists what it already holds and brings items back (docs/server/machine-usage-map.md \"Extension point disk_offload\"): the disk usage map draws its inventory beside the computer's disk and offers Offload; the manager asks the program (offload.inventory, offload.run, offload.job, offload.cancel; offload.schema.json) after the user confirmed. Needs the program to speak the protocol.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "What the map and its menus call the provider (Offload to Example Cloud). Not only spaces, no control characters."},
+        "kinds": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/DiskOffloadKind"},
+          "description": "What it takes from the map; without it, files and folders."},
+        "restore": {"type": "boolean", "description": "Items it holds can be brought back (Restore on the map's cloud side)."}
+      },
+      "required": ["id", "name"]
+    },
+    "CloudHostItem": {
+      "description": "A provider of cloud instances and hosted servers (docs/design/machine-cloud-ops.md): it lists the instances of the accounts the user set it up with, says how each is, and starts, stops and restarts them, reads their addresses back, snapshots them and opens their console, for the computers' page and the assistant. The manager asks the program (cloud.instances, cloud.instance, cloud.action, cloud.snapshots; cloud.schema.json), a write only after its safety gate passed. The vendor's credentials are the extension's own secrets. Needs the program to speak the protocol.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$", "x-id": "CloudProviderID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "What the computers' page calls the provider (Example Cloud). Not only spaces, no control characters."},
+        "vendor": {"$ref": "#/$defs/ID", "description": "A short lowercase id of whose machines these are (aws, gcp, oci, a panel's own name): the badge beside a bound computer. Several contributions may share one."},
+        "custom_actions": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/CloudCustomAction"},
+          "description": "Actions of its own beside the standard ones (renew, a keep-alive probe), each id once. An instance offers one by naming its id in custom_actions."}
+      },
+      "required": ["id", "name", "vendor"]
+    },
+    "CloudCustomAction": {
+      "description": "A provider's own action on an instance. safety is the gate the hub holds it to; confirm is what the confirmation asks, in a sentence (needed unless safety is read).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$", "x-id": "CloudCustomActionID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "The button's words (Renew). Not only spaces, no control characters."},
+        "safety": {"$ref": "#/$defs/CloudSafety"},
+        "confirm": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "The confirmation's sentence. Not only spaces, no control characters."}
+      },
+      "required": ["id", "title", "safety"],
+      "anyOf": [
+        {"description": "confirm is needed unless safety is read.", "properties": {"safety": {"const": "read"}}},
+        {"required": ["confirm"]}
+      ]
+    },
+    "CloudSafety": {
+      "description": "The gate an action on a cloud instance passes before a program hears of it: read (none: it changes nothing), confirm (a person agreed to exactly this action), destructive (a person agreed and acknowledged the instance by its id: it may lose what is unsaved).",
+      "type": "string",
+      "enum": ["read", "confirm", "destructive"],
+      "x-enum": "closed"
+    },
+    "DiskOffloadKind": {
+      "description": "What a disk_offload provider takes: file, dir (a folder) or app (a macOS app bundle).",
+      "type": "string",
+      "enum": ["file", "dir", "app"]
+    },
+    "TerminalSessionContributionID": {
+      "type": "string",
+      "x-id": "TerminalSessionContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Identifies one terminal_sessions provider within its extension."
+    },
+    "TerminalSessionItem": {
+      "description": "An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close; terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr panes; only full devices may open or type after explicit owner confirmation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/TerminalSessionContributionID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Display label for the terminal provider."},
+        "description": {"type": "string", "maxLength": 200},
+        "max_sessions": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Optional concurrent session cap (default and hard limit 4 per extension)."}
+      },
+      "required": ["id"]
+    },
+    "MemorySourceItem": {
+      "description": "The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub decides which entries reach which scene (a conversation's standing context, a recall, a dispatched task, the Inbox's helper). Needs the program to speak the protocol; one per extension. Once declared, the hub stops delivering the extension's own text outlets (its assistant instructions, project context, Inbox context and its connectors' read tools in the assistant's conversations) directly.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "What settings call the source (My memory). Not only spaces, no control characters."}
+      },
+      "required": ["id", "name"]
+    },
+    "RepositoryCapability": {
+      "description": "A repository provider's optional answer: pr_status (repo.pr_status).",
+      "type": "string",
+      "enum": ["pr_status"]
+    },
+    "RepositoryLinkLabel": {
+      "description": "The word a repository provider shows for one kind of its links (MR for a pull_request).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"$ref": "#/$defs/RepositoryLinkKind"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "Not only spaces, no control characters."}
+      },
+      "required": ["kind", "label"]
+    },
+    "RepositoryLinkKind": {
+      "description": "The kinds of a to-do's links to a repository: an issue, or a pull request (a merge request).",
+      "type": "string",
+      "enum": ["issue", "pull_request"]
+    },
+    "RoutineContributionID": {
+      "type": "string",
+      "x-id": "RoutineContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one routine facts source within its extension."
+    },
+    "RoutineFactsItem": {
+      "description": "A source of facts and report sections for a scheduled briefing. Requires an RPC runtime and permissions.routine_facts.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/RoutineContributionID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80}
+      },
+      "required": ["id", "title"]
+    },
+    "MeetingAudioContributionID": {
+      "type": "string",
+      "x-id": "MeetingAudioContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one meeting audio contribution within its extension."
+    },
+    "MeetingAudioItem": {
+      "description": "A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by the manager. Requires an HTTP runtime and permissions.meeting_audio.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/MeetingAudioContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"}
+        }
+      },
+      "required": ["id", "kinds"]
+    },
+    "ScheduleContributionID": {
+      "type": "string",
+      "x-id": "ScheduleContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one scheduled job within its extension."
+    },
+    "ScheduleItem": {
+      "description": "A job the extension host runs on a schedule through schedule.run (#13402). Exactly one of every_minutes and cron must be given: every_minutes is 5 to 10080 minutes; cron is a standard 5-field rule (or an alias) read in the owner's time zone with runs at least 5 minutes apart. Requires an RPC runtime. At most 8 jobs per manifest.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ScheduleContributionID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Shown to the owner and translated with l10n/<lang>.json schedules.<id>."},
+        "every_minutes": {"type": "integer", "minimum": 5, "maximum": 10080, "description": "Run every N minutes, 5 to 10080 (at most once a week)."},
+        "cron": {"type": "string", "minLength": 1, "maxLength": 120, "description": "A 5-field cron rule or an alias (@hourly, @daily, @midnight, @weekly, @monthly, @yearly, @annually), in the owner's time zone; runs at least 5 minutes apart. @every, a seconds field and TZ= are refused."},
+        "durable": {"type": "boolean", "description": "When true, an occurrence that ended interrupted or unavailable is retried (same run id, at most 3 attempts). Defaults to false."}
+      },
+      "required": ["id", "title"]
+    },
+    "NotificationCategoryID": {
+      "type": "string",
+      "x-id": "NotificationCategoryID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one notification category within its extension."
+    },
+    "NotificationPriority": {
+      "description": "The category's default alert priority, with the same meaning as POST /api/v1/notify push_level: P0 must interrupt, P1 is the default (worth knowing), P2 is background news. The manifest default is P1; an alert without an explicit push level takes its category's priority. Closed: a newer value is decoded as unknown and the alert keeps its own level.",
+      "type": "string",
+      "enum": ["P0", "P1", "P2"],
+      "x-enum": "closed"
+    },
+    "NotificationCategoryItem": {
+      "description": "A kind of alert the extension sends with contributes.notification_categories (#13402): an id, a 1 to 40 character title and a default priority. The extension needs the notify scope (permissions.hub: [notify]) or hub_api. At most 16 categories per manifest. Categories are shown at install but not agreed to; each appears as a contribution whose switch later becomes the owner's mute. Alerts are not categorized yet in this slice.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/NotificationCategoryID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40, "description": "Shown to the owner and translated with l10n/<lang>.json notification_categories.<id>."},
+        "priority": {"$ref": "#/$defs/NotificationPriority", "description": "Default push grading urgency P0/P1/P2; omitted reads as P1."}
+      },
+      "required": ["id", "title"]
+    },
+    "InboxScopeContributionID": {
+      "type": "string",
+      "x-id": "InboxScopeContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one Inbox scope provider within its extension."
+    },
+    "InboxScopeItem": {
+      "description": "A provider of Inbox scopes (inbox_scope.list, inbox_scope.channels): named sets of connector channels the user can narrow the Inbox to. Requires an RPC runtime.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/InboxScopeContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40}
+      },
+      "required": ["id", "name"]
+    },
+    "ErrorReportsItem": {
+      "description": "It is given the error and crash reports of the hub and the user's devices (error_reports.deliver): needs the program to speak the protocol, on_startup and permissions.error_reports.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "sources": {"type": "array", "description": "Only reports from these; omitted: all.", "minItems": 1, "uniqueItems": true,
+          "items": {"$ref": "protocol.schema.json#/$defs/ErrorSource"}}
+      },
+      "required": ["id"]
+    },
+    "TunnelItem": {
+      "description": "A tunnel the apps can reach this hub through when its own addresses do not answer (docs \"In-app tunnels\"): an in-app tunnel core built into the app, going to the configuration's target_host and target_port; an optional integer ssh_port is the hub machine's SSH port, for an SSH tunnel the app dials through this tunnel.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40}
+      },
+      "required": ["id", "name"]
+    },
+    "AgentFilterItem": {
+      "description": "Agent sessions kept out of Agents (docs \"Agent filters\"): a session goes when it is one of agents and any of the matchers fits it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "maxLength": 40, "description": "What the extension's contributions list calls it."},
+        "when": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "A boolean field of the configuration: the filter holds only while it is true, and that field is its only switch. Without it the filter holds while the extension is on."},
+        "agents": {"type": "array", "items": {"type": "string", "enum": ["claude", "codex"]}, "description": "Whose sessions: Claude Code, Codex; none: both."},
+        "originators": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 16, "description": "Codex: session_meta.originator of the rollout, exactly."},
+        "added_dirs": {"type": "array", "items": {"type": "string", "minLength": 2}, "maxItems": 16, "description": "Claude Code: a directory the session was given besides its own (additionalWorkingDirectories), this or under it; ~/ is the home directory."},
+        "first_message_prefixes": {"type": "array", "items": {"type": "string", "minLength": 8, "maxLength": 200}, "maxItems": 16, "description": "The first user message starts with one of these (leading blanks ignored): a fallback for sessions without a marker."}
+      },
+      "required": ["id"]
+    },
+    "VisibleWriteAudience": {
+      "description": "Who reads what a write tool produces, declared by the tool or connector (never model-overridable): read_only (no external write), machine_or_admin (machine/system/API state only), owner_internal (owner-only notes, tasks or private views), or human_external (content visible to other people, observed by Persona's visible-write boundary).",
+      "type": "string",
+      "enum": ["read_only", "machine_or_admin", "owner_internal", "human_external"]
+    },
+    "VisibleWriteFormat": {
+      "description": "Content syntax carried in visible_text_fields so Persona's visible-write boundary parses inline formatting, links and tables cleanly: plain (default), markdown, html, or xml_fragment.",
+      "type": "string",
+      "enum": ["plain", "markdown", "html", "xml_fragment"]
+    },
+    "ConnectorVisibleWrite": {
+      "description": "Visible-write classification for one exact write action of a connector (Manifest.VisibleWrites).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {"type": "string", "minLength": 1, "description": "The exact action name, the connector's id and _ first."},
+        "audience": {"$ref": "#/$defs/VisibleWriteAudience", "not": {"const": "read_only"}},
+        "format": {"$ref": "#/$defs/VisibleWriteFormat"},
+        "visible_text_fields": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\[\\])?(\\.[A-Za-z_][A-Za-z0-9_]*(\\[\\])?)*$"
+          },
+          "description": "Argument JSON field paths carrying human-visible prose (supports top-level, dot-nested and array-wildcard paths such as operations[].text)."
+        }
+      },
+      "required": ["action", "audience"]
+    },
+    "ConnectorWritePolicy": {
+      "description": "One write action's policy (docs/extensions/connectors.md \"Write policies\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {"type": "string", "minLength": 1, "description": "The exact action name, the connector's id and _ first."},
+        "reversible": {"type": "boolean", "description": "What it does can be undone afterwards."},
+        "resource_arg": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$", "description": "The top-level string argument naming the resource it writes to."},
+        "ledger": {"type": "string", "enum": ["rulebook"], "description": "Its only effect is this hub-guarded ledger (needs reversible and resource_arg)."}
+      },
+      "required": ["action"]
+    },
+    "ConnectorItem": {
+      "description": "The connector protocol's manifest (docs/protocol/connector-protocol.md).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*$"},
+        "name": {"type": "string", "minLength": 1},
+        "capabilities": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "hosts": {"type": "array", "items": {"type": "string"}},
+        "agent_tools": {"type": "array", "items": {"type": "string"}},
+        "unlisted": {"type": "array", "items": {"type": "string"}},
+        "confirm_always": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "#/$defs/ConnectorWritePolicy"}},
+        "visible_writes": {"type": "array", "maxItems": 64, "description": "Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at most once).", "items": {"$ref": "#/$defs/ConnectorVisibleWrite"}},
+        "handle_prefixes": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "Connector-specific opaque internal handle prefixes (for example usr_ or ch_) containing at least one delimiter (_, -, or :) observed when leaked into human-visible prose.",
+          "items": {"type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Za-z][A-Za-z0-9]*[_:-][A-Za-z0-9_:-]*$"}
+        },
+        "autolinks": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Destination-platform autolink prefixes (for example # or !) that render as clickable links and are exempted from bare-reference observations.",
+          "items": {"type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[!-~]{1,16}$"}
+        },
+        "poll_seconds": {"type": "integer", "minimum": 0},
+        "kinds": {"type": "array", "items": {"type": "string"}},
+        "kind_descriptions": {"type": "object", "additionalProperties": {"type": "string"}},
+        "history_page_limit": {"type": "integer", "minimum": 0, "maximum": 200, "description": "Maximum archive.history page size. Zero uses the profile default."},
+        "archive_sources": {"type": "array", "maxItems": 4, "items": {"type": "string", "pattern": "^[a-z][a-z0-9]*$"}},
+        "meta_description": {"type": "string", "maxLength": 4000},
+        "cli": {"type": "string", "pattern": "^([a-z][a-z0-9-]{0,31})?$", "not": {"enum": ["personad", "lark-cli", "sh", "bash", "git", "gh", "curl", "python3", "node", "claude", "codex"]}},
+        "sends_as_user": {"type": "boolean", "description": "The connector sends messages in the user's name by itself, not through the hub's write gate (a read tool that also replies, say). Its program may then record each one in the sent-as-user ledger with sent.record, and the install preview says so."}
+      },
+      "required": ["id", "name", "capabilities"]
+    },
+    "TrackAttention": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"push_cap": {"type": "string", "enum": ["P0", "P1", "P2"]}, "deep_default": {"type": "string", "enum": ["quick", "deep"]}, "enter_mode": {"type": "string", "enum": ["none", "immersive"]}}
+    },
+    "TrackSidebar": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"group": {"type": "string", "maxLength": 40}, "order": {"type": "integer"}, "icon": {"type": "string", "pattern": "^[a-z][a-zA-Z0-9_]{0,63}$"}}
+    },
+    "TrackKindConfig": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "schema": {"type": "integer", "const": 1},
+        "template": {"type": "string", "enum": ["assistant", "space", "health"]},
+        "user_instructions": {"type": "string", "enum": ["", "space_md"]},
+        "context": {"type": "string", "enum": ["engineering", "track", "none"]},
+        "default_categories": {"type": "array", "items": {"type": "string", "enum": ["health", "finance", "relationships", "emotion", "legal_id"]}},
+        "tag_focus": {"type": "array", "items": {"type": "string", "enum": ["health", "finance", "relationships", "emotion", "legal_id"]}},
+        "rhythms": {"type": "array", "items": {"type": "object"}},
+        "attention": {"$ref": "#/$defs/TrackAttention"},
+        "space_privacy": {"type": "boolean", "x-side": "plugin"},
+        "supervision": {"type": "string", "enum": ["leaders", "routine", "none"]},
+        "usage": {"type": "array", "items": {"type": "object"}},
+        "assembly": {"type": "string", "enum": ["assistant", "track"]},
+        "capture_target": {"type": "boolean"},
+        "channels": {"type": "array", "items": {"type": "string", "enum": ["topics", "single"]}},
+        "sidebar": {"$ref": "#/$defs/TrackSidebar"}
+      },
+      "required": ["schema", "template", "context", "default_categories", "tag_focus", "rhythms", "attention", "supervision", "usage", "assembly", "channels", "sidebar"]
+    },
+    "TrackKindItem": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80},
+        "config": {"$ref": "#/$defs/TrackKindConfig"}
+      },
+      "required": ["id", "title", "config"]
+    },
+    "NamedItem": {
+      "description": "A contribution with only an id and a name: voice, transcription, speech, computer, browser.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string"}
+      },
+      "required": ["id"]
+    },
+    "QuotaItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1},
+        "hosts": {"type": "array", "items": {"$ref": "#/$defs/Host"}}
+      },
+      "required": ["id", "name"]
+    },
+    "UsageItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1},
+        "hosts": {"type": "array", "items": {"$ref": "#/$defs/Host"}},
+        "direct": {"type": "boolean"},
+        "remote_address": {"$ref": "#/$defs/ID"},
+        "remote_key": {"$ref": "#/$defs/ID"}
+      },
+      "required": ["id", "name"]
+    },
+    "ProviderItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "kind": {"type": "string", "enum": ["launcher", "api"]},
+        "api": {"type": "string", "enum": ["messages", "responses"]},
+        "base_url": {"type": "string", "pattern": "^https?://([^/?#@\\s]*@)?[^/?#@\\s]+([/?#]|$)"},
+        "model": {"type": "string"},
+        "small_model": {"type": "string"},
+        "models": {"type": "array", "items": {"$ref": "#/$defs/ProviderModel"}},
+        "dynamic_models": {"type": "boolean"},
+        "key_hint": {"type": "string"}
+      },
+      "required": ["id", "name", "base_url"]
+    },
+    "ProviderModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"id": {"type": "string", "minLength": 1}, "name": {"type": "string"}},
+      "required": ["id"]
+    },
+    "ModelChannelContributionID": {
+      "type": "string",
+      "x-id": "ModelChannelContributionID",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+      "description": "Identifies one model channel contribution within its extension."
+    },
+    "ModelChannelProtocol": {
+      "type": "string",
+      "enum": ["anthropic_messages", "openai_responses", "openai_chat", "gemini_native"]
+    },
+    "ModelChannelCredentialMode": {
+      "type": "string",
+      "enum": ["hub_managed", "none"]
+    },
+    "ModelChannelAuthMode": {
+      "type": "string",
+      "enum": ["api_key", "bearer"]
+    },
+    "ModelChannelCredential": {
+      "description": "Credential slot metadata for a model channel. Never carries secret values.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"$ref": "#/$defs/ModelChannelCredentialMode"},
+        "required": {"type": "boolean"},
+        "auth": {"$ref": "#/$defs/ModelChannelAuthMode"},
+        "allow_reference": {"type": "boolean"},
+        "key_hint": {"type": "string", "maxLength": 300}
+      },
+      "required": ["mode"]
+    },
+    "ModelChannelStaticEndpoint": {
+      "description": "One static protocol endpoint declared in the manifest for a non-dynamic model channel.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {"$ref": "#/$defs/ModelChannelProtocol"},
+        "base_url": {"type": "string", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+        "api": {"type": "boolean"}
+      },
+      "required": ["protocol"]
+    },
+    "ModelChannelItem": {
+      "description": "A live model channel backed by an extension. Metadata stays synced with the hub while credentials remain sealed on the hub.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ModelChannelContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "description": {"type": "string", "maxLength": 300},
+        "dynamic": {"type": "boolean"},
+        "default_channel_name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"},
+        "protocols": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"$ref": "#/$defs/ModelChannelProtocol"}},
+        "supports_direct_api": {"type": "boolean"},
+        "base_url": {"type": "string", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+        "endpoints": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ModelChannelStaticEndpoint"}},
+        "models": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/ProviderModel"}},
+        "credential": {"$ref": "#/$defs/ModelChannelCredential"},
+        "config_keys": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}},
+        "adopt_launchers": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"}}
+      },
+      "required": ["id", "name", "protocols"]
+    },
+    "APIItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "prefix": {"$ref": "#/$defs/ID"},
+        "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
+        "events": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
+        "receipts": {"type": "array", "items": {"$ref": "#/$defs/APIReceipt"}}
+      },
+      "required": ["id", "prefix"]
+    },
+    "APIReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "method": {"type": "string", "enum": ["POST", "PUT", "PATCH", "DELETE"]},
+        "path": {"type": "string", "pattern": "^/"},
+        "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}
+      },
+      "required": ["method", "path", "kind"]
+    },
+    "AssistantItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "maxLength": 40, "description": "What the extension's contributions list calls it; the id when absent."},
+        "skills": {"type": "array", "items": {"type": "string"}},
+        "instructions": {"type": "string"},
+        "gate": {"type": "string"}
+      },
+      "required": ["id"]
+    },
+    "MCPServerItem": {
+      "description": "An MCP server for the Claude assistant (docs \"MCP servers\"): a command line on the assistant's machine, its tools as mcp__<id>__<tool>. The command reads its own configuration; Persona adds nothing to its environment. Not a shell or an interpreter.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID", "description": "The server's name for the assistant; not persona or persona."},
+        "title": {"type": "string", "maxLength": 40, "description": "What the extension's contributions list calls it; the id when absent."},
+        "command": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "Looked up on PATH, then in ~/bin."},
+        "env": {"type": "string", "pattern": "^PERSONA_[A-Z0-9_]{1,56}$", "description": "A PERSONA_ variable (PERSONA_ read too) that, when set, replaces the lookup: a path, or \"\" / 0 / off / false to leave the server out."},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "requires": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Words `<command> --help` must print; otherwise the server is left out."},
+        "allow": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}, "description": "Tools that run without asking."},
+        "deny": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}, "description": "Tools never callable. Any other tool goes by the conversation's permission mode."}
+      },
+      "required": ["id", "command"]
+    },
+    "MCPToolName": {
+      "type": "string",
+      "x-id": "MCPToolName",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "description": "The tool's name, starting with the extension id without '-' and then '_' (example-notes: examplenotes_find); a letter first, a-z0-9_ only, at most 64 characters."
+    },
+    "MCPToolAccess": {
+      "type": "string",
+      "enum": ["read", "write", "mixed"],
+      "description": "What an assistant tool does: mixed follows write consent and can attest individual read requests; read only reads; write acts on the user's behalf (sends, changes, deletes)."
+    },
+    "MCPToolSensitivity": {
+      "type": "string",
+      "enum": ["normal", "outward", "high"],
+      "description": "The tool's exposure class for the protocol-layer MCP folding policy (#23568). When the field is omitted the class is normal (the code default). normal is an ordinary tool. outward is a tool that sends or writes outside Persona (mail_send, message_send…); it may stay in a fixed core set. high is an S2 tool: privileged execution, credential stores, network/host operations, desktop or device control, or endpoint probing. High tools never enter a fixed core set and are excluded from tools/list, search and call by default in ordinary, Space and coding-Agent conversations unless the owner explicitly allowlists the name in MCP tool visibility; in the main conversation they stay folded and discoverable. Declare high for credential-manager, network-operations, remote-control and endpoint-probing tools; the hub keeps an exact built-in S2 table and never guesses from names."
+    },
+    "MCPToolInputSchema": {
+      "description": "The tool's parameters as a JSON Schema object (type object), at most 16 KB, with no enum the stricter model APIs refuse.",
+      "x-opaque": "A JSON Schema shown to the model; the hub checks its shape at install and never reads its values."
+    },
+    "MCPToolItem": {
+      "description": "A tool the extension gives the assistant, declared in the manifest so the hub reads and checks it at install (docs/extensions/extensions.md \"Assistant tools (`mcp_tools`, #13401)\"). Its id is the tool's name; the program speaks the protocol. Serving the tools comes in later #13401 PRs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/MCPToolName"},
+        "description": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "What the tool does, for the model; translated in l10n's mcp_tools.<name>.description."},
+        "input_schema": {"$ref": "#/$defs/MCPToolInputSchema"},
+        "access": {"$ref": "#/$defs/MCPToolAccess"},
+        "sensitivity": {"$ref": "#/$defs/MCPToolSensitivity"},
+        "audience": {"$ref": "#/$defs/VisibleWriteAudience"},
+        "visible_text_fields": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\[\\])?(\\.[A-Za-z_][A-Za-z0-9_]*(\\[\\])?)*$"
+          },
+          "description": "Argument JSON field paths carrying human-visible prose when audience is human_external (supports top-level, dot-nested and array-wildcard paths)."
+        },
+        "agents": {"type": "boolean", "description": "The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or one under extension dev. Without it only the assistant's conversations get it."}
+      },
+      "required": ["id", "description", "input_schema", "access"]
+    },
+    "PromptSectionContributionID": {
+      "type": "string",
+      "x-id": "PromptSectionContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one prompt section within its extension."
+    },
+    "PromptSectionItem": {
+      "description": "A section of the assistant's instructions, static Markdown in one package file per language (docs/extensions/extensions.md \"Assistant prompt sections (`prompt_sections`, #13401)\"). At most 3 per extension; the manifest and its files are checked at install, and rendering into the assistant's instructions comes in a following #13401 PR.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/PromptSectionContributionID"},
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$"},
+          "additionalProperties": {"type": "string", "pattern": "\\.md$"},
+          "description": "The section's .md file in the package by language (zh-Hans, en, ja); zh-Hans or en is required. Each file is a regular UTF-8 file inside the package and at most 6 KB."
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/MCPToolName"},
+          "description": "Tools of this extension's mcp_tools the section is about: the section is included only while all of them are switched on. Every name must be one of this manifest's mcp_tools."
+        }
+      },
+      "required": ["id", "files"]
+    },
+    "UIItem": {
+      "description": "A place in the apps the extension draws (docs \"UI slots\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40},
+        "placement": {"$ref": "view.schema.json#/$defs/Placement"},
+        "clients": {
+          "description": "Client platforms this UI supports. Omitted inherits the extension's clients; an explicit list can only narrow them.",
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"$ref": "view.schema.json#/$defs/Platform"}
+        },
+        "fallback_ui": {
+          "$ref": "#/$defs/ID",
+          "description": "Full pages only. Another declarative full page in this extension to open when this page is unsupported."
+        },
+        "hosts": {"type": "array", "items": {"$ref": "#/$defs/Host"}, "description": "launcher_section only."},
+        "icon": {"$ref": "view.schema.json#/$defs/NavIcon", "description": "nav_page only."},
+        "icon_color": {"$ref": "view.schema.json#/$defs/Color", "description": "nav_page only: the icon's named color in the sidebar, the same colors as a row's icon_color, drawn only while the owner chose Colored sidebar icons (#10822); without it the icon stays the sidebar's neutral ink."},
+        "opens": {"type": "string", "description": "overview_card, capsule_card and widget only: a nav_page or extension_page of the same extension."},
+        "connector": {"type": "string", "description": "inbox_item only: one of the extension's own connectors."},
+        "families": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "view.schema.json#/$defs/WidgetFamily"}, "description": "widget only (and needed there): the sizes it can be drawn at."},
+        "refresh_minutes": {"type": "integer", "minimum": 15, "maximum": 1440, "description": "widget only: how often the widget is drawn again on its own (30 when not said)."},
+        "group": {"$ref": "#/$defs/UIGroup", "description": "nav_page only: the sidebar group the page goes in unless the user put it elsewhere (#9071). Title translated in l10n's groups."},
+        "web_bundle": {"$ref": "#/$defs/WebBundle", "description": "An optional custom Web page for a full-page placement. A static-only page needs no RPC runtime."},
+        "upload": {"$ref": "#/$defs/UIUpload", "description": "Full pages and side panels only: the files a button of this page (action.upload) may take from the user."}
+      },
+      "required": ["id", "title", "placement"],
+      "anyOf": [
+        {"properties": {"placement": {"const": "widget"}}, "required": ["families"]},
+        {"properties": {"placement": {"not": {"const": "widget"}}}, "not": {"anyOf": [{"required": ["families"]}, {"required": ["refresh_minutes"]}]}}
+      ],
+      "not": {
+        "anyOf": [{"required": ["fallback_ui"]}, {"required": ["web_bundle"]}],
+        "properties": {"placement": {"not": {"enum": ["nav_page", "extension_page", "plugin_page"]}}}
+      }
+    },
+    "UIUpload": {
+      "description": "The files a page takes from the user (docs \"Files from the user\"): the hub refuses any other type, a larger file and more files at once, and hands the rest to ui.action as files.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accept": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": {"type": "string", "pattern": "^\\.[a-z0-9]{1,15}$"}, "description": "File name extensions, lowercase with the dot (\".epub\")."},
+        "max_bytes": {"type": "integer", "minimum": 1, "maximum": 1073741824, "description": "The most one file may be, in bytes (at most 1 GiB)."},
+        "max_files": {"type": "integer", "minimum": 1, "maximum": 20, "description": "The most files one press takes (1 when not said)."}
+      },
+      "required": ["accept", "max_bytes"]
+    },
+    "WebBundleTier": {
+      "description": "Static pages have no data or action bridge. Privileged pages may declare named queries and actions.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["static", "privileged"]
+    },
+    "WebBundle": {
+      "description": "Verified files for a full page, contained in web/<tier>/<page id>/ within the extension package.",
+      "x-limits": {
+        "page_bytes_most": 2097152,
+        "payload_bytes_most": 13631488,
+        "action_bytes_most": 16384,
+        "query_request_bytes_most": 65536,
+        "query_response_bytes_most": 524288
+      },
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tier": {"$ref": "#/$defs/WebBundleTier"},
+        "entry": {"$ref": "#/$defs/WebBundlePath", "pattern": "\\.[hH][tT][mM][lL]?$", "description": "A listed .html or .htm entry relative to the page directory."},
+        "files": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/WebBundleFile"}, "description": "Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed once."},
+        "allowed_actions": {"type": "array", "uniqueItems": true, "items": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"}, "description": "Privileged only. Exact extension action names that the page may request."},
+        "allowed_queries": {"type": "array", "uniqueItems": true, "items": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"}, "description": "Privileged only. Exact read-only queries the page may run without a user gesture."},
+        "action_metadata": {"type": "object", "additionalProperties": {"$ref": "#/$defs/WebBundleActionMetadata"}, "description": "Privileged only. Optional confirmation requirements keyed by allowed action name."}
+      },
+      "required": ["tier", "entry", "files"],
+      "anyOf": [
+        {"properties": {"tier": {"const": "static"}}, "not": {"anyOf": [{"required": ["allowed_actions"]}, {"required": ["allowed_queries"]}, {"required": ["action_metadata"]}]}},
+        {"properties": {"tier": {"const": "privileged"}}}
+      ]
+    },
+    "WebBundleActionMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {"type": "boolean", "description": "Persona asks the user for confirmation before invoking the action."},
+        "destructive": {"type": "boolean", "description": "Persona asks for destructive confirmation before invoking the action."},
+        "verify": {"$ref": "#/$defs/WebBundleVerification"}
+      }
+    },
+    "WebBundleVerification": {
+      "description": "The host must verify this action. Only biometric_or_confirm permits owner confirmation without biometrics.",
+      "type": "string", "x-enum": "closed", "enum": ["biometric", "biometric_or_confirm"]
+    },
+    "WebBundlePath": {
+      "description": "A relative path made of URL-unreserved characters and slash separators. Each segment ends in a character other than a dot.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.~-]*[A-Za-z0-9_~-](?:/[A-Za-z0-9_.~-]*[A-Za-z0-9_~-])*$"
+    },
+    "WebBundleFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"$ref": "#/$defs/WebBundlePath"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "x-go-type": "int64", "minimum": 0, "maximum": 2097152}
+      },
+      "required": ["path", "sha256", "bytes"]
+    },
+    "UIGroup": {
+      "description": "A sidebar group a nav_page names (docs \"UI slots\"): pages of any extension naming the same id share it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40}
+      },
+      "required": ["id", "title"]
+    },
+    "AgentSourceItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"type": "string", "minLength": 1},
+        "providers": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}}
+      },
+      "required": ["id", "name"]
+    },
+    "ChannelItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40},
+        "kind": {"type": "string", "enum": ["im", "mention"]},
+        "connector": {"type": "string"},
+        "bind": {"type": "string", "enum": ["qr", "code", "fields"]},
+        "description": {"type": "string"},
+        "capabilities": {"$ref": "#/$defs/ChannelCapabilities"}
+      },
+      "required": ["id", "name", "kind", "capabilities"]
+    },
+    "ChannelCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "images_in": {"type": "boolean"},
+        "images_out": {"type": "boolean", "description": "It can send pictures: the hub puts an answer's pictures in channel.send's images instead of leaving them as Markdown in the text."},
+        "files_in": {"type": "boolean"},
+        "voice_in": {"type": "boolean"},
+        "format": {"type": "string", "enum": ["markdown", "plain"]},
+        "max_text": {"type": "integer", "minimum": 0},
+        "asks": {"type": "string", "enum": ["none", "text", "buttons"]},
+        "push": {"type": "boolean"},
+        "reply_only": {"type": "boolean", "description": "It only replies to incoming messages or triggers and cannot send unsolicited proactive messages without reply_to; testing checks connectivity instead of calling channel.send."},
+        "typing": {"type": "boolean"},
+        "progress": {"type": "boolean"},
+        "threads": {"type": "boolean"}
+      }
+    },
+    "EventsItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "subscribe": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["assistant.entries.changed", "kb.changed", "kb.forgotten", "inbox.changed", "agent.needs_you", "agent.finished", "agent.changed", "todo.changed", "todo.decision", "leader.changed", "leader.report", "placement.pending", "lark.messages"]}}
+      },
+      "required": ["id", "subscribe"]
+    },
+    "ShortcutItem": {
+      "description": "An action of the extension the system runs (docs \"System placements\"): Shortcuts and Siri on iPhone, Mac and Apple Watch. The hub asks the extension shortcut.run with the values.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40},
+        "description": {"type": "string", "maxLength": 200},
+        "params": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ShortcutParam"}},
+        "ui": {"type": "string", "description": "A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result."}
+      },
+      "required": ["id", "title"]
+    },
+    "ShortcutParam": {
+      "description": "A value the shortcut asks for; it reaches the extension as a string (a toggle's \"true\" / \"false\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 40},
+        "kind": {"$ref": "#/$defs/ShortcutParamKind"},
+        "choices": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"$ref": "view.schema.json#/$defs/Choice"}, "description": "choice only."},
+        "required": {"type": "boolean"}
+      },
+      "required": ["name", "title", "kind"],
+      "anyOf": [
+        {"properties": {"kind": {"const": "choice"}}, "required": ["choices"]},
+        {"properties": {"kind": {"not": {"const": "choice"}}}, "not": {"required": ["choices"]}}
+      ]
+    },
+    "ShortcutParamKind": {"type": "string", "enum": ["text", "number", "toggle", "choice"]}
+  }
+}
