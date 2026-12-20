@@ -1,6 +1,6 @@
 # Gemini Agent（gemini.google.com/agent）接入设计
 
-状态：**读取已实现，发送待实测**。2026-12-20 已通过用户的 Ego 浏览器只读观察真实登录页（界面语言 en，未发送任何消息），已确认的事实写在 `internal/provider/browser/gemini_agent.go` 的 `geminiAgentObserved`。读线程、区分主动推送与回答、定位输入框已实现；发送按钮、停止按钮、运行中状态值、审批提示要**发一条测试消息后实测**，在那之前发送一律拒绝，提供方也不注册。
+状态：**读取和发送已实现，停止和审批不支持，尚未登记为正式提供方**。事实来自 2026-12-20 两次真实登录页观察（用户的 Ego 浏览器，界面语言 en）：一次只读；一次经用户同意发了一条测试消息「Reply with OK only」，只观察，什么都没批准。已确认的事实写在 `internal/provider/browser/gemini_agent.go` 的 `geminiAgentObserved`。停止按钮、审批提示都没观察到，所以不实现，明确报不支持。
 
 ## 1. 现有浏览器接入架构（2026-12，main @ 5abf970）
 
@@ -38,14 +38,29 @@
 
 ## 4. 已实现（本地分支）
 
-- `SiteGeminiAgent`：`gemini_agent`，单会话，入口 `https://gemini.google.com/agent`，槽位 `pac-gemini-agent`。**尚未登记到 `registry.Builtin`**（有单测守着），所以除测试外没有任何路径会用到它。
-- 进入线程：标签页已在该账号的 /agent 就留在原地，否则导航到 `/u/<n>/agent`（未固定账号的旧凭据用 `/agent`），并校验页面登录的是目标 Google 账号；页面不在 /agent（比如被重定向）时报不可用。
-- `verify`：在 /agent 上取到账号 email 且有输入框才算配对成功，账号 ID 为 `gemini_agent:<email>`。
-- `listSessions`：一条主会话「Gemini Agent」，链接指向该账号的 /agent；`CanSend` 跟随「发送相关事实是否已实测」，目前为假。
-- `listMessages`：读线程里最新的 N 个轮次（只读，不点开任何东西）。用户轮 → user，Agent 轮 → assistant；同一请求的用户轮与回答共用 `r_<hex>`，所以消息 ID 记为 `u:<id>` / `a:<id>`；`data-turn-origin="proactive"` 的轮次文本块标 `kind: proactive`；去掉气泡自带按钮的标签行；单轮超过 12000 字符截断并标 truncated。页面不给时间，按页面顺序给 Position。
-- `send`：在发送相关事实实测前一律返回不可用，不会碰浏览器。
-- 单测：地址解析与停留规则、已实测 / 未实测事实、DOM 夹具上各选择器的命中数（且在 /app 录制页上一个都不命中）、夹具 → 消息的映射、页面脚本在 node 桩页面上的行为（顺序、来源、截断、按钮标签过滤、只取最新 N 轮）、生成脚本的 node 语法检查、经 Adapter 的配对 / 列表 / 读取 / 错误码 / 拒绝发送。
-- 夹具 `testdata/gemini/agent-thread.html` 是**按实测属性重建的，不是录制的**（文件头已注明）；发完测试消息后应录制真实页面替换。
+- `SiteGeminiAgent`：`gemini_agent`，单会话，入口 `https://gemini.google.com/agent`，槽位 `pac-gemini-agent`，发送超时与 gemini_tasks 相同（110 秒）。**尚未登记到 `provider.Builtin`**（有单测守着），所以除测试外没有任何路径会用到它，见第 6 节。
+- **进入线程**：标签页已经在该账号的 /agent 就留在原地，否则导航到 `/u/<n>/agent`（未固定账号的旧凭据用 `/agent`），并校验页面登录的是目标 Google 账号。页面不在 /agent（比如被重定向）时报不可用。
+- **`verify`**：在 /agent 上取到账号 email 且页面有输入框才算配对成功，账号 ID 为 `gemini_agent:<email>`。
+- **`listSessions`**：一条主会话「Gemini Agent」，链接指向该账号的 /agent，可发送。
+- **`listMessages`**：读线程里最新的 N 个轮次，只读，不点开任何东西。
+  - 用户轮 → user，Agent 轮 → assistant。消息 ID 记为 `u:<id>` / `a:<id>`，因为同一请求的用户轮和回答共用 `r_<hex>`。
+  - `data-turn-origin="proactive"` 的轮次，文本块标 `kind: proactive`。
+  - 去掉气泡按钮的标签行；单轮超过 12000 字符就截断并标出。
+  - 有 Agent 轮处于 `pending` / `streaming` 时页面状态为 running，否则为 ready。pending 轮次还没有文字，不算消息；streaming 轮次带着已写出的部分，读到 settled 后会更新。
+- **`send`**：
+  1. 页面必须是目标账号的 /agent 且有输入框。有 Agent 轮正在 pending / streaming 时不发（报忙，可重试）。输入框里有用户自己没发的草稿时也不发、不动它（可重试）。
+  2. 点输入框、键入文字。之后必须出现发送按钮 `button[data-test-id="send-button"][type="submit"]`，输入框里也必须正好是这段文字，否则把文字删掉，不发。
+  3. 点发送按钮。不用 Enter 兜底，因为只观察到按钮能发送。
+  4. 用户轮数增加且最新一轮含这段文字，才算已发送。文字还留在输入框里就删掉，算没发出（可重试）。两者都不是时，结果为「不确定是否发出」，核心不会自动重发。
+  5. 已发送后，等新的 Agent 轮变成 `settled`，最多 60 秒，并受整次运行的时限约束。已 settled 的回答随发送结果一起返回（`a:<id>`）；没等到就留给下次读取。
+- **停止、审批**：不实现。`SupportsPendingActions`、`SupportsStart`、`SupportsModels` 均为假。
+- **单测**：
+  - 地址解析与停留规则；已实测 / 未实测的事实。
+  - 选择器在 4 个夹具上的命中数（且在 /app 录制页上一个都不命中）：读线程、输入后（有发送按钮）、pending、streaming。
+  - 夹具 → 消息的映射；读取脚本在 node 桩页面上的行为。
+  - 发送脚本在 node 模拟 /agent 页（`testdata/gemini/agent-sim.mjs`）上的 6 种场景：正常、回答未及时 settled、已有 Agent 轮在跑、有用户草稿、没出现发送按钮、点了没反应。
+  - 生成脚本的 node 语法检查；经适配器的配对、列表、读取、发送结果和各错误码。
+- 4 个夹具 `testdata/gemini/agent-*.html` 都是**按实测属性重建的，不是录制的**（文件头已注明），以后能录到真实页面时应替换。
 
 ## 5. 实测清单与进度
 
@@ -54,14 +69,32 @@
 | `landing` | 已确认 | 停留在 `/agent`，不跳 `/app`；侧栏 New chat 之上有独立的 Agent 入口 |
 | `conversation path` | 已确认 | `/agent` 本身就是唯一线程，未见 `/agent/<id>` |
 | `listed in MaZiqc` | **未确认** | 侧栏没有进行中 / 需要注意 / 准备就绪筛选，只有 Filter 按钮；需在网络面板看这条线程是否出现在 MaZiqc 里，以及读线程用的 RPC 名 |
-| `composer` | 已确认 | `div[contenteditable="true"][data-test-id="prompt-input"][role="textbox"][data-lexical-editor="true"][aria-label="Ask Gemini"]`（Lexical） |
-| `send button` | **待发送一条测试消息后实测** | 输入文字后出现的发送按钮及其可用 / 禁用状态；Lexical 编辑器接受哪种输入方式（键入、粘贴、`insertText`） |
-| `stop button` | **待发送一条测试消息后实测** | 运行中的停止按钮 |
-| `run status` | **待发送一条测试消息后实测** | `data-turn-status` 在运行中、等待用户时的取值（目前只见过 `settled`）；`vega-thinking-header`（"Agent, open activity"）与 `remy-goal-status-badge` 在运行时的变化 |
-| `approval prompt` | **待发送一条测试消息后实测** | Agent 请求批准某一步时的卡片元素与按钮 |
+| `composer` | 已确认 | `div[contenteditable="true"][data-test-id="prompt-input"][role="textbox"][data-lexical-editor="true"][aria-label="Ask Gemini"]`（Lexical）；点击后键盘输入可正常写入 |
+| `send button` | 已确认（发送测试消息） | 输入框为空时只有上传菜单和 Dictate 两个按钮；有文字后出现 `button[data-test-id="send-button"][type="submit"][aria-label="Send message"]`，点击即发出 |
+| `stop button` | **未确认** | pending / streaming 期间每 1.5 秒采样，组合区只有上传和 Dictate，没见到停止类按钮；回复太短，可能只是没采到。需用一条回复较长的消息再看 |
+| `run status` | 已确认（发送测试消息） | 新 Agent 轮的 `data-turn-status`：发送后约 1.5 秒出现即为 `pending`，约 3 秒变 `streaming`，约 7.5 秒变 `settled`；用户触发的回答 `data-turn-origin="user"`，主动推送为 `proactive`；`vega-thinking-header` 全程只有 1 个，无变化 |
+| `approval prompt` | **未确认** | 测试消息没触发；需一条会让 Agent 请求批准的消息（例如加日历），且只观察不批准 |
 | `output` | 已确认 | `div[data-test-id="model-response"][data-testid="vega-assistant-turn-stack"]`，带 `data-turn-id` / `data-turn-origin` / `data-turn-status`；正文链接 `a[data-test-id="inline-prose-link"]` |
 | `observed at` | 已确认 | 2026-12-20，界面语言 en |
 
-另待确认：/agent 与 `/gemini-spark`「使用任务模式委托工作」开关的关系、是否有独立模型选择器、`/usage` 是否单列 Agent 额度、轮次文本的精确容器（目前取整个轮次的可见文字并去掉按钮标签）、Agent 回复里的「Reply to message」是否会生成可续聊的子线程。
+另待确认：
+- /agent 与 `/gemini-spark`「使用任务模式委托工作」开关的关系。
+- 是否有独立的模型选择器；`/usage` 是否单列 Agent 额度。
+- 轮次文本的精确容器：目前取整个轮次的可见文字并去掉按钮标签，用户轮里是否带有「You said」之类的读屏标签。
+- Agent 回复上的「Reply to message」是否会生成可续聊的子线程。
+- 等待用户（Agent 提问或请求批准）时 `data-turn-status` 的取值。
 
-收到发送相关实测后：把对应事实填进 `geminiAgentObserved`，实现 `send`（含停止与审批），录制真实页面替换夹具，再把 `gemini_agent` 登记到 `registry.Builtin` 及名称、头像、工具说明、额度等处，并做真机验收。
+## 6. 登记为正式提供方的影响（待用户决定）
+
+登记就是把 `gemini_agent` 加进 `provider.Builtin`，并在 `internal/providers/providers.go` 里随 ego / Orca 浏览器一起注册。登记后：
+
+- **用户可见**：Ensemble 的账号列表、配对流程里会出现「Gemini Agent」。同一个 Google 账号要单独再配对一次（凭据格式与 gemini_tasks 相同）。配对成功后，这条线程（含 Agent 主动推送的早报、提醒）会同步进 Ensemble。`club_agent_send` 能往 /agent 发消息，确认策略与其他浏览器提供方相同。
+- **浏览器**：每个配对的账号会在那台电脑的浏览器里多开一个常驻标签页（槽位 `pac-gemini-agent`），后台同步会定期读它。发送会占用这个标签页最长约 110 秒。
+- **要一并改的地方**（参照 aistudio 的接线）：`internal/provider/registry.go`、`internal/providers/providers.go`、`internal/names/names.go`、`internal/names/avatar.go`、`internal/core/space.go`（Google 账号前缀）、`internal/extension` 下的 `tools.go`（工具说明与提供方列表）、`browser_pair.go`、`extension.go`、`quota.go`、`problems.go`、`terminal.go`，以及 README 与安装文档。
+- **风险**：
+  - 选择器只来自两次观察，夹具是重建的，不是录制页。
+  - 停止、审批不支持：Agent 请求批准时只能由用户在网页上处理，Ensemble 这边只会看到线程停在那里。
+  - 额度是否与 Gemini 共用未知。
+  - 正式开放前应做一次真机验收：配对、读线程、发一条消息、看主动推送是否同步进来。
+
+建议：先做真机验收（可以在本地临时登记、不提交），通过后再正式登记并开 PR。是否登记、何时登记，由用户决定。
