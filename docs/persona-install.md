@@ -49,6 +49,14 @@ contribution: `terminal_sessions` (`ssh`). The extension's sandbox must be off f
 SSH runner. The Go SDK under `sdk/go` is the copy `scripts/gen/sync-sdk.sh` made from Persona (`sdk/VERSION`), which
 `go.mod` replaces `github.com/nwverse/persona/sdk/go` with until Persona publishes it.
 
+## What 0.7.65 adds
+
+- **Gemini Agent (`gemini_agent`).** The one ongoing thread of a Google account's Gemini Agent
+  (`https://gemini.google.com/agent`), driven through the paired computer's browser on a tab of its own
+  (`pac-gemini-agent`). It reads the thread, including the turns the agent pushes on its own (marked `proactive`), and
+  sends into it; stopping a run and answering the agent's approval prompts stay on the web page. The same Google
+  account is paired for it on its own (account ids `gemini_agent:<email>`). See `docs/gemini-agent.md`.
+
 ## What 0.7.63 and 0.7.64 add
 
 - **Persona terminals on the Remote terminal page.** The interactive web terminal, the computer's own terminal and
