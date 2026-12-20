@@ -107,7 +107,7 @@
       {
         "id": "ssh",
         "title": "账号的 SSH 交互式终端",
-        "description": "在你确认后，在网页里打开连到账号 SSH 目标（含 Grok Bot 沙箱）的实时终端；不保存密码或私钥。",
+        "description": "在你确认后，在网页里打开连到手动配置的 SSH 目标的实时终端；不保存密码或私钥。",
         "max_sessions": 4
       }
     ]

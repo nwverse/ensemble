@@ -23,13 +23,13 @@ import (
 // The interactive WebShell (Persona's terminal_sessions extension point, nwverse/persona#16741): the hub opens a
 // session only after the owner confirmed it on a full device, then relays the owner's keystrokes here and this
 // program's PTY output back to that one connection. A session is a real pseudo-terminal (creack/pty) running ssh or
-// tailscale ssh to the account's saved SSH target, which for Grok Bot is its cloud sandbox. Nothing here stores a
+// tailscale ssh to the account's saved SSH target. Nothing here stores a
 // password or key: the login uses the computer's own ssh keys or Tailscale identity, or the owner types it into the PTY.
 
 const (
 	// WebShellContribution is the terminal_sessions contribution id in persona-extension.json.
 	WebShellContribution = "ssh"
-	// webShellTargetPrefix starts a session target: "acct.<account id>".
+	// webShellTargetPrefix starts a session target: "acct.<account id>.<destination digest>".
 	webShellTargetPrefix = "acct."
 	// webShellMaxSessions matches the hub's per-extension cap (and the manifest's max_sessions).
 	webShellMaxSessions = 4
@@ -40,12 +40,14 @@ const (
 )
 
 // webShellTarget is the terminal target of an account's interactive shell.
-func webShellTarget(accountID string) string { return webShellTargetPrefix + accountID }
+func webShellTarget(accountID string, t core.SSHTarget) string {
+	return webShellTargetPrefix + accountID + "." + commandDigest("webshell", t.Target, core.NormalizeTransport(t.Transport), accountID)
+}
 
 // webShellOpenLink is the persona:// link a full extension page puts on a row to open that account's shell; the app
 // asks the owner before it opens.
-func webShellOpenLink(accountID string) string {
-	return "persona://ext-terminal/" + ID + "/" + webShellTarget(accountID)
+func webShellOpenLink(accountID string, t core.SSHTarget) string {
+	return "persona://ext-terminal/" + ID + "/" + webShellTarget(accountID, t)
 }
 
 // webShellHub is the part of *ext.Hub a session talks to (tests use a recorder).
@@ -72,6 +74,7 @@ type webShells struct {
 type webShell struct {
 	id        string
 	accountID string
+	target    string
 	f         *os.File
 	cmd       *exec.Cmd
 	wmu       sync.Mutex // orders writes to the PTY
@@ -100,6 +103,9 @@ func newWebShells(club *core.Club, hub func() *ext.Hub) *webShells {
 		if err != nil {
 			return webShellAccount{}, err
 		}
+		if a.Status != protocol.AccountActive {
+			return webShellAccount{}, &ext.Error{Code: "unavailable", Message: "account inactive"}
+		}
 		target, ok, err := space.AccountSSHTarget(ctx, accountID)
 		if err != nil {
 			return webShellAccount{}, err
@@ -107,18 +113,9 @@ func newWebShells(club *core.Club, hub func() *ext.Hub) *webShells {
 		if !ok {
 			return webShellAccount{}, &ext.Error{Code: "no_ssh_target", Message: "this account has no saved SSH target"}
 		}
-		return webShellAccount{Target: target, Title: webShellTitle(a), Provider: a.Provider}, nil
+		return webShellAccount{Target: target, Title: accountName(a) + " · " + target.Target, Provider: a.Provider}, nil
 	}
 	return w
-}
-
-// webShellTitle names a session in the terminal's header: the account, and "sandbox" for Grok Bot.
-func webShellTitle(a protocol.Account) string {
-	name := accountName(a)
-	if a.Provider == grokBot {
-		return name + " · sandbox"
-	}
-	return name
 }
 
 // webShellArgv is the interactive login for an SSH target: ssh with a forced TTY and no remote command (the remote
@@ -150,7 +147,8 @@ func (w *webShells) handler() ext.Handler { return ext.HandleTerminal(w) }
 
 // Open starts the account's shell in a new PTY. Its process outlives the call (it is not bound to ctx).
 func (w *webShells) Open(ctx context.Context, p wire.TerminalOpenParams) (wire.TerminalOpenResult, error) {
-	accountID, ok := strings.CutPrefix(p.Target, webShellTargetPrefix)
+	raw, ok := strings.CutPrefix(p.Target, webShellTargetPrefix)
+	accountID, _, _ := strings.Cut(raw, ".")
 	if !ok || !core.ValidAccountID(accountID) {
 		return wire.TerminalOpenResult{}, &ext.Error{Code: "invalid_target", Message: "unknown terminal target"}
 	}
@@ -164,6 +162,9 @@ func (w *webShells) Open(ctx context.Context, p wire.TerminalOpenParams) (wire.T
 	acct, err := w.resolve(ctx, accountID)
 	if err != nil {
 		return wire.TerminalOpenResult{}, err
+	}
+	if p.Target != webShellTarget(accountID, acct.Target) {
+		return wire.TerminalOpenResult{}, &ext.Error{Code: "invalid_target", Message: "destination changed; reopen terminal page"}
 	}
 	argv, err := w.argv(acct.Target)
 	if err != nil {
@@ -179,7 +180,7 @@ func (w *webShells) Open(ctx context.Context, p wire.TerminalOpenParams) (wire.T
 		w.mu.Unlock()
 		return wire.TerminalOpenResult{}, &ext.Error{Code: "too_many_sessions", Message: fmt.Sprintf("at most %d terminals at once", webShellMaxSessions)}
 	}
-	s := &webShell{id: id, accountID: accountID, closing: make(chan struct{}), done: make(chan struct{})}
+	s := &webShell{id: id, accountID: accountID, target: p.Target, closing: make(chan struct{}), done: make(chan struct{})}
 	w.open[id] = s // reserved before the process starts, so a concurrent open cannot pass the cap
 	w.mu.Unlock()
 
@@ -190,9 +191,35 @@ func (w *webShells) Open(ctx context.Context, p wire.TerminalOpenParams) (wire.T
 		w.drop(id)
 		return wire.TerminalOpenResult{}, &ext.Error{Code: "start_failed", Message: "could not start " + argv[0] + ": " + err.Error()}
 	}
+	w.mu.Lock()
 	s.f, s.cmd = f, cmd
+	w.mu.Unlock()
 	go w.pump(hub, s)
+	go w.watchAccess(s)
 	return wire.TerminalOpenResult{SessionID: p.SessionID, Title: acct.Title}, nil
+}
+
+// Recheck idle sessions too, so removing the account or clearing the
+// destination also closes a terminal that receives output but no keystrokes.
+func (w *webShells) watchAccess(s *webShell) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-s.closing:
+			return
+		case <-tick.C:
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			account, err := w.resolve(ctx, s.accountID)
+			cancel()
+			if err != nil || s.target != webShellTarget(s.accountID, account.Target) {
+				s.hangUp()
+				return
+			}
+		}
+	}
 }
 
 // pump sends the PTY's output to the hub in order until the process ends, then says the session closed.
@@ -248,10 +275,15 @@ func (w *webShells) drop(id string) {
 	w.mu.Unlock()
 }
 
-func (w *webShells) Input(_ context.Context, sessionID string, data []byte) error {
+func (w *webShells) Input(ctx context.Context, sessionID string, data []byte) error {
 	s, ok := w.get(sessionID)
 	if !ok {
 		return &ext.Error{Code: "not_found", Message: "terminal session not found"}
+	}
+	acct, err := w.resolve(ctx, s.accountID)
+	if err != nil || s.target != webShellTarget(s.accountID, acct.Target) {
+		s.hangUp()
+		return &ext.Error{Code: "closed", Message: "account or destination changed"}
 	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()

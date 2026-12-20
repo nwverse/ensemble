@@ -30,14 +30,13 @@ codes, every page drawable), run `scripts/persona-test.sh` with a `personad` on 
 A Persona hub that offers the `terminal_sessions` extension point gives the Remote terminal page three entries in
 place of the old list of blockers. Each one only appears as far as the hub supports it; an older hub keeps the page as
 it was and says Persona needs an update.
-- **Interactive web terminal.** For an account with a saved SSH target (Grok Bot: its cloud sandbox), a row opens
-  `persona://ext-terminal/personal-agent-club/acct.<account>`. The app asks the owner first, then the program runs
+- **Interactive web terminal.** For an account with a saved SSH target (independent of the cloud task), a row opens
+  `persona://ext-terminal/personal-agent-club/acct.<account>.<destination-digest>`. The app asks the owner first, then the program runs
   `ssh -tt` (or `tailscale ssh`) to that target in a real pseudo-terminal (`creack/pty`, `internal/extension/webshell_pty.go`)
   and the hub relays keystrokes and output to that one full device. Full-screen programs work; resizing reaches the
   remote side; closing hangs up the shell. At most four at once. No password or key is stored: the login uses this
   computer's own keys or Tailscale identity, or the owner types it into the terminal.
-- **The computer's own terminal.** For the Persona computer an account works on (the one its browser runs on, or its
-  cloud computer once paired), a row opens `persona://terminal/<machine>`; after the owner confirms, Persona opens its
+- **The computer's own terminal.** For the Persona computer an account works on (the browser host on the account page, or a confirmed Link machine on the cloud session page), a row opens `persona://terminal/<machine>`; after the owner confirms, Persona opens its
   own Terminal page for that computer. Nothing passes through Ensemble.
 - **One command on the computer without SSH (`machines.exec`).** A command field sends one bounded command (at most
   30 seconds, 16 KB of output) to Persona, which shows the owner an approval card on the phone and runs it on that
@@ -978,8 +977,8 @@ access to settings pages. No new permission, network entry or setting.
 
 Remote terminal & shell entry for each account:
 - Every account detail page adds a **远端终端与命令行** entry opening its environment and terminal view.
-- SSH-reachable environments (such as **Muse** cloud VMs and **Grok Bot** sandboxes) support saving a non-secret SSH / Tailscale SSH target (no passwords or private keys ever stored), running a fixed read-only status probe (`uname -srm && uptime`), and running commands only after explicit two-step staging + confirmation (`20 s` timeout, `16 KB` output cap, ANSI/control stripping).
-- **Grok Bot** reads cloud sandbox run state read-only via `SandBoxService/GetSandBoxRunState` without waking a sleeping sandbox, and both **Muse** and **Grok Bot** also offer a two-step confirmed chat-assisted sandbox runner (respecting the quota exhaustion guard) when SSH is not configured.
+- Independently authorized SSH environments support saving a non-secret SSH / Tailscale SSH target (no passwords or private keys ever stored), running a fixed read-only status probe (`uname -srm && uptime`), and running commands only after explicit two-step staging + confirmation (`20 s` timeout, `16 KB` output cap, ANSI/control stripping).
+- **Grok Bot** reads cloud sandbox run state read-only via `SandBoxService/GetSandBoxRunState` without waking a sleeping sandbox. The current candidate disables both providers’ legacy chat command paths.
 - Hosted web/API services without a shell (**Claude Duet**, **ChatGPT Dots**, **Gemini**, **Manus**, **Groq**, **muse2api**) clearly report that no direct terminal is available and document the Persona core interfaces needed for native/embedded webshell support (`nwverse/persona#16741`).
 
 No new permissions or configuration fields are added.

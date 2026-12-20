@@ -24,7 +24,7 @@ import (
 //   - machines.exec: one bounded command on that computer, which Persona runs only after the owner approves its
 //     card on the phone (and audits); used when there is no SSH target;
 //   - the interactive WebShell (persona://ext-terminal/...): a real PTY this program runs over ssh / tailscale ssh to
-//     the account's SSH target, the Grok Bot sandbox included (webshell_pty.go).
+//     the account's explicitly configured SSH target (webshell_pty.go).
 
 const (
 	actTermMachineExec = "term_machine_exec"
@@ -77,7 +77,7 @@ type termComputer struct {
 }
 
 // termComputers are the account's Persona computers the hub knows and the owner confirmed: the one its browser runs
-// on, and its cloud computer once paired (Grok Bot's sandbox, Muse's cloud computer).
+// on, plus a synthetic machine for demo fixtures. Task machines are shown separately.
 func (a *accounts) termComputers(ctx context.Context, space *core.Space, acct protocol.Account) []termComputer {
 	var out []termComputer
 	add := func(id, kind, label string) {
@@ -88,7 +88,7 @@ func (a *accounts) termComputers(ctx context.Context, space *core.Space, acct pr
 		if !ok || !st.Exists || st.Pending {
 			return
 		}
-		out = append(out, termComputer{ID: id, Label: firstNonBlank(st.Name, label, id), Kind: kind, Online: st.Online})
+		out = append(out, termComputer{ID: id, Label: firstNonBlank(st.Name, label, id), Kind: kind, Online: st.Online && st.NodeOnline && st.Error == ""})
 	}
 	if space != nil {
 		if mid, _ := space.AccountMachine(ctx, acct.AccountID); mid != "" {
@@ -120,34 +120,35 @@ func (a *accounts) terminalPersonaSections(ctx context.Context, l lang, space *c
 	caps := a.hubCaps()
 	var sections []wire.Section
 
-	// Interactive WebShell: a live PTY to the SSH target (for Grok Bot, its sandbox).
+	// Interactive WebShell: a live PTY to the SSH target.
 	if hasSSH {
-		title := l.t("打开交互式终端", "Open interactive terminal")
-		if acct.Provider == grokBot {
-			title = l.t("打开 Grok Bot 沙箱的交互式终端", "Open the Grok Bot sandbox terminal")
-		}
+		title := l.t("打开交互式终端", "Open interactive terminal") + " · " + saved.Target
 		row := wire.Component{
 			Type:     "row",
 			Key:      "webshell-open",
 			Icon:     "code",
 			Title:    title,
-			Subtitle: fmt.Sprintf(l.t("经 %s 连到 %s：可以用 vim、top 等全屏程序。打开前 Persona 会先问你。", "Over %s to %s: full-screen programs like vim and top work. Persona asks you before it opens."), transportLabel(saved.Transport), saved.Target),
+			Subtitle: fmt.Sprintf(l.t("%s · %s。请核对目标，可能与任务机器不同。", "%s · %s. Verify authorization. This may differ from the task computer."), transportLabel(saved.Transport), accountTitle(l, acct)),
 		}
 		if caps.TerminalSessions {
-			row.Action = &wire.Action{ID: "webshell", Open: webShellOpenLink(acct.AccountID)}
-			row.Badge = &wire.Badge{Text: l.t("实时", "Live"), Tone: wire.TonePositive}
+			targetID := webShellTarget(acct.AccountID, saved)
+			row.Subtitle += " · " + l.t("核对编号末 8 位 ", "Check last 8 characters ") + targetID[len(targetID)-8:]
+			row.Action = &wire.Action{ID: "webshell", Open: webShellOpenLink(acct.AccountID, saved)}
+			row.Badge = &wire.Badge{Text: l.t("需确认", "Confirm first"), Tone: wire.TonePositive}
 		} else {
 			row.Badge = &wire.Badge{Text: l.t("需更新 Persona", "Update Persona"), Tone: wire.ToneNeutral}
 			row.Subtitle = l.t("你的 Persona 还不支持扩展的交互式终端；更新 Persona 后这里就能直接打开。", "Your Persona does not support extension terminals yet; update it to open one here.")
 		}
 		sections = append(sections, wire.Section{
-			Title: l.t("交互式网页终端", "Interactive web terminal"),
-			Footer: l.t("终端只在你确认后、在你这台设备上打开；输入和输出只在这台设备和这个扩展之间传，不会经过 Persona 助手，也不保存密码或私钥。",
-				"The terminal opens only on your device after you confirm; keystrokes and output stay between that device and this extension, never the assistant, and no password or key is stored."),
-			Items: []wire.Component{row},
+			Title:  l.t("交互式网页终端", "Interactive web terminal") + " · WebShell",
+			Footer: l.t("确认后新建 SSH 会话，以远端登录用户权限直接执行输入，不逐条审批。输入 exit 退出。关闭会断开连接，重开需重新确认，不恢复上次会话。后台进程可能继续运行。", "Confirmation opens a new SSH session. Input runs as the remote login user without per-command approval. Type exit to quit. Closing disconnects. Reopen and confirm for a new session. Background jobs may continue."),
+			Items:  []wire.Component{row},
 		})
 	}
 
+	if !hasSSH && taskProvider(acct.Provider) {
+		sections = append(sections, wire.Section{Title: "WebShell", Items: []wire.Component{{Type: "text", Text: l.t("尚无 SSH 目标。只使用自己获准的地址，或回到原应用及 Persona「机器」页。", "No SSH destination. Use only an authorized address, the original app or Persona Machines.")}}})
+	}
 	computers := a.termComputers(ctx, space, acct)
 	if len(computers) == 0 {
 		return sections

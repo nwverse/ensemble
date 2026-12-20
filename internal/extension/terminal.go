@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 
@@ -53,8 +52,8 @@ const (
 	valTermDigest = "digest"
 	valTermPreset = "preset"
 
-	termModeSSH      = "ssh"
-	termModeChat     = "chat"
+	termModeSSH = "ssh"
+
 	termModeComputer = "computer"
 
 	providerGemini         = "gemini_tasks"
@@ -203,7 +202,7 @@ func capTerminalOutput(s string, maxBytes int) (string, bool) {
 }
 
 type stagedCommand struct {
-	Mode      string // termModeSSH | termModeChat | termModeComputer
+	Mode      string // termModeSSH | termModeComputer
 	Target    string
 	Transport string
 	Command   string
@@ -392,11 +391,6 @@ func sshCapableProvider(prov string) bool {
 	return prov == providerMuse || prov == grokBot || prov == echo.Name
 }
 
-// chatShellSupported reports whether the agent itself has a sandbox where it can run commands sent in chat.
-func chatShellSupported(prov string) bool {
-	return prov == providerMuse || prov == grokBot
-}
-
 func commandDigest(mode, target, transport, cmd string) string {
 	h := sha256.Sum256([]byte(mode + "\x00" + target + "\x00" + transport + "\x00" + cmd))
 	return hex.EncodeToString(h[:12])
@@ -429,13 +423,10 @@ func (a *accounts) terminalEntrySection(ctx context.Context, l lang, at string, 
 	switch {
 	case hasSSH:
 		badge = &wire.Badge{Text: l.t("已配 SSH", "SSH ready"), Tone: wire.TonePositive}
-		sub = l.t("已配置 "+saved.Target+"：可做只读状态检查，以及经二次确认执行命令。", "Configured "+saved.Target+": read-only status check and confirmed command runner.")
-	case acct.Provider == providerMuse:
-		badge = &wire.Badge{Text: l.t("可配 SSH", "SSH available"), Tone: wire.TonePositive}
-		sub = l.t("Muse 网页「云电脑」页只是静态快照；可在这里填 SSH 地址或经确认让它在沙箱里执行命令。", "Muse's cloud-computer page is a static snapshot; add SSH here or run confirmed commands via chat.")
-	case acct.Provider == grokBot:
-		badge = &wire.Badge{Text: l.t("云端沙箱", "Cloud sandbox"), Tone: wire.TonePositive}
-		sub = l.t("可只读查看沙箱运行状态、配置 SSH，或经确认让它在沙箱里执行命令。", "Check read-only sandbox state, configure SSH, or run confirmed commands via chat.")
+		sub = l.t("WebShell 目标 "+saved.Target+"。独立 SSH 连接，请先核对地址。", "WebShell destination "+saved.Target+". Verify this separate SSH connection first.")
+	case taskProvider(acct.Provider):
+		badge = &wire.Badge{Text: l.t("独立连接", "Separate connection"), Tone: wire.ToneNeutral}
+		sub = l.t("WebShell 只连接你另行配置的 SSH 地址。没有授权地址时请在原应用或 Persona「机器」页查看。", "WebShell uses a separately configured SSH destination. Without an authorized address, use the original app or Persona Machines.")
 	case acct.Provider == providerGemini:
 		badge = &wire.Badge{Text: l.t("云电脑", "Cloud computer"), Tone: wire.TonePositive}
 		sub = l.t("可只读查看任务模式与远程计算机联网状态，或经二次确认在独立云电脑会话里执行命令。", "Check read-only task mode and remote computer internet access, or run confirmed commands in a dedicated task session.")
@@ -480,8 +471,18 @@ func (a *accounts) terminalView(ctx context.Context, r *ext.UIRequest, l lang, s
 	clk := a.clock(r)
 	now := a.club.Now()
 	v := &wire.View{Title: accountTitle(l, acct) + l.t(" · 远端终端", " · Terminal")}
+	if acct.Status != protocol.AccountActive {
+		v.Sections = []wire.Section{{Items: []wire.Component{{Type: "text", Text: l.t("账号不可用，请先恢复授权。", "Restore account access first.")}}}}
+		return v
+	}
 	var sections []wire.Section
 
+	// Put interactive access before configuration, command forms and history.
+	persona := a.terminalPersonaSections(ctx, l, space, acct, saved, hasSSH)
+	if hasSSH && len(persona) > 0 {
+		sections = append(sections, persona[0])
+		persona = persona[1:]
+	}
 	// Section 1: Environment & read-only status.
 	envItems := a.terminalEnvItems(ctx, l, space, acct, saved, hasSSH, clk)
 	sections = append(sections, wire.Section{
@@ -543,11 +544,6 @@ func (a *accounts) terminalView(ctx context.Context, r *ext.UIRequest, l lang, s
 		sections = append(sections, a.terminalSSHRunnerSection(l, acct, saved, staged, hasStaged, clk))
 	}
 
-	// Section 4: Chat-assisted sandbox runner for Muse / Grok Bot (works even without SSH).
-	if chatShellSupported(acct.Provider) {
-		sections = append(sections, a.terminalChatRunnerSection(l, acct, staged, hasStaged, now))
-	}
-
 	// Section 4b: Gemini remote computer WebShell runner (dedicated task-mode conversation, isolated from main chat).
 	if acct.Provider == providerGemini {
 		sections = append(sections, a.terminalComputerRunnerSection(l, acct, staged, hasStaged, now))
@@ -592,11 +588,7 @@ func (a *accounts) terminalView(ctx context.Context, r *ext.UIRequest, l lang, s
 		})
 	}
 
-	// Section 6: Persona's own terminal entries (nwverse/persona#16741): the interactive WebShell, the computer's
-	// native terminal, and machines.exec (webshell.go).
-	sections = append(sections, a.terminalPersonaSections(ctx, l, space, acct, saved, hasSSH)...)
-
-	v.Sections = sections
+	v.Sections = append(sections, persona...)
 	return v
 }
 
@@ -608,15 +600,14 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 			Type:     "row",
 			Title:    l.t("环境类型", "Environment"),
 			Value:    l.t("Muse 云端电脑", "Muse cloud computer"),
-			Subtitle: l.t("muse.ai 侧栏「云电脑」页只是静态配置快照，不能在上面敲命令。两条真实路径：在下方填入 SSH / Tailscale 地址直接连接，或经确认让 Muse 在沙箱里代为执行。", "Muse's cloud-computer page is a static snapshot, not an interactive shell. Two real paths: configure SSH / Tailscale below, or confirm a chat command for Muse to run in its sandbox."),
-			Badge:    &wire.Badge{Text: l.t("支持 SSH", "SSH capable"), Tone: wire.TonePositive},
+			Subtitle: l.t("云电脑页面的静态配置快照不能验证当前运行状态。请在 Muse 核对原任务。", "A static snapshot cannot establish live state. Verify the original task in Muse."),
 		})
 	case grokBot:
 		items = append(items, wire.Component{
 			Type:     "row",
 			Title:    l.t("环境类型", "Environment"),
 			Value:    l.t("Grok Bot 云端沙箱", "Grok Bot cloud sandbox"),
-			Subtitle: l.t("Grok Bot 桌面端的图形终端通过每个沙箱独立的动态令牌隧道连接（独立终端与图形端口），扩展沙箱外网白名单与声明式页面暂不能直接嵌入该隧道；这里提供只读沙箱状态、SSH 入口与对话委托执行。", "Grok Bot's desktop terminal uses per-sandbox dynamic tunnel tokens and live PTY/noVNC ports that extension pages cannot embed yet; read-only sandbox state, SSH, and confirmed chat execution are available here."),
+			Subtitle: l.t("这里仅显示账号沙箱状态。请在 Grok Bot 核对原任务，手动配置的 SSH 地址可能指向另一台机器。", "Only account sandbox state is shown. Check the task in Grok Bot. A saved SSH destination may be a different computer."),
 			Badge:    &wire.Badge{Text: l.t("云端沙箱", "Cloud sandbox"), Tone: wire.ToneNeutral},
 		})
 		if space != nil {
@@ -955,68 +946,6 @@ func (a *accounts) terminalSSHRunnerSection(l lang, acct protocol.Account, saved
 	}
 }
 
-func (a *accounts) terminalChatRunnerSection(l lang, acct protocol.Account, staged stagedCommand, hasStaged bool, now time.Time) wire.Section {
-	var items []wire.Component
-	exhaustedNote := ""
-	if blocked, _ := quotaExhaustedActive(acct.Quota, now.UnixMilli()); blocked {
-		exhaustedNote = l.t("注意：这个账号当前额度已用完，发送前会被提示拦截。", "Note: this account is currently out of allowance and sending will be blocked. ")
-		items = append(items, wire.Component{
-			Type:     "row",
-			Icon:     "warning",
-			Title:    l.t("当前额度已用完", "Allowance used up"),
-			Subtitle: l.t("通过对话委托执行会消耗额度，当前会被拦截；请等恢复后或改用上面的 SSH 入口。", "Chat-assisted execution uses account allowance and is currently blocked; wait for reset or use SSH above."),
-			Badge:    &wire.Badge{Text: l.t("额度用完", "Used up"), Tone: wire.ToneDanger},
-		})
-	}
-	if hasStaged && staged.Mode == termModeChat {
-		items = append(items,
-			wire.Component{
-				Type:     "row",
-				Icon:     "warning",
-				Title:    l.t("待确认发送给助手执行的命令", "Command ready to send to agent chat"),
-				Subtitle: l.t("确认后会发到它的主对话，请它在其沙箱里执行并贴回输出。", "Confirming sends this request to its main chat so it runs the command in its sandbox and replies."),
-				Badge:    &wire.Badge{Text: l.t("待确认", "Confirm"), Tone: wire.ToneCaution},
-			},
-			wire.Component{Type: "code", Language: "sh", Text: staged.Command},
-			wire.Component{
-				Type:  "button",
-				Title: l.t("确认发给助手执行", "Confirm and send to chat"),
-				Action: &wire.Action{
-					ID:     actTermChatSend,
-					Values: map[string]string{valTermDigest: staged.Digest},
-					Confirm: exhaustedNote + l.t("确认把这条命令发到「"+accountTitle(l, acct)+"」的主对话里让它执行？\n\n"+staged.Command,
-						"Send this command to "+accountTitle(l, acct)+"'s main chat to run in its sandbox?\n\n"+staged.Command),
-				},
-			},
-			wire.Component{
-				Type:   "button",
-				Title:  l.t("取消", "Cancel"),
-				Action: &wire.Action{ID: actTermCancel},
-			},
-		)
-	}
-	items = append(items,
-		wire.Component{
-			Type:        "field",
-			Name:        fieldTermChatCmd,
-			Label:       l.t("让助手在沙箱里执行的命令", "Command for agent sandbox"),
-			Kind:        wire.FieldKindText,
-			Placeholder: l.t("例如 uname -a && df -h", "e.g. uname -a && df -h"),
-		},
-		wire.Component{
-			Type:   "button",
-			Title:  l.t("准备发给助手（下一步确认）", "Stage for agent chat (confirm next)"),
-			Action: &wire.Action{ID: actTermChatStage, Submit: true},
-		},
-	)
-	return wire.Section{
-		Title: l.t("通过对话在沙箱执行（无需 SSH）", "Run in sandbox via chat (no SSH needed)"),
-		Footer: l.t("如果没有配 SSH，也可以经确认后把命令发到这个助手的主对话，由它在自己的沙箱里执行后回复输出。",
-			"Without SSH, you can still confirm and send a command to this agent's main chat to run inside its sandbox."),
-		Items: items,
-	}
-}
-
 func isGeminiComputerPreset(cmd string) bool {
 	switch strings.TrimSpace(cmd) {
 	case geminiPresetSystem, geminiPresetListDir, geminiPresetRuntimes:
@@ -1112,6 +1041,9 @@ func (a *accounts) handleTerminalAction(ctx context.Context, r *ext.UIRequest, l
 	acct, err := a.account(ctx, st.Account)
 	if err != nil {
 		return failed(err, "")
+	}
+	if acct.Status != protocol.AccountActive && r.Action != actTermClearSSH {
+		return refuse(l.t("账号不可用，请先恢复授权。", "Restore account access first."))
 	}
 	now := a.club.Now()
 	switch r.Action {
@@ -1236,65 +1168,8 @@ func (a *accounts) handleTerminalAction(ctx context.Context, r *ext.UIRequest, l
 		}
 		return done(l.t("命令已执行完成（退出码 0）", "Command finished (exit 0)"))
 
-	case actTermChatStage:
-		if !chatShellSupported(acct.Provider) {
-			return refuse(l.t("这个服务不支持在对话里执行沙箱命令。", "This service does not support running sandbox commands via chat."))
-		}
-		cmd, cerr := validateTerminalCommand(r.Values[fieldTermChatCmd])
-		if cerr != nil {
-			return refuse(commandValidationWords(l, cerr))
-		}
-		digest := commandDigest(termModeChat, acct.AccountID, "", cmd)
-		a.term().putStaged(acct.AccountID, stagedCommand{
-			Mode:     termModeChat,
-			Target:   acct.AccountID,
-			Command:  cmd,
-			Digest:   digest,
-			StagedAt: now,
-		})
-		return done(l.t("已准备好命令，请核对后点「确认发给助手执行」", "Command staged; review it and tap Confirm and send to chat"))
-
-	case actTermChatSend:
-		if !chatShellSupported(acct.Provider) {
-			return refuse(l.t("这个服务不支持在对话里执行沙箱命令。", "This service does not support running sandbox commands via chat."))
-		}
-		if err := exhausted(acct.Quota, now.UnixMilli()); err != nil {
-			return failed(err, "")
-		}
-		sc, ok := a.term().popStaged(acct.AccountID, termModeChat, r.Values[valTermDigest], now)
-		if !ok {
-			return refuse(l.t("待确认命令已过期或已变动，请重新准备后再确认发送。", "Staged command expired or changed; stage it again before confirming."))
-		}
-		sessionKey, err := takeoverSessionKey(ctx, space, acct.AccountID)
-		if err != nil {
-			return failed(err, "")
-		}
-		prompt := "请在你的沙箱终端里执行下面这条命令，并原样返回退出码与输出（不要擅自改动命令）：\n```sh\n" + sc.Command + "\n```"
-		msg, err := space.Send(ctx, protocol.SendParams{
-			SessionKey: sessionKey,
-			ClientID:   uuid.NewString(),
-			Text:       prompt,
-		})
-		if err != nil {
-			return failed(err, "")
-		}
-		if msg.Local != nil {
-			switch msg.Local.Status {
-			case protocol.LocalFailed:
-				words := l.t("没有发出去", "Not sent")
-				if msg.Local.Error != "" {
-					words += l.t("：", ": ") + (&tools{club: a.club, browser: a.browser}).problemWords(ctx, space, acct.AccountID, msg.Local.Error)
-				}
-				return refuse(words)
-			case protocol.LocalUnconfirmed:
-				st.Note = l.t("命令可能已经发给助手，但尚未得到对方确认；请先到对话里查看，不要直接重发。",
-					"Command may have been delivered but was not confirmed; check the chat before retrying.")
-				st.NoteTone = wire.ToneCaution
-				return &wire.ActionResult{View: a.view(ctx, r, st), Toast: st.Note}, nil
-			}
-		}
-		return done(l.t("已发到主对话让它执行，稍后在对话里查看输出", "Sent to the agent's main chat; check the chat for its output"))
-
+	case actTermChatStage, actTermChatSend:
+		return refuse(l.t("无法核实任务机器，已停用对话代执行。", "Chat execution disabled because the task target cannot be verified."))
 	case actTermCancel:
 		a.term().clearStaged(acct.AccountID)
 		return done(l.t("已取消待执行命令", "Canceled staged command"))
@@ -1501,7 +1376,7 @@ func (a *accounts) machineState(ctx context.Context, mid string) (machineStatusR
 	if err := hub.Call(ctx, methodMachinesStatus, machineStatusParams{MachineID: mid}, &st); err != nil {
 		return machineStatusResult{}, false
 	}
-	return st, true
+	return st, st.MachineID == mid
 }
 
 func (a *accounts) browserMachineLabel(ctx context.Context, space *core.Space, acct protocol.Account) string {

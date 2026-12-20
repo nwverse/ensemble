@@ -2,384 +2,128 @@ package extension
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
-	"github.com/nwverse/persona/sdk/go/wire"
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider/echo"
+	"github.com/nwverse/ensemble/internal/store"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const (
-	providerMuse = "muse"
-
-	methodMachinesPairLink = "machines.pair_link"
-	methodMachinesStatus   = "machines.status"
+	providerMuse         = "muse"
+	methodMachinesStatus = "machines.status"
 )
 
-type machinePairLinkParams struct {
-	MachineID string `json:"machine_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	OS        string `json:"os,omitempty"`
-	Icon      string `json:"icon,omitempty"`
-}
+type machineStatusParams = wire.MachinesStatusParams
+type machineStatusResult = wire.MachinesStatusResult
 
-type machinePairLinkResult struct {
-	MachineID    string    `json:"machine_id"`
-	Name         string    `json:"name"`
-	Link         string    `json:"link"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	Pending      bool      `json:"pending"`
-	InstallLinux string    `json:"install_linux,omitempty"`
-}
+// Account-only lookup is confined to the demo. Real cloud sessions never
+// inherit an account's old machine or a browser host as their task computer.
+func takeoverSupported(p string) bool                { return p == echo.Name }
+func takeoverMachineID(acct protocol.Account) string { return "pac-echo-" + acct.AccountID }
 
-type machineStatusParams struct {
-	MachineID string `json:"machine_id"`
-}
+func taskProvider(p string) bool { return p == grokBot || p == providerMuse }
 
-type machineStatusResult struct {
-	MachineID  string     `json:"machine_id"`
-	Name       string     `json:"name,omitempty"`
-	Exists     bool       `json:"exists"`
-	Online     bool       `json:"online"`
-	NodeOnline bool       `json:"node_online"`
-	Pending    bool       `json:"pending"`
-	LastSeen   *time.Time `json:"last_seen,omitempty"`
-	Error      string     `json:"error,omitempty"`
-}
-
-func takeoverSupported(provider string) bool {
-	switch provider {
-	case grokBot, providerMuse, echo.Name:
-		return true
-	default:
-		return false
+// A routing hint for the owner's Machines page, never an access credential.
+// Grok documents a single computer per account, with separate screens per bot.
+// https://docs.grok.com/grok-bot/computer-and-apps
+// Keep the local account boundary even if external identifiers coincide.
+func taskMachineID(acct protocol.Account, s store.Session) string {
+	if !taskProvider(acct.Provider) || acct.Status != protocol.AccountActive ||
+		!core.ValidAccountID(acct.AccountID) || s.IsHidden || s.Provider != acct.Provider ||
+		s.AccountID != acct.AccountID || s.ExternalID == "" ||
+		s.SessionKey != core.SessionKey(acct.Provider, acct.AccountID, s.ExternalID) {
+		return ""
 	}
-}
-
-// takeoverMachineID returns a stable, hub-valid machine id for an account.
-func takeoverMachineID(acct protocol.Account) string {
-	p := strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(acct.Provider))
-	id := "pac-" + p + "-" + strings.ToLower(acct.AccountID)
-	if len(id) > 40 {
-		id = id[:40]
-	}
-	return strings.TrimRight(id, "-")
-}
-
-func takeoverSessionKey(ctx context.Context, space *core.Space, accountID string) (string, error) {
-	list, err := space.Sessions(ctx)
-	if err != nil {
-		return "", err
-	}
-	var fallback string
-	for _, s := range list.Sessions {
-		if s.AccountID != accountID || !s.CanSend {
-			continue
+	scope := s.SessionKey
+	label := "muse"
+	if acct.Provider == grokBot {
+		if acct.ExternalAccountID == "" {
+			return ""
 		}
-		if s.Kind == protocol.KindMain {
-			return s.SessionKey, nil
-		}
-		if fallback == "" {
-			fallback = s.SessionKey
-		}
+		scope = acct.AccountID
+		label = "grok"
 	}
-	if fallback != "" {
-		return fallback, nil
-	}
-	return "", protocol.NotFound("no sendable session for this account yet; sync or start a chat first")
+	sum := sha256.Sum256([]byte(acct.Provider + "\x00" + acct.ExternalAccountID + "\x00" + scope))
+	return fmt.Sprintf("link-%s-%x", label, sum[:12])
 }
 
-func takeoverPrompt(provider string, res machinePairLinkResult) string {
-	installLine := res.InstallLinux
-	if installLine == "" {
-		installLine = fmt.Sprintf("~/.persona/bin/persona-link pair '%s'", res.Link)
+func (a *accounts) taskMachine(ctx context.Context, l lang, acct protocol.Account, s store.Session, allowActions bool) wire.Section {
+	sec := wire.Section{Title: l.t("通过 Persona Link 加入机器列表", "Join Machines with Persona Link"),
+		Footer: l.t("编号只用于匹配。请在供应商原任务中核对机器和访问许可。已有配对请复用，切勿在聊天中粘贴配对信息。", "The ID matches records only. Verify the machine and permission in the original task. Reuse existing pairings. Keep pairing details out of chat.")}
+	mid := taskMachineID(acct, s)
+	if mid == "" {
+		sec.Items = []wire.Component{{Type: "text", Text: l.t("任务身份失效，请重新同步。", "Task identity unavailable. Sync again.")}}
+		return sec
 	}
-	switch provider {
-	case providerMuse:
-		return fmt.Sprintf(`Connect this VM to my Persona hub as a paired machine (%s) using Persona Link active mode.
-Rules: never print tokens, pairing links, or proxy credentials in chat.
-
-1. Keep everything inside the persistent home directory ($HOME/.persona/bin, $HOME/.persona/link.json, $HOME/.persona/ensure-persona.sh) because everything outside $HOME is wiped when the VM recycles.
-2. Install or update persona-node and persona-link (linux-amd64) and pair with:
-   %s
-   (Keep the current environment's HTTPS_PROXY / HTTP_PROXY active so persona-link connects through the egress proxy.)
-3. Create an idempotent supervisor script $HOME/.persona/ensure-persona.sh that uses flock + setsid nohup to ensure both:
-   - $HOME/.persona/bin/persona-node node --attach >> $HOME/.persona/node-attach.log 2>&1
-   - $HOME/.persona/bin/persona-link run --log $HOME/.persona/link.log >/dev/null 2>&1
-   are running (inheriting the current shell's HTTPS_PROXY).
-4. Run $HOME/.persona/ensure-persona.sh now, add a guard to $HOME/.bashrc, and include it in your periodic Heartbeat task so the node auto-recovers after VM recycles.
-5. Report back when persona-link status shows connected.`, res.MachineID, installLine)
-	case grokBot:
-		return fmt.Sprintf(`Connect this Grok Bot box to my Persona hub as a paired machine (%s) using Persona Link active mode.
-Rules: never print tokens or pairing links in chat.
-
-1. Install persona-node and persona-link (linux-amd64) into $HOME/.persona/bin/ and pair with:
-   %s
-2. Supervise both persona-node (node --attach) and persona-link (run --log $HOME/.persona/link.log) via flock + setsid nohup scripts in $HOME/.persona/ (never inside an interactive terminal window).
-3. Add an xfce autostart .desktop entry and a $HOME/.bashrc guard so both survive reboots.
-4. Report back once persona-link status shows connected.`, res.MachineID, installLine)
-	default:
-		return fmt.Sprintf("Pair this environment as Persona machine %s using: %s", res.MachineID, installLine)
-	}
-}
-
-func wakePrompt(provider, machineID string) string {
-	switch provider {
-	case providerMuse:
-		return fmt.Sprintf("My Persona machine (%s) appears offline (likely after a VM recycle). Please run $HOME/.persona/ensure-persona.sh with the current HTTPS_PROXY environment so persona-node and persona-link reconnect, and confirm once persona-link status is connected (do not print any credentials).", machineID)
-	case grokBot:
-		return fmt.Sprintf("My Persona machine (%s) appears offline. Please check pgrep -af 'persona-node|persona-link' and restart the $HOME/.persona/ supervisors via setsid nohup, then confirm once connected (do not print any credentials).", machineID)
-	default:
-		return fmt.Sprintf("Wake Persona machine %s and confirm once persona-link is connected.", machineID)
-	}
-}
-
-func (a *accounts) machineSection(ctx context.Context, l lang, acct protocol.Account) (wire.Section, bool) {
-	hub := a.hub.Load()
-	mid := takeoverMachineID(acct)
-	var st machineStatusResult
-	var statusErr error
-	if hub != nil {
-		statusErr = hub.Call(ctx, methodMachinesStatus, machineStatusParams{MachineID: mid}, &st)
-	}
-	sec := wire.Section{
-		// What it does (runTakeover): the assistant is sent setup instructions in its chat and pairs the cloud computer
-		// it runs on as one of the hub's machines, which Persona can then work on like the owner's own.
-		Title: l.t("高级：把它的云端电脑作为 Persona 机器", "Advanced: use its cloud computer as a Persona machine"),
-		Footer: l.t("点击下方按钮会向这个助手发一条一次性配对指令，把它的云端电脑接入 Persona（出现在「机器」页），之后 Persona 就能在上面运行程序、处理文件；想多一台常驻云端电脑时才需要。",
-			"Tapping below sends a one-time pairing command in this assistant's chat so its cloud computer joins the Machines page for running programs and handling files—only needed for an extra always-on computer."),
-	}
-	if hub == nil {
-		sec.Items = []wire.Component{{
-			Type:     "row",
-			Title:    l.t("状态", "Status"),
-			Value:    l.t("暂不可用", "Unavailable"),
-			Subtitle: l.t("现在连不上你的 Persona，稍后再来看。", "Cannot reach Persona right now; check again later."),
-		}}
-		return sec, false
-	}
-	if statusErr != nil {
-		sec.Items = []wire.Component{{
-			Type:     "row",
-			Title:    l.t("状态", "Status"),
-			Value:    l.t("读取失败", "Status unavailable"),
-			Subtitle: l.t("暂时查不到这台云端电脑的状态，稍后再来看。", "Cannot read this cloud computer's status right now; check again later."),
-			Badge:    &wire.Badge{Text: l.t("查不到", "Unknown"), Tone: wire.ToneCaution},
-		}}
-		return sec, false
-	}
-	exhaustedHint := ""
-	if blocked, _ := quotaExhaustedActive(acct.Quota, 0); blocked {
-		exhaustedHint = l.t("注意：这个账号当前额度已用完，发消息前会被提示拦截。", "Note: this account is currently out of allowance, so sending will be blocked. ")
-	}
+	sec.Items = []wire.Component{{Type: "row", Title: l.t("任务对应的机器编号", "Machine ID for this session"), Value: mid}}
+	st, ok := a.machineState(ctx, mid)
+	var value, hint string
 	switch {
+	case !ok:
+		value = l.t("无法核实或权限已撤销", "Unavailable or access revoked")
+		hint = l.t("请检查 Persona 的机器读取权限，再刷新。", "Check machine read access in Persona and refresh.")
+	case !allowActions && !st.Exists:
+		value = l.t("未配对或已失效", "Unpaired or expired")
+		hint = l.t("请返回原任务检查授权和机器状态。", "Return to the task to verify access and machine state.")
 	case !st.Exists:
-		sec.Items = []wire.Component{
-			{
-				Type:     "row",
-				Title:    l.t("状态", "Status"),
-				Value:    l.t("还没接入 Persona", "Not linked yet"),
-				Subtitle: l.t("点下方按钮后，会往这个助手的对话里发一条一次性配对指令，把它的云端电脑接入 Persona 成为一台可用机器。", "Tapping below sends a one-time pairing command in this assistant's chat to connect its cloud computer as a usable Persona machine."),
-				Badge:    &wire.Badge{Text: l.t("未接入", "Not connected"), Tone: wire.ToneNeutral},
-			},
-			{
-				Type:  "button",
-				Title: l.t("把它的云端电脑接入 Persona", "Connect its cloud computer to Persona"),
-				Action: &wire.Action{
-					ID: actTakeover,
-					Confirm: exhaustedHint + l.t(
-						"会生成一个一次性配对链接并写入配对指令，发到这个助手的对话里，让它把云端电脑接入 Persona。连上后需前往「机器」页点「这是我的电脑」确认。要继续吗？",
-						"This generates a one-time pairing link and sends setup instructions in this assistant's chat to connect its cloud computer as a Persona machine. Once connected, confirm \"This is my computer\" on the Machines page. Continue?",
-					),
-				},
-			},
-		}
-		return sec, false
+		value = l.t("未配对或已失效", "Unpaired or expired")
+		hint = l.t("仅限你拥有且允许安装 Link 的原机。先检查已有机器。若尚未添加，在同一助手的「机器 → 添加电脑」选择原机系统，将此编号粘贴为名称。", "Only on your own computer with permission to install Link. Check existing machines first. In this assistant’s Machines → Add computer, select the original OS and paste the ID as its name.")
+	case st.Pending && !st.Online:
+		value = l.t("待配对", "Awaiting pairing")
+		hint = l.t("在原机器完成 Persona Link 配对。如已过期，请在「机器」页更新原配对。", "Finish in Persona Link on the original computer. Renew an expired pairing in Machines.")
 	case st.Pending:
-		badge := &wire.Badge{Text: l.t("待确认", "Pending"), Tone: wire.ToneCaution}
-		val := l.t("等待云端电脑连上", "Waiting to connect")
-		sub := l.t("已发送配对指令，正等这个助手完成配置并连上 Persona。连上后请到「机器」页点「这是我的电脑」确认；若超时未连上可重新发送。",
-			"Pairing command sent; waiting for this assistant to finish setup and connect. Once it connects, confirm \"This is my computer\" on the Machines page, or resend if it timed out.")
-		if st.Online {
-			badge = &wire.Badge{Text: l.t("待你确认", "Confirm on Machines"), Tone: wire.ToneCaution}
-			val = l.t("已连上，请去确认", "Connected, awaiting confirmation")
-			sub = l.t("这台云端电脑已经连上 Persona：请到「机器」页找到它并点「这是我的电脑」，确认后即可使用。",
-				"This cloud computer is connected to Persona: open the Machines page and tap \"This is my computer\" to finish setup and start using it.")
-		}
-		sec.Items = []wire.Component{
-			{Type: "row", Title: l.t("电脑编号", "Machine ID"), Value: st.MachineID, Badge: badge},
-			{Type: "row", Title: l.t("状态", "Status"), Value: val, Subtitle: sub},
-			{
-				Type:  "button",
-				Title: l.t("重新发送配对指令", "Resend pairing command"),
-				Action: &wire.Action{
-					ID: actTakeover,
-					Confirm: exhaustedHint + l.t(
-						"会重新生成一个一次性配对链接（旧链接随之失效），再往这个助手的对话发一次配对指令，让它重新把云端电脑接入 Persona。要继续吗？",
-						"This generates a fresh one-time pairing link (invalidating the previous one) and resends setup instructions in this assistant's chat. Continue?",
-					),
-				},
-			},
-		}
-		return sec, true
-	case st.Online:
-		if st.NodeOnline {
-			sec.Items = []wire.Component{
-				{
-					Type:  "row",
-					Title: l.t("电脑编号", "Machine ID"),
-					Value: st.MachineID,
-					Badge: &wire.Badge{Text: l.t("在线可用", "Online & ready"), Tone: wire.TonePositive},
-				},
-				{
-					Type:     "row",
-					Title:    l.t("状态", "Status"),
-					Value:    l.t("已接入并可正常工作", "Connected and ready"),
-					Subtitle: l.t("这台云端电脑已出现在「机器」页，Persona 可以直接在上面运行程序、处理文件。只有遇到卡住或无响应时才需要重新连线。", "This cloud computer is live on the Machines page so Persona can run programs and handle files on it. Only reconnect if it becomes unresponsive."),
-				},
-				{
-					Type:  "button",
-					Title: l.t("重新连线云端电脑", "Reconnect cloud computer"),
-					Action: &wire.Action{
-						ID: actWake,
-						Confirm: exhaustedHint + l.t(
-							"当前云端电脑已经在线可用。确认后会给这个助手发一条消息，让它检查并重新建立连接。要继续吗？",
-							"This cloud computer is already online and ready. Continuing sends a message in this assistant's chat asking it to check and restart the connection. Continue?",
-						),
-					},
-				},
-			}
-			return sec, false
-		}
-		sec.Items = []wire.Component{
-			{
-				Type:  "row",
-				Title: l.t("电脑编号", "Machine ID"),
-				Value: st.MachineID,
-				Badge: &wire.Badge{Text: l.t("在线未就绪", "Connected, not ready"), Tone: wire.ToneCaution},
-			},
-			{
-				Type:     "row",
-				Title:    l.t("状态", "Status"),
-				Value:    l.t("通道已连上，后台服务未就绪", "Tunnel up, worker not ready"),
-				Subtitle: l.t("云端电脑已连上通道，但后台执行服务还没就绪，暂时无法运行程序或打开终端。点下方按钮让助手唤醒并重启连接。", "The tunnel is connected, but the background worker is not ready to run programs or open a terminal yet. Tap below to wake it and restart the services."),
-			},
-			{
-				Type:  "button",
-				Title: l.t("唤醒云端电脑恢复可用", "Wake cloud computer to recover"),
-				Action: &wire.Action{
-					ID: actWake,
-					Confirm: exhaustedHint + l.t(
-						"会给这个助手发一条唤醒消息，让它在云端电脑上重新启动后台连接服务并恢复可用。要继续吗？",
-						"This sends a wake message in this assistant's chat asking it to restart the background services on its cloud computer. Continue?",
-					),
-				},
-			},
-		}
-		return sec, false
+		value = l.t("待主人确认", "Awaiting owner confirmation")
+		hint = l.t("核对原机器与编号后，在「机器」页确认。这一步不能代办。", "Verify the original computer and ID, then confirm in Machines yourself.")
+	case !st.Online || st.Error != "":
+		value = l.t("连接中断 · 待重连", "Disconnected · reconnect")
+		hint = l.t("通过供应商恢复原机器，在原机重连 Persona Link 后刷新。不要重复添加。", "Resume the original machine through the provider, reconnect Persona Link and refresh. Do not add it again.")
+	case !allowActions:
+		value = l.t("已接入 · 请核实原机", "Connected · verify the original machine")
+		hint = l.t("仅显示 Link 连接。请返回原任务核对供应商状态。", "Only the Link connection is shown. Check the provider in the original task.")
+	case !st.NodeOnline:
+		value = l.t("已接入 · 终端未就绪", "Connected · terminal unavailable")
+		hint = l.t("在「机器」页检查节点状态。", "Check the node in Machines.")
 	default:
-		sec.Items = []wire.Component{
-			{
-				Type:  "row",
-				Title: l.t("电脑编号", "Machine ID"),
-				Value: st.MachineID,
-				Badge: &wire.Badge{Text: l.t("已离线", "Offline"), Tone: wire.ToneDanger},
-			},
-			{
-				Type:     "row",
-				Title:    l.t("状态", "Status"),
-				Value:    l.t("云端电脑已断开", "Cloud computer disconnected"),
-				Subtitle: l.t("云端电脑可能因闲置休眠或被回收重建而离线。点下方按钮会发消息唤醒这个助手，让它重新拉起连接并上线。", "Its cloud computer may have gone to sleep or been recycled. Tapping below sends a wake message asking this assistant to bring it back online."),
-			},
-			{
-				Type:  "button",
-				Title: l.t("唤醒云端电脑重新上线", "Wake cloud computer to reconnect"),
-				Action: &wire.Action{
-					ID: actWake,
-					Confirm: exhaustedHint + l.t(
-						"会给这个助手发一条唤醒消息，让它重新启动云端电脑上的连接服务，使其在「机器」页恢复在线。要继续吗？",
-						"This sends a wake message in this assistant's chat asking it to restart the connection so its cloud computer comes back online on the Machines page. Continue?",
-					),
-				},
-			},
-		}
-		return sec, false
+		value = l.t("已接入 · 在线", "Connected · online")
+		hint = l.t("请核对机器名称。打开原生终端需 Persona 确认，命令以该机用户权限运行。", "Check the machine name. The native terminal requires Persona confirmation and runs as the machine user.")
 	}
+	sec.Items = append(sec.Items, wire.Component{Type: "row", Title: "Persona", Value: value, Subtitle: hint})
+	if allowActions && ok && !st.Exists {
+		sec.Items = append(sec.Items, wire.Component{Type: "button", Title: l.t("复制机器编号", "Copy machine ID"), Action: &wire.Action{ID: "copy_machine_id", Copy: &wire.CopyAction{Text: mid}}}, wire.Component{Type: "text", Text: l.t("仅在原机的 Persona Link 中私下配对。连上后由主人核对并确认「这是我的电脑」。没有许可时请使用原应用。", "Pair privately in Persona Link on the original computer. The owner must check and confirm it in Machines. Without permission, use the original app.")})
+	}
+	if ok && !st.LastSeen.IsZero() && st.Exists {
+		sec.Items = append(sec.Items, wire.Component{Type: "row", Title: l.t("上次在线", "Last seen"), Value: cloudTime(st.LastSeen.UnixMilli())})
+	}
+	if ok && st.Exists && st.Name != "" {
+		sec.Items = append(sec.Items, wire.Component{Type: "row", Title: l.t("机器名", "Machine name"), Value: clipRunes(st.Name, 80)})
+	}
+	if allowActions && ok && st.Exists && st.Online && st.NodeOnline && !st.Pending && st.Error == "" && a.hubCaps().TerminalSessions {
+		sec.Items = append(sec.Items, wire.Component{Type: "row", Key: "task-terminal", Title: l.t("在 Persona 打开终端", "Open terminal in Persona"), Action: &wire.Action{ID: "native-terminal", Open: nativeTerminalLink(mid)}})
+	}
+	sec.Items = append(sec.Items, wire.Component{Type: "button", Title: l.t("刷新连接状态", "Refresh connection"), Action: &wire.Action{ID: actTaskRefresh}})
+	return sec
 }
 
-func (a *accounts) runTakeover(ctx context.Context, acctID string) (string, error) {
-	hub := a.hub.Load()
-	if hub == nil {
-		return "", fmt.Errorf("hub unavailable")
+// The watch page reads only the hub. It neither drives the provider UI nor
+// wakes a guest. Closing it ends polling. Link owns service reconnection.
+func machineWatch(l lang, ui string, st pageState) wire.Section {
+	st.WatchMachine = !st.WatchMachine
+	title := l.t("查看连接 · 每 30 秒刷新", "Watch connection · every 30 seconds")
+	if !st.WatchMachine {
+		title = l.t("停止查看并返回任务", "Stop watching and return")
 	}
-	space, err := a.club.Space(ctx, core.DefaultSpace)
-	if err != nil {
-		return "", err
+	action := &wire.Action{ID: "open", Push: &wire.Push{UI: ui, State: ext.EncodeState(st), Title: title}}
+	if !st.WatchMachine {
+		action = &wire.Action{ID: "back", Pop: true}
 	}
-	acct, err := space.Account(ctx, acctID)
-	if err != nil {
-		return "", err
-	}
-	if !takeoverSupported(acct.Provider) {
-		return "", protocol.Unsupported("provider does not support machine takeover")
-	}
-	if err := exhausted(acct.Quota, a.club.Now().UnixMilli()); err != nil {
-		return "", err
-	}
-	sessionKey, err := takeoverSessionKey(ctx, space, acct.AccountID)
-	if err != nil {
-		return "", err
-	}
-	mid := takeoverMachineID(acct)
-	var pairRes machinePairLinkResult
-	err = hub.Call(ctx, methodMachinesPairLink, machinePairLinkParams{
-		MachineID: mid,
-		Name:      accountName(acct),
-		OS:        "linux",
-		Icon:      "server",
-	}, &pairRes)
-	if err != nil {
-		return "", err
-	}
-	text := takeoverPrompt(acct.Provider, pairRes)
-	if _, err := space.Send(ctx, protocol.SendParams{
-		SessionKey: sessionKey,
-		ClientID:   uuid.NewString(),
-		Text:       text,
-	}); err != nil {
-		return "", err
-	}
-	return pairRes.MachineID, nil
-}
-
-func (a *accounts) runWake(ctx context.Context, acctID string) (string, error) {
-	space, err := a.club.Space(ctx, core.DefaultSpace)
-	if err != nil {
-		return "", err
-	}
-	acct, err := space.Account(ctx, acctID)
-	if err != nil {
-		return "", err
-	}
-	if !takeoverSupported(acct.Provider) {
-		return "", protocol.Unsupported("provider does not support machine wake")
-	}
-	sessionKey, err := takeoverSessionKey(ctx, space, acct.AccountID)
-	if err != nil {
-		return "", err
-	}
-	mid := takeoverMachineID(acct)
-	if _, err := space.Send(ctx, protocol.SendParams{
-		SessionKey: sessionKey,
-		ClientID:   uuid.NewString(),
-		Text:       wakePrompt(acct.Provider, mid),
-	}); err != nil {
-		return "", err
-	}
-	return mid, nil
+	return wire.Section{Title: l.t("连接保活与恢复", "Connection and recovery"), Items: []wire.Component{
+		{Type: "text", Text: l.t("在获准的原机上用 Persona Link 的系统服务保持连接。休眠后先在供应商处恢复原机，再检查 Link。查看状态不会阻止休眠。", "Use the Persona Link service on the authorized computer. After sleep, resume it with the provider and check Link. Watching does not prevent sleep.")},
+		{Type: "link", Title: l.t("查看 Persona Link 服务说明", "Persona Link service guide"), URL: "https://github.com/nwverse/persona/blob/main/docs/operations/link.md"},
+		{Type: "button", Title: title, Action: action},
+	}}
 }
