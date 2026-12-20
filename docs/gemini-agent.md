@@ -1,6 +1,6 @@
 # Gemini Agent（gemini.google.com/agent）接入设计
 
-状态：**读取和发送已实现，停止和审批不支持，尚未登记为正式提供方**。事实来自 2026-12-20 两次真实登录页观察（用户的 Ego 浏览器，界面语言 en）：一次只读；一次经用户同意发了一条测试消息「Reply with OK only」，只观察，什么都没批准。已确认的事实写在 `internal/provider/browser/gemini_agent.go` 的 `geminiAgentObserved`。停止按钮、审批提示都没观察到，所以不实现，明确报不支持。
+状态：**读取和发送已实现，已登记为正式提供方 `gemini_agent`；停止和审批不支持**。事实来自 2026-12-20 两次真实登录页观察（用户的 Ego 浏览器，界面语言 en）：一次只读；一次经用户同意发了一条测试消息「Reply with OK only」，只观察，什么都没批准。已确认的事实写在 `internal/provider/browser/gemini_agent.go` 的 `geminiAgentObserved`。停止按钮、审批提示都没观察到，所以不实现，明确报不支持。
 
 ## 1. 现有浏览器接入架构（2026-12，main @ 5abf970）
 
@@ -38,7 +38,7 @@
 
 ## 4. 已实现（本地分支）
 
-- `SiteGeminiAgent`：`gemini_agent`，单会话，入口 `https://gemini.google.com/agent`，槽位 `pac-gemini-agent`，发送超时与 gemini_tasks 相同（110 秒）。**尚未登记到 `provider.Builtin`**（有单测守着），所以除测试外没有任何路径会用到它，见第 6 节。
+- `SiteGeminiAgent`：`gemini_agent`，单会话，入口 `https://gemini.google.com/agent`，槽位 `pac-gemini-agent`，发送超时与 gemini_tasks 相同（110 秒）。已登记到 `provider.Builtin`，随其他浏览器站点注册（见第 6 节）。
 - **进入线程**：标签页已经在该账号的 /agent 就留在原地，否则导航到 `/u/<n>/agent`（未固定账号的旧凭据用 `/agent`），并校验页面登录的是目标 Google 账号。页面不在 /agent（比如被重定向）时报不可用。
 - **`verify`**：在 /agent 上取到账号 email 且页面有输入框才算配对成功，账号 ID 为 `gemini_agent:<email>`。
 - **`listSessions`**：一条主会话「Gemini Agent」，链接指向该账号的 /agent，可发送。
@@ -84,17 +84,21 @@
 - Agent 回复上的「Reply to message」是否会生成可续聊的子线程。
 - 等待用户（Agent 提问或请求批准）时 `data-turn-status` 的取值。
 
-## 6. 登记为正式提供方的影响（待用户决定）
+## 6. 登记为正式提供方（用户 2026-12-20 决定：直接登记并开 PR）
 
-登记就是把 `gemini_agent` 加进 `provider.Builtin`，并在 `internal/providers/providers.go` 里随 ego / Orca 浏览器一起注册。登记后：
+已登记：`gemini_agent` 在 `provider.Builtin` 里，并随 ego / Orca 浏览器与 Persona 扩展的其他浏览器站点一起注册。
 
-- **用户可见**：Ensemble 的账号列表、配对流程里会出现「Gemini Agent」。同一个 Google 账号要单独再配对一次（凭据格式与 gemini_tasks 相同）。配对成功后，这条线程（含 Agent 主动推送的早报、提醒）会同步进 Ensemble。`club_agent_send` 能往 /agent 发消息，确认策略与其他浏览器提供方相同。
-- **浏览器**：每个配对的账号会在那台电脑的浏览器里多开一个常驻标签页（槽位 `pac-gemini-agent`），后台同步会定期读它。发送会占用这个标签页最长约 110 秒。
-- **要一并改的地方**（参照 aistudio 的接线）：`internal/provider/registry.go`、`internal/providers/providers.go`、`internal/names/names.go`、`internal/names/avatar.go`、`internal/core/space.go`（Google 账号前缀）、`internal/extension` 下的 `tools.go`（工具说明与提供方列表）、`browser_pair.go`、`extension.go`、`quota.go`、`problems.go`、`terminal.go`，以及 README 与安装文档。
+- **用户可见**：Ensemble 的账号列表、配对流程里会出现「Gemini Agent」（图块字母 Ag，图标用 Gemini 的官方图标）。配对沿用 Gemini 的多 Google 账号探测，但同一个 Google 账号要**单独再配对一次**，账号 ID 为 `gemini_agent:<email>`。配对后这条线程（含 Agent 主动推送的早报、提醒）会同步进 Ensemble，`club_agent_send` 能往 /agent 发消息，确认策略与其他浏览器提供方相同。
+- **浏览器**：每个配对的账号会在那台电脑的浏览器里**多开一个常驻标签页**（槽位 `pac-gemini-agent`），后台同步会定期读它；发一条消息最长会占用这个标签页约 110 秒。
+- **改动范围**：
+  - 注册：`internal/provider/registry.go`、`internal/providers/providers.go`、`internal/extension/extension.go`。
+  - 配对：`internal/extension/browser_pair.go`（多 Google 账号、账号 ID 前缀）、`internal/core/space.go`（从账号 ID 取 email）。
+  - 名称和头像：`internal/names/names.go`、`internal/names/avatar.go`、`internal/names/tiles/`。
+  - 用户可见的文案：`internal/extension` 下的 `quota.go`、`problems.go`、`terminal.go`、`tools.go`。
+  - README。
+- **能力**：读、发；额度只按本地发送记录估算（/agent 没有单列的实时额度）；不能新开会话、不能选模型、不能处理审批、没有远程 MCP。
 - **风险**：
-  - 选择器只来自两次观察，夹具是重建的，不是录制页。
-  - 停止、审批不支持：Agent 请求批准时只能由用户在网页上处理，Ensemble 这边只会看到线程停在那里。
+  - 选择器来自两次观察，夹具是重建的，不是录制页。
+  - 停止和审批不支持：Agent 请求批准时，只能由用户在网页上处理。
   - 额度是否与 Gemini 共用未知。
-  - 正式开放前应做一次真机验收：配对、读线程、发一条消息、看主动推送是否同步进来。
-
-建议：先做真机验收（可以在本地临时登记、不提交），通过后再正式登记并开 PR。是否登记、何时登记，由用户决定。
+  - 合并后应做一次真机验收：配对、读线程、发一条消息、看主动推送是否同步进来。

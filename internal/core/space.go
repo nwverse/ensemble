@@ -219,7 +219,7 @@ func (s *Space) accountViewWithBackends(ctx context.Context, a store.Account, ba
 
 // googleAccountPrefix is, for the providers whose accounts are Google accounts of one browser (/u/<n>), the prefix of
 // the ExternalAccountID before its e-mail.
-var googleAccountPrefix = map[string]string{"gemini_tasks": "gemini:", "aistudio": "aistudio:"}
+var googleAccountPrefix = map[string]string{"gemini_tasks": "gemini:", "gemini_agent": "gemini_agent:", "aistudio": "aistudio:"}
 
 // accountEmail is the account's email address when known: first from a shortened email alias (names.Email), and for
 // Google accounts (Gemini, AI Studio) also from ExternalAccountID ("gemini:<email>", "aistudio:<email>") so legacy

@@ -201,8 +201,8 @@ func (f geminiAgentFacts) canApprove() bool { return f.ApprovalSel != "" }
 
 // SiteGeminiAgent is Gemini Agent (gemini.google.com/agent): one persistent thread per Google account, the owner's
 // turns and the agent's, including those it pushes on its own. It reads the thread from the page and sends through
-// its composer; it stops nothing and approves nothing (neither has been observed). It is not registered as a provider
-// yet (provider.Builtin), so nothing reaches it outside tests.
+// its composer; it stops nothing and approves nothing (neither has been observed). It is a built-in provider
+// (provider.Builtin), registered with the other browser sites.
 var SiteGeminiAgent = Site{
 	Provider:       "gemini_agent",
 	Label:          geminiAgentTitle,

@@ -26,6 +26,7 @@ var productHosts = map[string][]string{
 	"cue":          {"manus.im"},                               // cue.Origin https://api.manus.ai, task_url https://manus.im/app/…
 	"groq":         {"groq.com"},                               // groq.Origin https://api.groq.com
 	"gemini_tasks": {"gemini.google.com", "www.gstatic.com"},   // browser.SiteGeminiTasks; Google's product branding
+	"gemini_agent": {"gemini.google.com", "www.gstatic.com"},   // browser.SiteGeminiAgent; Google's product branding
 	"aistudio":     {"aistudio.google.com", "www.gstatic.com"}, // browser.SiteAIStudio; the icon its own pages link
 }
 

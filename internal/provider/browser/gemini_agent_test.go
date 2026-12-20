@@ -582,10 +582,13 @@ func TestGeminiAgentSendScriptOnSimulatedPage(t *testing.T) {
 	}
 }
 
-// Gemini Agent is not a provider yet: nothing outside tests reaches it until sending is observed and it is
-// registered.
-func TestGeminiAgentNotRegisteredYet(t *testing.T) {
-	if slices.Contains(provider.Builtin, "gemini_agent") {
-		t.Fatal("gemini_agent registered before sending was observed on the real page")
+// Gemini Agent is a built-in provider now that reading and sending were observed on the real page; the facts it
+// was registered on must stay observed.
+func TestGeminiAgentRegistered(t *testing.T) {
+	if !slices.Contains(provider.Builtin, SiteGeminiAgent.Provider) {
+		t.Fatal("gemini_agent is not a built-in provider")
+	}
+	if !geminiAgentObserved.canRead() || !geminiAgentObserved.canSend() {
+		t.Fatal("gemini_agent registered without its read and send facts observed")
 	}
 }

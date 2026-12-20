@@ -59,6 +59,7 @@ const (
 
 	providerGemini         = "gemini_tasks"
 	providerAIStudio       = "aistudio"
+	providerGeminiAgent    = "gemini_agent"
 	geminiSparkSettingsURL = "https://gemini.google.com/gemini-spark"
 
 	termMaxCommandLen = 1024
@@ -809,6 +810,8 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 			detail = l.t("Codex 云端任务在 OpenAI 托管的云端环境里运行，不对外提供 SSH；要它跑命令请直接派任务。", "Codex cloud tasks run in OpenAI's hosted environment without SSH; dispatch a task to run commands.")
 		case "dots", "chatgpt_work", "chatgpt_chat":
 			detail = l.t("ChatGPT 网页版不对外提供 SSH 或持续终端会话入口。", "ChatGPT web does not expose SSH or a persistent shell.")
+		case providerGeminiAgent:
+			detail = l.t("Gemini Agent 网页版是一条与 Agent 的持续对话，不对外提供 SSH 或终端入口。", "Gemini Agent on the web is one ongoing thread with the agent, without an SSH or shell.")
 		case providerAIStudio:
 			detail = l.t("Google AI Studio 网页版只提供模型对话（Playground），不对外提供 SSH 或沙箱终端入口。", "Google AI Studio's web Playground serves model chats only, without an SSH or sandbox shell.")
 		case cue.Name:

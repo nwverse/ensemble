@@ -1,7 +1,7 @@
 // Package providers builds the registry of the API providers club ships: cue, grok_bot, groq and gemini_native (the
 // Gemini App over its native HTTP/2 protocol), and muse2api when
 // its server's address is configured, all through one HTTP client and its proxy. In standalone serve the browser
-// providers (muse, claude_duet, gemini_tasks, aistudio, dots, chatgpt_work, chatgpt_chat, chatgpt_codex,
+// providers (muse, claude_duet, gemini_tasks, gemini_agent, aistudio, dots, chatgpt_work, chatgpt_chat, chatgpt_codex,
 // claude_chat, claude_work, claude_code) are registered when a local browser
 // is configured: Orca's built-in browser (PERSONAL_AGENT_CLUB_ORCA_BROWSER) and/or ego-browser
 // (PERSONAL_AGENT_CLUB_LOCAL_EGO). On macOS, gemini_app (the Gemini desktop app driven in the background) is
@@ -86,7 +86,7 @@ type Config struct {
 	// DemoEcho adds the in-memory echo provider (demos and tests only).
 	DemoEcho bool
 	// LocalEgo, when non-empty ("1" for default ego-browser or an explicit binary path), registers the browser-backed
-	// providers (muse, claude_duet, gemini_tasks, aistudio, dots, chatgpt_work, chatgpt_chat) via LocalEgoDriver in standalone serve mode.
+	// providers (muse, claude_duet, gemini_tasks, gemini_agent, aistudio, dots, chatgpt_work, chatgpt_chat) via LocalEgoDriver in standalone serve mode.
 	LocalEgo string
 	// OrcaBrowser, when "1"/"true", registers the browser-backed providers on Orca's built-in browser (backend
 	// "orca-browser", machine "orca-local") reached through <ORCA_USER_DATA_PATH>/orca-runtime.json: no ego lite
@@ -201,7 +201,7 @@ func Registry(c Config) (*provider.Registry, error) {
 		if len(drivers) > 1 {
 			drv = browser.NewMultiDriver(drivers...)
 		}
-		for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteAIStudio} {
+		for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteGeminiAgent, browser.SiteAIStudio} {
 			r.Register(browser.New(site, drv))
 		}
 		for _, a := range browser.NewChatGPTGroup(drv) {

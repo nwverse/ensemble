@@ -126,6 +126,7 @@ var browserProviders = []browser.Site{
 	browser.SiteMuse,
 	browser.SiteClaudeDuet,
 	browser.SiteGeminiTasks,
+	browser.SiteGeminiAgent,
 	browser.SiteAIStudio,
 	browser.SiteDots,
 	browser.SiteChatGPTWork,
@@ -244,18 +245,25 @@ func placeFromMachines(providerName, rawChoice, pairing string, machines []brows
 }
 
 // googleMultiAccount says p's accounts are Google accounts of one browser (/u/<n>), each added on its own from the
-// signed-in accounts found there: Gemini and Google AI Studio.
-func googleMultiAccount(p string) bool { return p == providerGemini || p == providerAIStudio }
+// signed-in accounts found there: Gemini, Gemini Agent and Google AI Studio.
+func googleMultiAccount(p string) bool {
+	return p == providerGemini || p == providerGeminiAgent || p == providerAIStudio
+}
 
-// googleAccountPrefix is the ExternalAccountID prefix before the e-mail of p's accounts ("gemini:", "aistudio:").
+// googleAccountPrefix is the ExternalAccountID prefix before the e-mail of p's accounts ("gemini:", "gemini_agent:",
+// "aistudio:").
 func googleAccountPrefix(p string) string {
-	if p == providerAIStudio {
+	switch p {
+	case providerAIStudio:
 		return "aistudio:"
+	case providerGeminiAgent:
+		return "gemini_agent:"
 	}
 	return "gemini:"
 }
 
-// discoverGoogleAccounts finds the Google accounts signed in to the browser as p's site sees them.
+// discoverGoogleAccounts finds the Google accounts signed in to the browser as p's site sees them (Gemini Agent's are
+// gemini.google.com's, as Gemini's).
 func discoverGoogleAccounts(ctx context.Context, p string, drv browser.Driver, machineID, backend string) ([]browser.DiscoveredAccount, error) {
 	if p == providerAIStudio {
 		return browser.DiscoverAIStudioAccounts(ctx, drv, machineID, backend)
