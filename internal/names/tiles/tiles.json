@@ -63,6 +63,11 @@
     "color": "#4D7C0F"
   },
   {
+    "file": "gemini_agent",
+    "letters": "Ag",
+    "color": "#4A044E"
+  },
+  {
     "file": "gemini_app",
     "letters": "GA",
     "color": "#831843"

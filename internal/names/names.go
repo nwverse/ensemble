@@ -58,6 +58,7 @@ var brands = map[string]brand{
 	"muse":          {zh: "Muse 网页版", en: "Muse (web)", legacy: []string{"Muse", "Muse（网页版）"}, site: []string{"Muse", "Chat", "聊天"}, letters: "Mu", color: "#7C3AED"},
 	"claude_duet":   {zh: "Claude Duet", en: "Claude Duet", site: []string{"Claude", "Duet", "Claude.ai", "Anthropic"}, letters: "Cl", color: "#C2410C"},
 	"gemini_tasks":  {zh: "Gemini", en: "Gemini", legacy: []string{"Gemini Tasks", "Gemini 任务"}, site: []string{"Gemini", "Google", "Google Gemini", "Tasks", "任务"}, letters: "Ge", color: "#1D4ED8"},
+	"gemini_agent":  {zh: "Gemini Agent", en: "Gemini Agent", site: []string{"Gemini Agent", "Gemini", "Google", "Agent"}, letters: "Ag", color: "#4A044E"},
 	"aistudio":      {zh: "Google AI Studio", en: "Google AI Studio", legacy: []string{"AI Studio"}, site: []string{"Google AI Studio", "AI Studio", "Google", "Studio"}, letters: "AS", color: "#3C4043"},
 	"dots":          {zh: "ChatGPT Dots", en: "ChatGPT Dots", legacy: []string{"Dots"}, site: []string{"ChatGPT", "Dots", "Dot", "OpenAI"}, letters: "Ch", color: "#0D0D0D", mark: "chatgpt"},
 	"chatgpt_work":  {zh: "ChatGPT 工作", en: "ChatGPT Work", site: []string{"ChatGPT", "Work", "工作", "OpenAI"}, letters: "Wk", lettersZh: "工", color: "#0D0D0D", mark: "chatgpt_work"},

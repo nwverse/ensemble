@@ -72,6 +72,8 @@ func siteOf(l lang, p string) siteFacts {
 	switch p {
 	case "gemini_tasks":
 		return siteFacts{"Google", "gemini.google.com", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
+	case providerGeminiAgent:
+		return siteFacts{"Google", "gemini.google.com/agent", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
 	case providerAIStudio:
 		return siteFacts{"Google", "aistudio.google.com", l.t("「我不是机器人」验证", "the \"I'm not a robot\" check")}
 	case "dots", "chatgpt_work", "chatgpt_chat", "chatgpt_codex":

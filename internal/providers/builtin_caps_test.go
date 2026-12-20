@@ -25,7 +25,7 @@ func builtins(t *testing.T) []provider.Provider {
 	}
 	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), groq.New(groq.Options{}), m,
 		echo.New(), geminiapp.New(geminiapp.Options{}), gemininative.New(gemininative.Options{})}
-	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteAIStudio} {
+	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteGeminiAgent, browser.SiteAIStudio} {
 		out = append(out, browser.New(site, nil))
 	}
 	// The ChatGPT entries share one login and one tab space: built as the shells build them.
@@ -109,6 +109,9 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings, provider.CapMCPPair}),
 		"chatgpt_chat": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
 			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings, provider.CapMCPPair}),
+		// Gemini Agent: one thread per Google account, read and sent; no new sessions, models, approvals, remote MCP or
+		// unread of its own (none observed on /agent).
+		"gemini_agent": slices.Concat([]C{provider.CapQuota}, browserAlways, []C{provider.CapMCPSettings}),
 		// Google AI Studio: its chat prompts, started on a chosen model; no remote MCP, no unread of its own.
 		"aistudio": slices.Concat([]C{provider.CapQuota, provider.CapStart, provider.CapStartOptions,
 			provider.CapModels}, browserAlways, []C{provider.CapMCPSettings}),
@@ -146,7 +149,7 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 func TestBuiltinLabels(t *testing.T) {
 	want := map[string]string{"cue": "Cue (Manus)", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
 		"echo": "Echo", "muse": browser.SiteMuse.Label, "claude_duet": browser.SiteClaudeDuet.Label,
-		"gemini_tasks": browser.SiteGeminiTasks.Label, "dots": browser.SiteDots.Label,
+		"gemini_tasks": browser.SiteGeminiTasks.Label, "gemini_agent": browser.SiteGeminiAgent.Label, "dots": browser.SiteDots.Label,
 		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label, "aistudio": browser.SiteAIStudio.Label,
 		"chatgpt_codex": browser.SiteChatGPTCodex.Label, "claude_chat": browser.SiteClaudeChat.Label,
 		"claude_work": browser.SiteClaudeWork.Label, "claude_code": browser.SiteClaudeCode.Label,
