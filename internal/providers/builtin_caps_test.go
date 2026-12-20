@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/cue"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/gemininative"
@@ -23,7 +24,7 @@ func builtins(t *testing.T) []provider.Provider {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), groq.New(groq.Options{}), m,
+	out := []provider.Provider{cue.New(cue.Options{}), grokbot.New(grokbot.Options{}), cursorcloud.New(nil, "mac-test"), groq.New(groq.Options{}), m,
 		echo.New(), geminiapp.New(geminiapp.Options{}), gemininative.New(gemininative.Options{})}
 	for _, site := range []browser.Site{browser.SiteMuse, browser.SiteClaudeDuet, browser.SiteGeminiTasks, browser.SiteGeminiAgent, browser.SiteAIStudio} {
 		out = append(out, browser.New(site, nil))
@@ -70,7 +71,8 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 	browserAlways := []C{provider.CapCredentialPin, provider.CapCredentialForget, provider.CapMachine,
 		provider.CapBrowserOpen, provider.CapBrowserMachines, provider.CapIdleTabs}
 	want := map[string][]C{
-		"cue": {provider.CapMCPRead},
+		"cue":          {provider.CapMCPRead},
+		"cursor_cloud": {provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts},
 		"grok_bot": {provider.CapQuota, provider.CapBoxState, provider.CapConfirmSend, provider.CapLiveState,
 			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin, provider.CapUnread},
 		"groq":     {provider.CapTools, provider.CapHistory},
@@ -147,7 +149,7 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 }
 
 func TestBuiltinLabels(t *testing.T) {
-	want := map[string]string{"cue": "Cue (Manus)", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
+	want := map[string]string{"cue": "Cue (Manus)", "cursor_cloud": "Cursor Cloud", "grok_bot": "Grok Bot", "groq": "Groq", "muse2api": "Muse2API",
 		"echo": "Echo", "muse": browser.SiteMuse.Label, "claude_duet": browser.SiteClaudeDuet.Label,
 		"gemini_tasks": browser.SiteGeminiTasks.Label, "gemini_agent": browser.SiteGeminiAgent.Label, "dots": browser.SiteDots.Label,
 		"chatgpt_work": browser.SiteChatGPTWork.Label, "chatgpt_chat": browser.SiteChatGPTChat.Label, "aistudio": browser.SiteAIStudio.Label,

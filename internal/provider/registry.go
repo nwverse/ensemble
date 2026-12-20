@@ -14,6 +14,7 @@ import (
 // registered adapter is listed as unavailable.
 var Known = []protocol.Provider{
 	{Provider: "cue", Connection: protocol.ConnectionServer},
+	{Provider: "cursor_cloud", Connection: protocol.ConnectionServer},
 	{Provider: "grok_bot", Connection: protocol.ConnectionServer},
 	{Provider: "groq", Connection: protocol.ConnectionServer},
 	{Provider: "gemini_native", Connection: protocol.ConnectionServer},
@@ -26,7 +27,7 @@ var Known = []protocol.Provider{
 // Builtin are the names of every provider compiled into Ensemble, registered in this build or not (Known lists only
 // those the owner is shown before they are available). No out-of-process plugin may take one of these names: the
 // accounts paired with that provider, and their credentials, would go to the plugin.
-var Builtin = []string{"cue", "grok_bot", "groq", "muse2api", "muse", "dots", "claude_duet", "gemini_tasks", "gemini_agent", "chatgpt_work", "chatgpt_chat", "chatgpt_codex", "aistudio", "claude_chat", "claude_work", "claude_code", "gemini_app", "gemini_native", "echo"}
+var Builtin = []string{"cue", "cursor_cloud", "grok_bot", "groq", "muse2api", "muse", "dots", "claude_duet", "gemini_tasks", "gemini_agent", "chatgpt_work", "chatgpt_chat", "chatgpt_codex", "aistudio", "claude_chat", "claude_work", "claude_code", "gemini_app", "gemini_native", "echo"}
 
 // Registry holds the adapters of one club.
 type Registry struct {

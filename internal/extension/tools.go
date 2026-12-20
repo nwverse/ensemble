@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/store"
 )
@@ -229,6 +230,13 @@ func (t *tools) sessionWithLease(ctx context.Context, key string, op core.Operat
 			leasePtr = &leaseCopy
 		}
 		verdict := core.DecideWithLease(level, op, unattended, s.SessionKey, leasePtr, now)
+		if s.Provider == cursorcloud.Name && op.Writes() && verdict != core.Deny {
+			// Cursor runs can bill the user; an Ensemble lease must not approve one automatically.
+			if unattended {
+				return nil, protocol.Session{}, "", nil, core.Deny, protocol.Invalid("Cursor Cloud 写操作需要在场确认，不能后台执行。")
+			}
+			return space, s, core.ControlConfirm, nil, core.Confirm, nil
+		}
 		if verdict == core.Deny {
 			guard, reason := "level_denied", "denied_by_control_level"
 			msg := fmt.Sprintf("用户只允许对这个账号%s", levelWords(level))
@@ -1149,6 +1157,9 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		}
 		a.Text = text
 		actionName := "以你的身份发给 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
+		if sess.Provider == cursorcloud.Name {
+			actionName += "（新运行可能计费）"
+		}
 		if a.mcpRefs.used() {
 			actionName += "（附远端 MCP 仓库上下文）" + mcpWarn
 		}
@@ -1235,6 +1246,13 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		a.Text = text
 		effModel := cmp.Or(explicitModel, acct.DefaultModel)
 		actionName := "以你的身份在 " + accountName(acct) + " 新开会话"
+		if acct.Provider == cursorcloud.Name {
+			if a, ok := t.club.Registry().Get(cursorcloud.Name); ok {
+				if api, ok := a.(*cursorcloud.Adapter); ok {
+					actionName += "（环境：" + api.Environment() + "；新运行可能计费）"
+				}
+			}
+		}
 		if acct.Provider == providerGemini {
 			if effModel != "" {
 				actionName = "以你的身份在 " + accountNameWithEmail(acct) + " 新开 Gemini 任务（任务模式，模型：" + effModel + "，带远程计算机终端）"
@@ -1497,6 +1515,12 @@ func (t *tools) accountWithSpace(ctx context.Context, id string, op core.Operati
 					Reason:     reason,
 				})
 				return nil, protocol.Account{}, "", protocol.Invalid(msg)
+			}
+			if a.Provider == cursorcloud.Name && op.Writes() {
+				if unattended {
+					return nil, protocol.Account{}, "", protocol.Invalid("Cursor Cloud 写操作需要在场确认，不能后台执行。")
+				}
+				return space, a, core.ControlConfirm, nil
 			}
 			return space, a, level, nil
 		}

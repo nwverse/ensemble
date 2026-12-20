@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/muse2api"
@@ -45,7 +46,8 @@ const (
 
 // Config is the extension's configuration (persona-extension.json "configuration").
 type Config struct {
-	DemoEcho bool `json:"demo_echo"`
+	CursorCloudEnvironment *string `json:"cursor_cloud_environment"`
+	DemoEcho               bool    `json:"demo_echo"`
 	// BrowserProviders adds Muse, Claude Duet, Gemini Tasks and Dots through a paired computer's browser. On unless
 	// switched off (as the manifest's default says): nothing is reached until an account is paired on a computer.
 	BrowserProviders *bool `json:"browser_providers"`
@@ -235,6 +237,11 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 					for _, a := range browser.NewClaudeGroup(driver) {
 						club.Registry().Register(a)
 					}
+				}
+			}
+			if a, ok := club.Registry().Get(cursorcloud.Name); ok && cfg.CursorCloudEnvironment != nil {
+				if api, ok := a.(*cursorcloud.Adapter); ok {
+					api.SetEnvironment(*cfg.CursorCloudEnvironment)
 				}
 			}
 			if strings.TrimSpace(cfg.Muse2APIURL) != "" {

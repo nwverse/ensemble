@@ -49,7 +49,11 @@ contribution: `terminal_sessions` (`ssh`). The extension's sandbox must be off f
 SSH runner. The Go SDK under `sdk/go` is the copy `scripts/gen/sync-sdk.sh` made from Persona (`sdk/VERSION`), which
 `go.mod` replaces `github.com/nwverse/persona/sdk/go` with until Persona publishes it.
 
-## What 0.7.65 adds
+## What 0.7.69 adds
+
+0.7.65 to 0.7.68 were numbers taken by builds installed on a hub before they were merged; the hub only upgrades to
+a newer version, so the first release with these changes is 0.7.69.
+
 
 - **Gemini Agent (`gemini_agent`).** The one ongoing thread of a Google account's Gemini Agent
   (`https://gemini.google.com/agent`), driven through the paired computer's browser on a tab of its own

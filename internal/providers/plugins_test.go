@@ -121,7 +121,7 @@ func TestRegistryRegistersPlugins(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close() })
 
 	names := r.Names()
-	if want := []string{"cue", "grok_bot", "groq", "gemini_native", "echo_agent", "echo"}; !slices.Equal(names, want) {
+	if want := []string{"cue", "grok_bot", "cursor_cloud", "groq", "gemini_native", "echo_agent", "echo"}; !slices.Equal(names, want) {
 		t.Fatalf("names %v, want %v", names, want)
 	}
 	a, _ := r.Get("echo_agent")
