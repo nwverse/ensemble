@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "personal-agent-club",
   "name": "Ensemble",
-  "version": "0.7.70",
+  "version": "0.7.71",
   "description": "把你在 Grok、Muse、Claude、Gemini、ChatGPT 等 AI 服务上的账号接进 Persona：它们的对话会出现在「Agents」页，你可以直接看、直接给它们发消息，也可以允许 Persona 助手替你读、替你发。默认每次发之前先在手机上问你；只有你在 Persona 里明确允许自动确认后，持续跟进租约和直接放行才可能免卡片。设置里打开「把 AI 对话放进收件箱」后，它们的对话还会出现在 Persona 收件箱里，有新回复就冒出来，还能直接在收件箱里回复。第一次用：打开「我的 AI 助手」，照页面上的提示添加第一个账号。它在导航里（导航放不下时收在「更多」里）；也可以点概览页上的「我的 AI 助手 · 概况」卡片打开它（手机上这张卡片在 设置 › 扩展 里）。已接入的账号也可以在这个扩展的「账号」页里管理。",
   "publisher": "nwverse",
   "engines": {
@@ -127,10 +127,17 @@
         "description": "打开后可以添加 Muse 网页版、Claude（Duet、聊天、工作 Cowork、Claude Code 网页版）、Gemini、Google AI Studio、ChatGPT（Dots、工作、聊天、Codex）：借用一台已连上 Persona 的电脑（比如家里的 Mac）上 Persona 能控制的浏览器（ego lite）里已经登录好的网页来收发消息，密码和登录信息不会离开那台电脑。默认打开；不想让 Persona 借用电脑浏览器时关掉。",
         "default": true
       },
+      "cursor_cloud_platform": {
+        "type": "string",
+        "title": "Cursor Cloud 启动目标系统",
+        "description": "macos、ubuntu 或 windows。旧配置默认 macos。仅允许与已保存环境明确匹配的系统，切换系统需同时核对环境名称。",
+        "enum": ["macos", "ubuntu", "windows"],
+        "default": "macos"
+      },
       "cursor_cloud_environment": {
         "type": "string",
         "title": "Cursor Cloud 已保存的环境名称",
-        "description": "留空时不能从 Ensemble 新开 Cursor 云端任务。填写独立 macOS 测试环境的准确名称。新开前检查保存的平台和最新生效的成功构建。使用仓库配置文件时无法核实平台。新开或追问可能计费。",
+        "description": "留空时不能从 Ensemble 新开 Cursor 云端任务。填写独立环境的准确名称，需与所选系统一致。新开前检查保存的平台和最新生效的成功构建。使用仓库配置文件时无法核实平台。新开或追问可能计费。",
         "maxLength": 128
       },
       "muse2api_url": {

@@ -13,7 +13,7 @@ import (
 
 const (
 	CodeEnvironment = "CURSOR_ENVIRONMENT_AMBIGUOUS_OR_MISSING"
-	CodePlatform    = "CURSOR_MACOS_UNVERIFIED"
+	CodePlatform    = "CURSOR_PLATFORM_UNVERIFIED"
 	CodeBuild       = "CURSOR_BUILD_NOT_READY"
 )
 
@@ -72,7 +72,11 @@ func (a *Adapter) environmentID(ctx context.Context, key, name string) (string, 
 // cannot establish the platform for a file-backed environment.
 func (a *Adapter) CheckStart(ctx context.Context, key string) (provider.StartTarget, error) {
 	var empty provider.StartTarget
-	name := a.Environment()
+	selected := a.environment.Load()
+	name := selected.name
+	if PlatformLabel(selected.platform) == "" {
+		return empty, &provider.Error{Code: CodePlatform}
+	}
 	if name == "" {
 		return empty, &provider.Error{Code: provider.CodeUnavailable}
 	}
@@ -92,7 +96,7 @@ func (a *Adapter) CheckStart(ctx context.Context, key string) (provider.StartTar
 	}
 	var config map[string]any
 	_, file := detail["repoFile"]
-	if file || json.Unmarshal([]byte(field(detail, "environmentJson")), &config) != nil || field(config, "platform") != "macos" {
+	if file || json.Unmarshal([]byte(field(detail, "environmentJson")), &config) != nil || config["platform"] != selected.platform {
 		return empty, &provider.Error{Code: CodePlatform}
 	}
 	builds, err := a.read(ctx, key, path+"/builds?limit=1")
@@ -118,8 +122,8 @@ func (a *Adapter) CheckStart(ctx context.Context, key string) (provider.StartTar
 	if field(active, "type") != "build" || field(active, "buildId") != bid {
 		return empty, &provider.Error{Code: CodeBuild}
 	}
-	if name != a.Environment() {
+	if selected != a.environment.Load() {
 		return empty, &provider.Error{Code: CodeEnvironment}
 	}
-	return provider.StartTarget{Name: name, EnvironmentID: id, BuildID: bid}, nil
+	return provider.StartTarget{Name: name, Platform: selected.platform, EnvironmentID: id, BuildID: bid}, nil
 }

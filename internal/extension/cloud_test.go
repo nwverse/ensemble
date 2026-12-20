@@ -133,3 +133,16 @@ func TestCloudRejectUntrustedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudOSReports(t *testing.T) {
+	for _, line := range []string{"Ubuntu aarch64", "Ubuntu x86_64", "Windows x64", "Windows arm64", "Darwin arm64", "Linux x86_64"} {
+		if !guestLine.MatchString("ENSEMBLE_OS_V1 " + line) {
+			t.Fatal(line)
+		}
+	}
+	for _, line := range []string{"Windows amd64", "Windows x64 more", "Ubuntu x64", "Windows x64\nUbuntu arm64", "Windows x64?token=a"} {
+		if guestLine.MatchString("ENSEMBLE_OS_V1 " + line) {
+			t.Fatal(line)
+		}
+	}
+}

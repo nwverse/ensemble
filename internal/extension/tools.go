@@ -1249,7 +1249,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if acct.Provider == cursorcloud.Name {
 			if a, ok := t.club.Registry().Get(cursorcloud.Name); ok {
 				if api, ok := a.(*cursorcloud.Adapter); ok {
-					actionName += "（环境：" + api.Environment() + "；新运行可能计费）"
+					name, os := api.Target()
+					actionName += "（" + cursorcloud.PlatformLabel(os) + " · " + name + "，新运行可能计费）"
 				}
 			}
 		}

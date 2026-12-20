@@ -38,6 +38,7 @@ import (
 
 // Environment variables Config reads.
 const (
+	EnvCursorCloudPlatform    = "PERSONAL_AGENT_CLUB_CURSOR_CLOUD_PLATFORM"
 	EnvCursorCloudEnvironment = "PERSONAL_AGENT_CLUB_CURSOR_CLOUD_ENVIRONMENT"
 	EnvProxy                  = "PERSONAL_AGENT_CLUB_PROXY"
 	EnvGroqModel              = "PERSONAL_AGENT_CLUB_GROQ_MODEL"
@@ -74,6 +75,7 @@ const pluginStartBudget = 30 * time.Second
 type Config struct {
 	// CursorCloudEnvironment is an existing owner-selected environment, not an OS guess.
 	CursorCloudEnvironment string
+	CursorCloudPlatform    string
 	// Proxy every provider request goes through (socks5://, socks5h://, http:// or https://); "" uses HTTP_PROXY,
 	// HTTPS_PROXY and NO_PROXY from the environment.
 	Proxy string
@@ -131,6 +133,7 @@ type Config struct {
 // FromEnv is the configuration in the environment.
 func FromEnv() Config {
 	return Config{
+		CursorCloudPlatform:    os.Getenv(EnvCursorCloudPlatform),
 		CursorCloudEnvironment: strings.TrimSpace(os.Getenv(EnvCursorCloudEnvironment)),
 		Proxy:                  strings.TrimSpace(os.Getenv(EnvProxy)),
 		GroqModel:              strings.TrimSpace(os.Getenv(EnvGroqModel)),
@@ -177,10 +180,12 @@ func Registry(c Config) (*provider.Registry, error) {
 			return nil, err
 		}
 	}
+	cursor := cursorcloud.New(client, "")
+	cursor.SetTarget(c.CursorCloudEnvironment, c.CursorCloudPlatform)
 	r := provider.NewRegistry(
 		cue.New(cue.Options{Client: client}),
 		grokbot.New(grokbot.Options{Client: client}),
-		cursorcloud.New(client, c.CursorCloudEnvironment),
+		cursor,
 		groq.New(groq.Options{Client: client, Model: c.GroqModel}),
 		geminiNative(c, client),
 	)

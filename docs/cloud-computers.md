@@ -2,6 +2,12 @@
 
 从「我的 AI 助手」或「设置 → 扩展 → Ensemble → 账号」打开已接入的账号，进入「云电脑」。页面只列出本账号已同步且可见的会话，每页 20 条。暂停或授权失效时先在账号页恢复。原任务链接使用提供方官网，打开后请先看登录的是哪个账号。切换登录态或继续运行可能改变环境、权限和费用。
 
+## 0.7.71 启动前核对
+
+「账号 → Cursor Cloud」显示的是下一次新任务的目标。旧任务的系统不会随设置改变。一次配置只选择一个目标。先在 Cursor 为每个系统单独保存一个有明确平台、无仓库覆盖且构建已生效的环境。再在扩展设置里同时选择「启动目标系统」和「已保存的环境名称」。切换时两项一起核对。未指定系统沿用 macOS，未指定环境名禁用启动。Ubuntu 必须在保存的配置中明确写为 ubuntu，不能从默认 Linux 镜像推断。Windows Beta 可能是 Server 版本。
+
+在账号页点「只读检查系统和构建」。通过后，在本人确认卡上核对系统、名称及费用。Cursor 的创建接口按 env.type=cloud 与 env.name 选择托管环境，创建时没有按系统或 VM ID 锁定的参数。若确认后环境发生变化，取消并重查。检查不能保证计费状态。仅允许用套餐时，先看官方用量、额外消费上限及当前模型是否包含在套餐中，证据不足就不发送。账户与平台确认不能代替设备审批。
+
 ## 选择入口
 
 | 入口 | Ensemble 可以做什么 | 仍需在原应用核实 |
@@ -28,10 +34,25 @@ OpenAI API 的[托管浏览器](https://developers.openai.com/api/docs/guides/ag
 确认所选云电脑允许打开终端后，可手动运行一行，无需网络或安装。
 
 ```sh
-printf 'ENSEMBLE_OS_V1 %s %s\n' "$(uname -s)" "$(uname -m)"
+os=$(uname -s)
+if [ "$os" = Linux ] && grep -Eq '^ID="?ubuntu"?$' /etc/os-release 2>/dev/null; then os=Ubuntu; fi
+printf 'ENSEMBLE_OS_V1 %s %s\n' "$os" "$(uname -m)"
 ```
 
-如选择通过已有任务执行，先核对费用和权限，仅要求返回原样单行。页面只匹配已同步末条助手消息中的严格格式，识别 Linux 或 Darwin 和 x86_64、arm64、aarch64。回复包含额外文字、附件、截断或有新消息时不显示旧结论。手动终端输出无需粘进对话。自报可能是模拟或旧结果，不能证明在线、桌面可控或已配对。
+Windows PowerShell 使用以下检查。
+
+```powershell
+if ([Environment]::OSVersion.Platform -eq 'Win32NT') { "ENSEMBLE_OS_V1 Windows " + [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant() }
+```
+
+如选择通过已有任务执行，先核对费用和权限，仅要求返回原样单行。页面只匹配已同步末条助手消息中的严格格式，识别 Ubuntu、Linux、Darwin 或 Windows 以及相应架构。回复包含额外文字、附件、截断或有新消息时不显示旧结论。手动终端输出无需粘进对话。自报可能是模拟或旧结果，不能证明在线、桌面可控或已配对。
+
+## 在目标 Hub 接入两台独立设备
+
+- 每个 agent 记录完整 ID，核对客机上 Ubuntu 的 /etc/os-release 或 Windows 的系统版本。只在对应系统验收，先通过公网 HTTPS 确认 Hub 身份。未经认证返回 401 不代表 WSS 已连通。
+- Ubuntu 用 Linux 流程。检查 systemd 用户服务可用性，无法常驻时不承诺重连。Windows 使用官方 Link 托盘和用户计划任务，核对是否允许后台运行。参考 [Link](https://github.com/nwverse/persona/blob/main/docs/operations/link.md) 和 [Windows](https://github.com/nwverse/persona/blob/main/docs/operations/windows.md)。
+- 每台分别使用独立的短效配对流程。若只支持把配对材料放入 URL 查询或命令行，停止并等待合适的保密输入方式。不要共享凭据、持久化包含配对信息的环境快照或自动审批。卸载前先由主人在目标 Hub 撤销对应设备。
+- 回滚到 0.7.70 或更早版本前，清空环境名并移除新增的 cursor_cloud_platform 配置键，避免旧版本忽略选定系统。既有账号不必重建。
 
 ## 一轮验收与回退
 

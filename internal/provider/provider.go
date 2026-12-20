@@ -498,7 +498,7 @@ type StartSupporter interface {
 
 // StartTarget contains public identifiers for an owner to compare in the provider UI.
 type StartTarget struct {
-	Name, EnvironmentID, BuildID string
+	Name, EnvironmentID, BuildID, Platform string
 }
 
 // StartChecker optionally checks a SessionCreator's configured target without starting it.

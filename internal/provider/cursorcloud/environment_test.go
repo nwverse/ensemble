@@ -116,3 +116,34 @@ func TestCheckStartPaginatesAndStopsOnReadError(t *testing.T) {
 		})
 	}
 }
+
+func TestPlatformSelectionFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		target, guest string
+		change        bool
+	}{
+		{"", "ubuntu", false}, {"windows", "ubuntu", false}, {"ubuntu", "windows", false},
+		{"linux", "linux", false}, {"windows", "windows", true}, {"macos", "macos", true},
+	} {
+		t.Run(tc.target+"-"+tc.guest, func(t *testing.T) {
+			var a *Adapter
+			a = stub(t, "", func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" {
+					t.Fatal("unexpected write")
+				}
+				if r.URL.Path == envPath {
+					return response(r, 200, strings.Replace(macConfig, "macos", tc.guest, 1)), nil
+				}
+				if tc.change && r.URL.Path == envPath+"/builds/active" {
+					a.SetTarget("mac-smoke", "ubuntu")
+				}
+				return envFixture(t, r), nil
+			})
+			a.SetTarget("mac-smoke", tc.target)
+			_, _, err := a.CreateSession(t.Context(), "fake-cursor-test-key", "Smoke", "Only OS")
+			if err == nil {
+				t.Fatal("unexpected launch")
+			}
+		})
+	}
+}

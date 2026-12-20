@@ -1143,19 +1143,25 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		}})
 	}
 	if acct.Provider == cursorcloud.Name {
+		platform := "macOS"
 		target := l.t("未配置，请在 Ensemble 设置里填入已保存的环境名称", "Set the saved environment name in Ensemble settings")
 		if adapter, ok := a.club.Registry().Get(acct.Provider); ok {
-			if c, ok := adapter.(*cursorcloud.Adapter); ok && c.SupportsStart() {
-				target = c.Environment()
+			if c, ok := adapter.(*cursorcloud.Adapter); ok {
+				name, os := c.Target()
+				platform = cmp.Or(cursorcloud.PlatformLabel(os), l.t("平台设置无效", "Invalid platform"))
+				if name != "" {
+					target = name
+				}
 			}
 		}
 		sections = append(sections, wire.Section{
 			Title: l.t("Cursor 云端环境", "Cursor Cloud environment"),
 			Items: []wire.Component{
+				{Type: "row", Title: l.t("启动目标系统", "Target OS"), Value: platform},
 				{Type: "row", Title: l.t("已保存的名称", "Saved name"), Value: target},
-				{Type: "button", Title: l.t("只读检查 macOS 和构建", "Check macOS and build (read only)"), Action: &wire.Action{ID: actCursorCheck}},
+				{Type: "button", Title: l.t("只读检查系统和构建", "Check OS and build (read only)"), Action: &wire.Action{ID: actCursorCheck}},
 			},
-			Footer: l.t("检查不会新开任务。启动后请在 Cursor 核实 Darwin 和 arm64。机器配对只在 Persona Link 和「机器」页由本人完成，请勿向助手发送配对链接。", "Checking starts no agent. Verify Darwin and arm64 in Cursor after launch. Pair manually in Persona Link and Machines. Never send a pairing link to an agent."),
+			Footer: l.t("检查不会新开任务。启动后在「云电脑」核对实际系统。机器配对只在 Persona Link 和「机器」页由本人完成，请勿向助手发送配对链接。", "Checking starts no agent. Check the running OS under Cloud computer after launch. Pair manually in Persona Link and Machines. Never send a pairing link to an agent."),
 		})
 	}
 	if space.SupportsModels(acct.Provider) {
@@ -2002,7 +2008,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		if err != nil {
 			return refuse(cursorCheckProblem(l, err))
 		}
-		return done(l.t("已保存 macOS 配置，最新构建成功且已生效。尚未启动或核实客机。", "Saved macOS configuration and latest successful build are active. Guest not started or verified.") + " " + target.EnvironmentID + " / " + target.BuildID)
+		return done(cursorcloud.PlatformLabel(target.Platform) + l.t(" 配置匹配，构建已生效。尚未启动或核实客机。", " matches an active successful build. Guest not started or verified.") + " " + target.EnvironmentID + " / " + target.BuildID)
 	case actSync:
 		// club.accounts.sync answers ok whether or not the sync worked (a failure is kept on the account), so the
 		// outcome is read back from the account. Bound the interactive sync safely below Persona Hub's 20s uiTimeout.
@@ -2507,7 +2513,7 @@ func cursorCheckProblem(l lang, err error) string {
 	case cursorcloud.CodeEnvironment:
 		return l.t("无法唯一匹配环境，请检查准确名称和访问权限。", "Cannot identify one environment. Check the exact saved name and access.")
 	case cursorcloud.CodePlatform:
-		return l.t("无法核实 macOS。请检查已保存的平台，使用仓库文件时无法确认。", "Cannot verify macOS. Check the saved platform. A repository file can override it.")
+		return l.t("平台不匹配或无法核实。请核对选定系统和环境设置，排除仓库文件覆盖。", "Platform mismatch or unknown. Check the target OS and environment settings for a repository override.")
 	case cursorcloud.CodeBuild:
 		return l.t("请在 Cursor 的 Builds 核对最新构建。它必须成功、非草稿且已生效。", "Check Builds in Cursor. The latest build must be successful, non-draft and active.")
 	default:

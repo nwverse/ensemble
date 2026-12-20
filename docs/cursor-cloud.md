@@ -1,4 +1,4 @@
-# Cursor Cloud in Ensemble: macOS first
+# Cursor Cloud in Ensemble
 
 See the [cloud computer guide](cloud-computers.md) for existing tasks, browser evidence and desktop checks.
 
@@ -8,9 +8,13 @@ active agents and recent final run replies, reads latest run status, and can
 start, follow up, or cancel. It does not scrape a private Cursor endpoint,
 recover a full Cursor transcript, or use a browser session as an API credential.
 
+## Selecting a saved environment
+
+Set `cursor_cloud_platform` and `cursor_cloud_environment` together. The standalone configuration uses `PERSONAL_AGENT_CLUB_CURSOR_CLOUD_PLATFORM` and `PERSONAL_AGENT_CLUB_CURSOR_CLOUD_ENVIRONMENT`. The expected platform must be `macos`, `ubuntu` or `windows`. Omitted platform settings keep the macOS default. Only one target is active at a time. The check requires an explicit matching platform even for Ubuntu. The official API creates by name and cannot bind the request to the observed build or a hosted VM. Verify the running guest before pairing. Clear both settings before reverting to an earlier version.
+
 ## Before starting a macOS canary
 
-This patch adds **Check macOS and build (read only)** to the Cursor Cloud
+This patch adds **Check OS and build (read only)** to the Cursor Cloud
 account page. The check uses the paired account and issues GET requests only.
 Opening the page does not start a check. No API key belongs in extension
 configuration. In standalone mode the existing environment setting is

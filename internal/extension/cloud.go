@@ -25,7 +25,10 @@ const (
 	actCloudFind    = "cloud_find"
 	actCloudInspect = "cloud_inspect"
 	cloudPageSize   = 20
-	guestCheck      = `printf 'ENSEMBLE_OS_V1 %s %s\n' "$(uname -s)" "$(uname -m)"`
+	guestCheck      = `os=$(uname -s)
+if [ "$os" = Linux ] && grep -Eq '^ID="?ubuntu"?$' /etc/os-release 2>/dev/null; then os=Ubuntu; fi
+printf 'ENSEMBLE_OS_V1 %s %s\n' "$os" "$(uname -m)"`
+	guestWindows = `if ([Environment]::OSVersion.Platform -eq 'Win32NT') { "ENSEMBLE_OS_V1 Windows " + [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant() }`
 )
 
 type cloudProfile struct {
@@ -38,7 +41,7 @@ type cloudProfile struct {
 func cloudProfileFor(l lang, p string) (cloudProfile, bool) {
 	switch p {
 	case cursorcloud.Name:
-		return cloudProfile{"Cursor Cloud Agents", l.t("按 agent ID 查看任务、运行和制品", "Inspect tasks, runs and artifacts by agent ID"),
+		return cloudProfile{"Cursor Cloud Agents", l.t("查找任务，核对系统、运行和制品", "Inspect tasks, runs and artifacts by agent ID"),
 			l.t("GitHub @cursor、Slack @Build 与网页任务按同一账号下的 agent ID 合并。请在原帖核对触发人、权限和计费账号，在 Cursor 查看可用桌面。IDLE 时云机可能已休眠。", "GitHub @cursor, Slack @Build and web tasks share one agent ID per account. Check the original thread for initiator, permissions and payer. Check Cursor for desktop availability. An IDLE machine may be asleep."), true}, true
 	case browser.SiteDots.Provider:
 		return cloudProfile{"ChatGPT Dots", l.t("打开 Dot，核对云电脑与浏览器权限", "Open a dot and check cloud computer and browser permissions"),
@@ -212,6 +215,15 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 	}
 	if profile.shell {
 		v.Sections = append(v.Sections, guestSection(ctx, r, l, space, s))
+		if s.Provider == cursorcloud.Name {
+			v.Sections = append(v.Sections, wire.Section{
+				Title: l.t("接入 Persona", "Connect to Persona"),
+				Items: []wire.Component{
+					{Type: "row", Title: l.t("机器在线状态", "Machine presence"), Value: l.t("请在目标 Hub 核对", "Check on the target hub")},
+					{Type: "text", Text: l.t("在目标 Hub 打开「机器 → 添加电脑」。Ubuntu 选 Linux，Windows 选 Windows，macOS 选 Mac。核对域名和设备，由本人在 Persona Link 配对并确认。", "Open Machines → Add computer on your intended hub. Choose Linux for Ubuntu, Windows for Windows or Mac for macOS. Check the domain and device before pairing personally in Persona Link.")},
+					{Type: "text", Text: l.t("在「机器」确认在线后，再从 Persona 打开桌面。休眠唤醒后核对同一设备，避免重复配对。", "Once online in Machines, open the desktop from Persona. After wake, verify the same machine before considering a new pairing.")},
+				}, Footer: l.t("配对时暂停录屏，勿把链接或密钥发给助手。", "Pause recording for pairing. Keep links and keys out of chat.")})
+		}
 	}
 	return v
 }
@@ -244,7 +256,7 @@ func cloudReportSection(l lang, c provider.CloudReport) wire.Section {
 
 // Only accept a whole, small, allow-listed diagnostic in the last cached
 // assistant message. It is a report, not attestation. Never run or echo it.
-var guestLine = regexp.MustCompile(`^ENSEMBLE_OS_V1 (Linux|Darwin) (x86_64|arm64|aarch64)$`)
+var guestLine = regexp.MustCompile(`^ENSEMBLE_OS_V1 ((?:Linux|Ubuntu|Darwin) (?:x86_64|arm64|aarch64)|Windows (?:x64|arm64))$`)
 
 func guestSection(ctx context.Context, r *ext.UIRequest, l lang, space *core.Space, s store.Session) wire.Section {
 	sec := wire.Section{Title: l.t("客机系统自报", "Guest self-report"), Footer: l.t("仅检查本地缓存的末条回复。输出可被模拟，不证明当前在线。请勿发送密钥或配对链接。", "Checks only the last cached reply. Output may be simulated and cannot prove uptime. Never send keys or pairing links.")}
@@ -256,15 +268,18 @@ func guestSection(ctx context.Context, r *ext.UIRequest, l lang, space *core.Spa
 		b := rows[0].Blocks[0]
 		if b.Type == "text" && !b.Truncated && len(b.Text) <= 80 {
 			if m := guestLine.FindStringSubmatch(strings.TrimSpace(b.Text)); m != nil {
-				value = m[1] + " " + m[2] + " · " + cloudTime(rows[0].CreateTimeMs)
+				value = m[1] + " · " + cloudTime(rows[0].CreateTimeMs)
 			}
 		}
 	}
 	sec.Items = []wire.Component{{Type: "text", Text: value}, {Type: "text", Text: l.t("确认云端执行位置后，可在允许的终端手动运行。若由任务执行，只返回输出原文，可能计费。", "Confirm the cloud target, then run manually in a permitted terminal. If using a task, request only the single output line. Charges may apply.")}}
-	cmd := wire.Component{Type: "code", Language: "sh", Text: guestCheck}
-	if r.UIVersion > 0 && r.UIVersion < 4 {
-		cmd = wire.Component{Type: "text", Text: guestCheck}
+	command := func(language, text string) wire.Component {
+		cmd := wire.Component{Type: "code", Language: language, Text: text}
+		if r.UIVersion > 0 && r.UIVersion < 4 {
+			cmd = wire.Component{Type: "text", Text: text}
+		}
+		return cmd
 	}
-	sec.Items = append(sec.Items, cmd)
+	sec.Items = append(sec.Items, wire.Component{Type: "text", Text: "macOS / Ubuntu · sh"}, command("sh", guestCheck), wire.Component{Type: "text", Text: "Windows · PowerShell"}, command("powershell", guestWindows))
 	return sec
 }

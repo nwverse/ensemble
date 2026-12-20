@@ -26,6 +26,13 @@ type cursorFixtureHTTP func(*http.Request) (*http.Response, error)
 func (f cursorFixtureHTTP) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
+	for _, platform := range []string{"macos", "ubuntu", "windows"} {
+		t.Run(platform, func(t *testing.T) { testCursorCloudEntry(t, platform) })
+	}
+}
+func testCursorCloudEntry(t *testing.T, platform string) {
+	name := platform + "-test"
+	label := cursorcloud.PlatformLabel(platform)
 	const run = "run-00000000-0000-0000-0000-000000000002"
 	const key = "fixture-cursor-key"
 	const env = "8f14e45f-ceea-4e6b-9c3a-1d2e3f4a5b6c"
@@ -46,13 +53,13 @@ func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/v1/environments":
 			checks.Add(1)
-			body = `{"items":[{"name":"mac-test","id":"` + env + `"}]}`
+			body = fmt.Sprintf(`{"items":[{"name":%q,"id":%q}]}`, name, env)
 		case r.Method == "GET" && r.URL.Path == path:
-			cfg := `{"platform":"macos","install":"private-setup"}`
+			cfg := fmt.Sprintf(`{"platform":%q,"install":"private-setup"}`, platform)
 			if !ready.Load() {
-				cfg = `{"platform":"ubuntu"}`
+				cfg = `{"platform":"unknown"}`
 			}
-			body = fmt.Sprintf(`{"name":"mac-test","id":%q,"environmentJson":%q}`, env, cfg)
+			body = fmt.Sprintf(`{"name":%q,"id":%q,"environmentJson":%q}`, name, env, cfg)
 		case r.Method == "GET" && r.URL.Path == path+"/builds":
 			body = fmt.Sprintf(`{"items":[{"id":%q,"environmentId":%q,"status":"SUCCEEDED","draft":false}]}`, build, env)
 		case r.Method == "GET" && r.URL.Path == path+"/builds/active":
@@ -76,7 +83,7 @@ func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
 				AgentID string `json:"agentId"`
 				Env     map[string]string
 			}
-			if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Env["name"] != "mac-test" {
+			if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Env["name"] != name || b.Env["type"] != "cloud" || len(b.Env) != 2 {
 				t.Errorf("not the configured environment: %+v", b)
 			}
 			agent.Store(b.AgentID)
@@ -89,7 +96,12 @@ func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})}, "")
 	club := core.New(core.Options{Registry: provider.NewRegistry(a), FollowUps: []time.Duration{}, WatchLimit: -1})
-	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), json.RawMessage(`{"cursor_cloud_environment":"mac-test"}`))
+	config := map[string]string{"cursor_cloud_environment": name}
+	if platform != "macos" {
+		config["cursor_cloud_platform"] = platform
+	}
+	rawConfig, _ := json.Marshal(config)
+	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), rawConfig)
 	act(t, h, pageState{Page: pagePair, Provider: cursorcloud.Name}, actPair, map[string]string{fieldCredential: key})
 	space, err := club.Space(t.Context(), core.DefaultSpace)
 	if err != nil {
@@ -102,16 +114,16 @@ func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
 	id := status.Accounts[0].AccountID
 	page := pageState{Page: pageAccount, Account: id}
 	view, _ := json.Marshal(render(t, h, page))
-	if !strings.Contains(string(view), actCursorCheck) || !strings.Contains(string(view), "mac-test") || strings.Contains(string(view), key) || checks.Load() != 0 {
+	if !strings.Contains(string(view), actCursorCheck) || !strings.Contains(string(view), name) || !strings.Contains(string(view), label) || strings.Contains(string(view), key) || checks.Load() != 0 {
 		t.Fatal("account should show target without probing or revealing the key")
 	}
-	if res := act(t, h, page, actCursorCheck, nil); !strings.Contains(res.Toast, "无法核实 macOS") {
+	if res := act(t, h, page, actCursorCheck, nil); !strings.Contains(res.Toast, "平台不匹配") {
 		t.Fatal(res.Toast)
 	}
 	ready.Store(true)
 	res := act(t, h, page, actCursorCheck, nil)
 	data, _ := json.Marshal(res)
-	if !strings.Contains(res.Toast, build) || strings.Contains(string(data), "private-setup") || strings.Contains(string(data), key) || posts.Load() != 0 || checks.Load() != 2 {
+	if !strings.Contains(res.Toast, label) || !strings.Contains(res.Toast, build) || strings.Contains(string(data), "private-setup") || strings.Contains(string(data), key) || posts.Load() != 0 || checks.Load() != 2 {
 		t.Fatal("read-only check failed or exposed private setup")
 	}
 	setControl(t, club, id, core.ControlAuto)
@@ -122,7 +134,7 @@ func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
 		t.Fatalf("unattended allowed: %v", err)
 	}
 	describe.OriginDeviceID = attendedOrigin
-	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, "mac-test") || !strings.Contains(result.Action.Name, "计费") {
+	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, name) || !strings.Contains(result.Action.Name, label) || !strings.Contains(result.Action.Name, "计费") {
 		t.Fatalf("expected target billing confirmation: %+v %v", result, err)
 	}
 	var reply wire.ConnectorCallResult
@@ -155,7 +167,7 @@ func TestCursorCloudAccountAndAttendedOnlyLaunch(t *testing.T) {
 		}
 	}
 	preview := cloudJSON(t, render(t, h, detail))
-	if !strings.Contains(preview, "https://cursor.com/agents/"+agent.Load().(string)) || artifacts.Load() != 0 {
+	if !strings.Contains(preview, "接入 Persona") || !strings.Contains(preview, "PowerShell") || !strings.Contains(preview, "https://cursor.com/agents/"+agent.Load().(string)) || artifacts.Load() != 0 {
 		t.Fatal("render contacted Cursor or lost agent link")
 	}
 	resultView := cloudJSON(t, act(t, h, detail, actCloudInspect, nil))
