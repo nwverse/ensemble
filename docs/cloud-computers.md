@@ -67,9 +67,11 @@ if ([Environment]::OSVersion.Platform -eq 'Win32NT') { "ENSEMBLE_OS_V1 Windows "
 
 [Cursor 入口](https://docs.grok.com/build/agents-window/cloud-agent) · [Slack 身份和费用](https://docs.grok.com/build/agents-window/integrations/slack) · [公开 v1 接口](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) · [虚拟机生命周期](https://docs.grok.com/build/agents-window/cloud-agent/security) · [Grok Bot 电脑](https://docs.grok.com/grok-bot/computer-and-apps) · [ChatGPT 云浏览器](https://help.openai.com/en/articles/20001280-using-cloud-browser-in-chatgpt) · [Dots 与 Work Cloud 权限](https://help.openai.com/en/articles/20001554-managing-dots-in-chatgpt-workspaces)
 
-## Grok Bot 和 Muse 的 Persona Link 接入（隔离候选）
+## Cursor Cloud、Grok Bot 和 Muse 的 Persona Link 接入
 
-1. 在「账号 → 云电脑」选已同步的会话，核对账号、任务和原电脑。仅操作本人拥有且供应商允许接入的机器。Grok Bot 的不同 Bot 共用账号电脑，各自有独立屏幕，配对一次即可。Muse 以会话为匹配范围，无法从会话判断底层虚机是否共用，已有机器请用原条目。
+参见[夺舍计划 RFC](https://github.com/nwverse/ensemble/issues/156)。仅在当前 Hub 核对记录。旧的自定义名称不会自动迁移。
+
+1. 在「账号 → 云电脑」选已同步的会话，核对账号、任务和原电脑。仅操作本人拥有且供应商允许接入的机器。Cursor 使用账号和完整 Agent ID 匹配。恢复任务可能换机，须核实原机后再操作。Grok Bot 的不同 Bot 共用账号电脑，各自有独立屏幕，配对一次即可。Muse 以会话为匹配范围，无法从会话判断底层虚机是否共用，已有机器请用原条目。
 2. 先在同一助手的「机器」页查重。没有对应机器时，回会话复制机器编号，在「机器 → 添加电脑」选择原机系统，粘贴为名称。配套 Web 版本会按该编号申请添加，已有编号会提示返回。旧客户端如生成了不同编号或添加了数字后缀，请停止并核对。移除重加账号会改变匹配范围。
 3. 仅在原机允许安装和运行 Link 时，使用 Persona 自带的私密配对流程。不要把配对信息发送到聊天、日志或工单。由主人核对原机与编号，确认加入。编号只能匹配 Hub 记录，无法独立证明供应商物理机器身份。任何不一致都应拒绝。
 4. 在「查看连接」观察 Link 在线、待确认、节点未就绪及断线。仅在该页每 30 秒读取 Hub，返回后停止。按[官方 Link 指南](https://github.com/nwverse/persona/blob/main/docs/operations/link.md)在授权环境使用可用的系统服务。系统服务负责重连，原机休眠、重置、失去权限或不支持常驻服务时不能保证在线。恢复原机后复用原登记。撤销时在 Persona「机器」移除授权，并在原机停用 Link。移除 Ensemble 账号不会卸载独立服务。

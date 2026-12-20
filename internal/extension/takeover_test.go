@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/store"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -19,7 +20,7 @@ import (
 const methodMachinesPairLink = "machines.pair_link"
 
 func TestTaskMachineEntry(t *testing.T) {
-	for _, p := range []string{grokBot, providerMuse} {
+	for _, p := range []string{grokBot, providerMuse, cursorcloud.Name} {
 		t.Run(p, func(t *testing.T) {
 			ctx := t.Context()
 			fake := &termBoxProvider{quotaTestProvider: quotaTestProvider{name: p}, box: provider.BoxState{State: "running"}}
@@ -39,6 +40,9 @@ func TestTaskMachineEntry(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := store.Session{AccountID: acct.AccountID, Provider: p, ExternalID: "fixture", Title: "My task", Kind: protocol.KindTask}
+			if p == cursorcloud.Name {
+				s.ExternalID = "bc-11111111-1111-4111-8111-111111111111"
+			}
 			s.SessionKey = core.SessionKey(p, acct.AccountID, s.ExternalID)
 			if _, err = sp.Store().UpsertSessions(ctx, []store.Session{s}, 1); err != nil {
 				t.Fatal(err)
@@ -62,7 +66,7 @@ func TestTaskMachineEntry(t *testing.T) {
 				{"待配对", machineStatusResult{Exists: true, Pending: true}, false},
 				{"待主人确认", machineStatusResult{Exists: true, Pending: true, Online: true}, false},
 				{"已接入 · 在线", machineStatusResult{Exists: true, Online: true, NodeOnline: true}, false},
-				{"已接入 · 在线", machineStatusResult{Exists: true, Online: true, NodeOnline: true}, false},
+				{"终端未就绪", machineStatusResult{Exists: true, Online: true}, false},
 				{"待重连", machineStatusResult{Exists: true}, false},
 				{"已接入 · 在线", machineStatusResult{Exists: true, Online: true, NodeOnline: true}, false},
 				{"无法核实", machineStatusResult{MachineID: "other", Exists: true, Online: true, NodeOnline: true}, false},
@@ -151,8 +155,15 @@ func TestTaskMachineEntry(t *testing.T) {
 			}
 			other := s
 			other.ExternalID += "2"
+			if p == cursorcloud.Name {
+				other.SessionKey = core.SessionKey(p, acct.AccountID, other.ExternalID)
+				if taskMachineID(acct, other) != "" {
+					t.Fatal("malformed agent was matched")
+				}
+				other.ExternalID = "bc-22222222-2222-4222-8222-222222222222"
+			}
 			other.SessionKey = core.SessionKey(p, acct.AccountID, other.ExternalID)
-			if (taskMachineID(acct, other) == mid) != (p == grokBot) {
+			if taskMachineID(acct, other) == "" || (taskMachineID(acct, other) == mid) != (p == grokBot) {
 				t.Error("session collision")
 			}
 			other.AccountID = "a000000000000"

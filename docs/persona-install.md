@@ -1158,7 +1158,7 @@ Bot account, *重新登录* / sign in again), then:
   `assistant_runtime` off the page says to switch that on instead of offering a switch that does nothing;
 - syncing (sync now, pause, resume; for a Grok Bot account that works, *重新登录* waits here with a line saying it is
   only for when its sign-in stops working), which allowance the avatar shows (only a sentence while the service has
-  reported none), and for Grok Bot and Muse an advanced part that connects the agent's own cloud computer to Persona;
+  reported none), and a [cloud computer panel](cloud-computers.md) for manual Persona Link matching from Cursor Cloud, Grok Bot and Muse;
 - removing it, keeping or deleting its chats.
 
 Times read the same on every page, in the viewer's time zone: within 7 days relative (*刚刚*, *5 分钟前*, *3 小时前*,

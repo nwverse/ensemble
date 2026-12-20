@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -33,7 +34,7 @@ func taskProvider(p string) bool { return p == grokBot || p == providerMuse }
 // https://docs.grok.com/grok-bot/computer-and-apps
 // Keep the local account boundary even if external identifiers coincide.
 func taskMachineID(acct protocol.Account, s store.Session) string {
-	if !taskProvider(acct.Provider) || acct.Status != protocol.AccountActive ||
+	if (!taskProvider(acct.Provider) && acct.Provider != cursorcloud.Name) || acct.Status != protocol.AccountActive ||
 		!core.ValidAccountID(acct.AccountID) || s.IsHidden || s.Provider != acct.Provider ||
 		s.AccountID != acct.AccountID || s.ExternalID == "" ||
 		s.SessionKey != core.SessionKey(acct.Provider, acct.AccountID, s.ExternalID) {
@@ -41,6 +42,14 @@ func taskMachineID(acct protocol.Account, s store.Session) string {
 	}
 	scope := s.SessionKey
 	label := "muse"
+	if acct.Provider == cursorcloud.Name {
+		// A Cursor agent can outlive a guest. Match only the local task, never
+		// infer a guest identity from a run, a repository, or a display name.
+		if acct.ExternalAccountID == "" || cursorcloud.AgentURL(s.ExternalID) == "" || s.Kind != protocol.KindTask {
+			return ""
+		}
+		label = "cursor"
+	}
 	if acct.Provider == grokBot {
 		if acct.ExternalAccountID == "" {
 			return ""

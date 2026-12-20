@@ -215,7 +215,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 	if report != nil && s.Provider == cursorcloud.Name && report.AgentID == s.ExternalID {
 		v.Sections = append(v.Sections, cloudReportSection(l, *report))
 	}
-	if taskProvider(s.Provider) {
+	if taskProvider(s.Provider) || s.Provider == cursorcloud.Name {
 		if taskMachineID(acct, s) == "" {
 			return unavailable()
 		}
@@ -224,7 +224,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 			v.Sections = []wire.Section{{Title: sec.Title, Items: []wire.Component{{Type: "text", Text: l.t("仅检查 Persona 连接。返回后停止刷新。", "Checking Persona only. Go back to stop refreshing.")}}}, a.taskMachine(ctx, l, acct, s, false), machineWatch(l, ui(r), st)}
 			return v
 		}
-		allowActions := s.Provider == providerMuse
+		allowActions := s.Provider == providerMuse || s.Provider == cursorcloud.Name
 		if s.Provider == grokBot {
 			value := l.t("未知", "Unknown")
 			if box, supported, err := space.AccountBoxState(ctx, acct.AccountID); err != nil {
@@ -236,7 +236,13 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 			}
 			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "row", Title: l.t("账号沙箱 · 只读", "Account sandbox · read only"), Value: value, Subtitle: l.t("此状态不能证明任务运行位置。查询不会唤醒机器。", "This does not establish task location. Checking does not wake the machine.")}}})
 		}
-		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions), machineWatch(l, ui(r), st), a.terminalEntrySection(ctx, l, ui(r), acct))
+		if s.Provider == cursorcloud.Name {
+			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("同一 Agent 恢复后可能更换云机。请核对原机，已添加的电脑直接在「机器」页使用。", "The same agent may resume on a different computer. Verify the original guest. Use Machines for an existing registration.")}}})
+		}
+		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions), machineWatch(l, ui(r), st))
+		if taskProvider(s.Provider) {
+			v.Sections = append(v.Sections, a.terminalEntrySection(ctx, l, ui(r), acct))
+		}
 	}
 	if s.Provider == grokBot {
 		v.Sections = append(v.Sections, wire.Section{Title: l.t("查看 Grok Bot 桌面", "View the Grok Bot desktop"), Items: []wire.Component{

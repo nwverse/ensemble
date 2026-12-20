@@ -169,6 +169,7 @@ scripts/persona-test.sh        # 运行 Persona Hub 官方一致性校验（需�
 | **Claude 工作（Cowork）** | `claude_work` | 浏览器 | 已配对电脑浏览器（Claude Duet 的同登录入口） | `/api/organizations/<id>/usage` | 支持（claude.ai「New task」工作模式；`/v1/code/sessions` 中带 `cowork-remote` 标签的会话） | 会话状态、平台未读（`mark_read`）、工具权限确认卡 |
 | **Claude Code 网页版** | `claude_code` | 浏览器 | 已配对电脑浏览器（Claude Duet 的同登录入口） | `/api/organizations/<id>/usage` | 支持（claude.ai/code 云端会话，可选 `repo`、`branch` 与模型；读 `/v1/code/sessions` 事件流） | 会话状态、平台未读、工具权限确认卡 |
 | **ChatGPT Codex** | `chatgpt_codex` | 浏览器 | 已配对电脑浏览器（ChatGPT Dots 的同登录入口，共用标签页） | `/backend-api/wham/usage` | 支持（Codex 模式云端任务，Codex `model/list` + 模型选择器；经页面的 Codex app-server WebSocket 读取） | 轮次状态、批准卡片 |
+| **[Cursor Cloud](docs/cursor-cloud.md)** | `cursor_cloud` | 原生接口 | 用户 API Key | 在 Cursor 核对账单 | 任务列表、最新运行、媒体数量 | 确认后启动、追问与取消 · [夺舍计划 RFC](https://github.com/nwverse/ensemble/issues/156) |
 | **Grok Bot** | `grok_bot` | 原生接口 | 设备码登录（`club.logins.grok_bot.*`）或粘贴 Token（支持自动刷新） | `GetSandUsageStatus`、`GetCurrentPeriodUsage` + 429 | 发送后 `90 s` 实时流监听 | `club.live` + 云沙箱休眠无感探测 |
 | **ChatGPT Dots** | `dots` | 浏览器 | 已配对电脑浏览器 | `/backend-api/wham/usage` | 多角色 Dots 会话同步与回复 | 浏览器串行门禁 + Live Screen |
 | **Muse 网页版** | `muse` | 浏览器 | 已配对电脑浏览器 | Settings › General › Usage | 主会话与侧边会话同步 | 手动配置的 SSH / Persona Link 核对 |
