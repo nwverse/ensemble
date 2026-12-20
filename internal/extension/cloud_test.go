@@ -57,7 +57,7 @@ func TestCloudAccountEntry(t *testing.T) {
 	}{
 		{"dots", "https://chatgpt.com/dots/sample-1", "Dot 中选择", true},
 		{"chatgpt_work", "https://chatgpt.com/c/sample-1", "Work Cloud", true},
-		{"chatgpt_codex", "https://chatgpt.com/local/sample-1", "Codex", true},
+		{"chatgpt_codex", "https://chatgpt.com/local/sample-1", "去 Codex 查看桌面入口", true},
 		{"chatgpt_chat", "https://chatgpt.com/c/sample-1", "原对话提供浏览器", false},
 		{grokBot, "", "共用文件", true},
 	} {
@@ -143,6 +143,92 @@ func TestCloudOSReports(t *testing.T) {
 	for _, line := range []string{"Windows amd64", "Windows x64 more", "Ubuntu x64", "Windows x64\nUbuntu arm64", "Windows x64?token=a"} {
 		if guestLine.MatchString("ENSEMBLE_OS_V1 " + line) {
 			t.Fatal(line)
+		}
+	}
+}
+
+// Exercise the account → cloud task → terminal route under the extension host.
+// The target belongs to the account. Nothing in the ChatGPT task can set it.
+func TestCloudChatGPTWebShell(t *testing.T) {
+	ctx := t.Context()
+	club := core.New(core.Options{Registry: provider.NewRegistry(named{"chatgpt_codex"}, named{"chatgpt_work"}, named{"dots"}, named{"chatgpt_chat"}), FollowUps: []time.Duration{}, WatchLimit: -1})
+	h := exttest.StartWith(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), func(p *wire.InitializeParams) {
+		p.Extension.DataDir = t.TempDir()
+		p.Config = json.RawMessage(`{}`)
+		p.Hub.ExtensionPoints = map[string]int{pointTerminalSession: 1}
+	})
+	sp, err := club.Space(ctx, core.DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"chatgpt_codex", "chatgpt_work", "dots", "chatgpt_chat"} {
+		acct, err := sp.AddAccount(ctx, protocol.AddAccountParams{Provider: p, Credential: "fixture-" + p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := acct.AccountID
+		s := store.Session{AccountID: id, Provider: p, ExternalID: "same-id", SessionKey: core.SessionKey(p, id, "same-id"), Kind: protocol.KindTask, Ref: map[string]string{"ssh": "ignored.example"}}
+		if _, err = sp.Store().UpsertSessions(ctx, []store.Session{s}, 1); err != nil {
+			t.Fatal(err)
+		}
+		detail := cloudPageFrom(t, render(t, h, pageState{Page: pageCloud, Account: id}), s.SessionKey)
+		cloud := render(t, h, detail)
+		entry := actionsOf(cloud)["open-terminal"]
+		if p == "chatgpt_chat" {
+			if entry != nil {
+				t.Fatal("ordinary chat gained a cloud terminal")
+			}
+			continue
+		}
+		var terminal pageState
+		if entry == nil || entry.Push == nil || json.Unmarshal([]byte(entry.Push.State), &terminal) != nil || terminal.Page != pageTerminal || terminal.Account != id {
+			t.Fatalf("%s: wrong terminal entry", p)
+		}
+		before := render(t, h, terminal)
+		if !strings.Contains(viewText(before), fieldTermSSHTarget) || strings.Contains(viewText(before), "ignored.example") || actionsOf(before)["webshell-open"] != nil {
+			t.Fatalf("%s: implicit SSH host or missing configuration", p)
+		}
+		cfg := core.SSHTarget{Target: "dev@owned.example", Transport: core.TransportSSH}
+		act(t, h, terminal, actTermSaveSSH, map[string]string{fieldTermSSHTarget: cfg.Target, fieldTermSSHTransport: cfg.Transport})
+		after := render(t, h, terminal)
+		open := actionsOf(after)["webshell-open"]
+		if open == nil || open.Open != webShellOpenLink(id, cfg) || !strings.Contains(viewText(after), open.Open[len(open.Open)-8:]) {
+			t.Fatalf("%s: missing owner check", p)
+		}
+		if err := wire.CheckExtensionOpenFor(open.Open, ID); err != nil {
+			t.Fatal(err)
+		}
+		if p == "chatgpt_codex" {
+			// Keep the real account resolver and lifecycle. Replace only SSH
+			// with a local PTY running cat, without any network connection.
+			rec := &recHub{}
+			w := newWebShells(club, nil)
+			w.hub = func() webShellHub { return rec }
+			w.argv = func(core.SSHTarget) ([]string, error) { return []string{"/bin/cat"}, nil }
+			defer w.closeAll(time.Second)
+			target := strings.TrimPrefix(open.Open, "persona://ext-terminal/"+ID+"/")
+			params := wire.TerminalOpenParams{Target: target, SessionID: "chatgpt-fixture", Cols: 80, Rows: 24}
+			if _, err := w.Open(ctx, params); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Input(ctx, "chatgpt-fixture", []byte("hello-desktop\n")); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, "local PTY echo", func() bool { return strings.Contains(rec.output(), "hello-desktop") })
+			if err := sp.SetAccountSSHTarget(ctx, id, core.SSHTarget{Target: "other.example"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Input(ctx, "chatgpt-fixture", []byte("stale\n")); err == nil {
+				t.Fatal("accepted stale input")
+			}
+			params.SessionID = "new-fixture"
+			if _, err := w.Open(ctx, params); err == nil {
+				t.Fatal("reopened stale target")
+			}
+		}
+		act(t, h, terminal, actTermClearSSH, nil)
+		if actionsOf(render(t, h, terminal))["webshell-open"] != nil {
+			t.Fatal("cleared target still offered")
 		}
 	}
 }

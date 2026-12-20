@@ -37,7 +37,7 @@ func TestWebAssetsTilesAndCSRFGuard(t *testing.T) {
 	defer srv.Close()
 
 	// Root HTML and embedded assets load with strict CSP.
-	for _, path := range []string{"/", "/assets/styles.css", "/assets/app.js"} {
+	for _, path := range []string{"/", "/assets/styles.css", "/assets/app.js", "/assets/desktop.js", "/assets/desktop.css"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)

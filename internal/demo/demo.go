@@ -416,7 +416,7 @@ type Suite struct {
 }
 
 // NewSuite constructs the full Personal Agent Club demo suite (Gemini Tasks, Claude Duet, Grok Bot, ChatGPT Dots,
-// Muse, and Groq) plus the lightweight echo adapter.
+// ChatGPT Codex, Muse, and Groq) plus the lightweight echo adapter.
 func NewSuite(now func() time.Time) (*Suite, *provider.Registry) {
 	if now == nil {
 		now = time.Now
@@ -844,6 +844,26 @@ func buildSpecs() []demoSpec {
 						},
 					},
 				}
+			},
+		},
+		{
+			name: "chatgpt_codex", connection: protocol.ConnectionBrowser,
+			credential: "synth-cred-codex-0001", externalID: "codex-demo-alex",
+			alias: "alex@studio.example", control: string(core.ControlRead),
+			canStart: true, startKind: protocol.KindTask, replyPrefix: "Codex",
+			sessions: func(now time.Time) []*demoSession {
+				return []*demoSession{{
+					remote: provider.RemoteSession{
+						ExternalID: "demo-desktop", Title: "Codex · 桌面预览", Kind: protocol.KindTask,
+						CanSend: true, LastActivityMs: msAgo(now, 12*time.Minute),
+					},
+					initial: []provider.RemoteMessage{
+						{ExternalID: "cd-1", Role: protocol.RoleUser, Position: 1, CreateTimeMs: msAgo(now, 13*time.Minute),
+							Blocks: []protocol.Block{protocol.TextBlock("我想边看桌面边核对这次改动。")}},
+						{ExternalID: "cd-2", Role: protocol.RoleAssistant, Position: 2, CreateTimeMs: msAgo(now, 12*time.Minute),
+							Blocks: []protocol.Block{protocol.TextBlock("在任务标题旁打开「桌面与 WebShell」，选择一个测试标签页。这里使用演示数据，不连接真实云机。")}},
+					},
+				}}
 			},
 		},
 		{

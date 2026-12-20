@@ -424,6 +424,9 @@ func (a *accounts) terminalEntrySection(ctx context.Context, l lang, at string, 
 	case hasSSH:
 		badge = &wire.Badge{Text: l.t("已配 SSH", "SSH ready"), Tone: wire.TonePositive}
 		sub = l.t("WebShell 目标 "+saved.Target+"。独立 SSH 连接，请先核对地址。", "WebShell destination "+saved.Target+". Verify this separate SSH connection first.")
+	case chatGPTDesktop(acct.Provider):
+		badge = &wire.Badge{Text: l.t("独立连接", "Separate"), Tone: wire.ToneNeutral}
+		sub = l.t("在 ChatGPT 原桌面打开终端，或为此账号另配已授权的 SSH 目标。WebShell 可能连接另一台机器。", "Use Terminal on the original ChatGPT desktop or configure a separate authorized SSH target. WebShell may reach another computer.")
 	case taskProvider(acct.Provider):
 		badge = &wire.Badge{Text: l.t("独立连接", "Separate connection"), Tone: wire.ToneNeutral}
 		sub = l.t("WebShell 只连接你另行配置的 SSH 地址。没有授权地址时请在原应用或 Persona「机器」页查看。", "WebShell uses a separately configured SSH destination. Without an authorized address, use the original app or Persona Machines.")
@@ -491,7 +494,7 @@ func (a *accounts) terminalView(ctx context.Context, r *ext.UIRequest, l lang, s
 	})
 
 	// Section 2: SSH connection configuration (for cloud-VM / SSH-capable accounts or if already configured).
-	if sshCapableProvider(acct.Provider) || hasSSH {
+	if sshCapableProvider(acct.Provider) || chatGPTDesktop(acct.Provider) || hasSSH {
 		transportVal := core.TransportSSH
 		if hasSSH {
 			transportVal = core.NormalizeTransport(saved.Transport)
@@ -779,6 +782,10 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 				})
 			}
 		}
+	case "chatgpt_codex", "chatgpt_work", "dots":
+		items = append(items, wire.Component{
+			Type: "text", Text: l.t("ChatGPT 任务不提供 SSH 地址。原桌面如有终端，请在原页操作。这里的 WebShell 使用整个账号共用的独立 SSH 目标，可能与当前任务不同。只填写你获准使用的地址。", "A ChatGPT task supplies no SSH address. Use Terminal in the original desktop if offered. WebShell uses a separate SSH host shared by this account’s tasks. Verify the host and your permission before use."),
+		})
 	case echo.Name:
 		items = append(items, wire.Component{
 			Type:     "row",
@@ -797,9 +804,7 @@ func (a *accounts) terminalEnvItems(ctx context.Context, l lang, space *core.Spa
 			detail = l.t("claude.ai 网页版不对外提供 SSH 或持续终端会话入口。", "claude.ai on the web does not expose SSH or a persistent shell.")
 		case "claude_code":
 			detail = l.t("Claude Code 网页版在 Anthropic 托管的云端沙箱里运行，不对外提供 SSH；要它跑命令请直接派任务。", "Claude Code on the web runs in Anthropic's hosted cloud sandbox without SSH; dispatch a task to run commands.")
-		case "chatgpt_codex":
-			detail = l.t("Codex 云端任务在 OpenAI 托管的云端环境里运行，不对外提供 SSH；要它跑命令请直接派任务。", "Codex cloud tasks run in OpenAI's hosted environment without SSH; dispatch a task to run commands.")
-		case "dots", "chatgpt_work", "chatgpt_chat":
+		case "chatgpt_chat":
 			detail = l.t("ChatGPT 网页版不对外提供 SSH 或持续终端会话入口。", "ChatGPT web does not expose SSH or a persistent shell.")
 		case providerGeminiAgent:
 			detail = l.t("Gemini Agent 网页版是一条与 Agent 的持续对话，不对外提供 SSH 或终端入口。", "Gemini Agent on the web is one ongoing thread with the agent, without an SSH or shell.")

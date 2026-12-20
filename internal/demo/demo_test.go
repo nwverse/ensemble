@@ -47,8 +47,8 @@ func TestDemoClubSeedsUnifiedConversationalHub(t *testing.T) {
 	if err := call("agentsrc.status", nil, &status); err != nil {
 		t.Fatal(err)
 	}
-	if len(status.Accounts) != 6 {
-		t.Fatalf("expected 6 demo accounts, got %d", len(status.Accounts))
+	if len(status.Accounts) != 7 {
+		t.Fatalf("expected 7 demo accounts, got %d", len(status.Accounts))
 	}
 
 	byProvider := map[string]protocol.Account{}

@@ -19,7 +19,15 @@
 | ChatGPT 聊天 | 打开原对话核对网页操作 | 仅在原产品提供时查看浏览器截图或接管。普通聊天不提供本面板的系统检查 |
 | Grok Bot | 找到原会话，按提示在原应用右侧打开电脑预览，查看缓存中的系统自报 | 同一用户的多个 Bot 共用文件和登录态，独立屏幕不能隔离秘密 |
 
-OpenAI API 的[托管浏览器](https://developers.openai.com/api/docs/guides/agents-api/tools/computer-use)和[托管沙箱](https://developers.openai.com/api/docs/guides/agents-api/environments/openai-hosted)有独立的项目和执行环境。这一版没有调用它们，也没有导入已有 ChatGPT 网页会话、Cookie、浏览器控制链接或凭据。新增页面不启动任务，不自动向机器人发消息，不申请桌面权限，不创建 Persona 机器。既有账号的后台同步及其自身权限不变。
+OpenAI API 的[托管浏览器](https://developers.openai.com/api/docs/guides/agents-api/tools/computer-use)和[托管沙箱](https://developers.openai.com/api/docs/guides/agents-api/environments/openai-hosted)有独立的项目和执行环境。这一版没有调用它们，也没有导入已有 ChatGPT 网页会话、Cookie、浏览器控制链接或凭据。打开页面不启动任务，不自动向机器人发消息，不申请桌面权限，不创建 Persona 机器。既有账号的后台同步及其自身权限不变。
+
+## ChatGPT 桌面与 WebShell
+
+- 在 Standalone「统一对话」选择已同步的 Codex、Work 或 Dots 任务，点「桌面与 WebShell」。右栏按账号和任务编号打开对应的 ChatGPT 原页。请先核对原页的登录账号和环境。任务提供「桌面」时，可在原页展开并按需获取控制权。普通聊天没有此入口。
+- 如需边聊边看，在同一浏览器打开原任务的桌面或已授权的 WebShell，返回 Ensemble 点「选择标签页预览」，只选对应标签页。整个标签页（含聊天、通知以及之后导航到的内容）都可能可见。请自行核对来源，切换页面、登录或输入敏感信息前停止共享。浏览器没有提供可靠的任务身份，画面不会计入机器在线或已配对。
+- 预览仅在本机播放，无音频、录制、上传或键鼠转发。切换任务、切换桌面与 WebShell、关闭面板、按 Esc 或收到账号停用状态都会停止预览。停止预览不会结束原任务或关闭远端终端。浏览器不支持标签页共享时直接使用原站。需要安全上下文（HTTPS 或本地回环）且浏览器允许共享。整屏、窗口和无法确认类型的来源均不展示。
+- 要交互式 WebShell，在 Persona 扩展「Ensemble → 账号 → 云电脑 → 任务 → 打开远端终端入口」配置已授权的独立 SSH 目标。目标按账号共用，可能与原任务完全无关。核对主机、连接方式和编号末八位，再由主人确认打开。ChatGPT 任务链接不含 SSH 地址。没有独立目标时，只在原桌面提供终端且获准时直接操作。
+- 离线验收可运行 `go run ./cmd/personal-agent-club serve -demo -listen 127.0.0.1:7655 -socket none`，通过启动时的本地链接打开「Codex · 桌面预览」。演示数据不打开 ChatGPT。选择无敏感内容的测试标签页，核对动态更新、放大、关闭与再次授权。安装 Playwright 和 Chromium 的测试环境也可执行 `node scripts/test-task-desktop.cjs`，使用模拟媒体流验证拒绝、延迟授权与撤权等路径。
 
 ## Cursor 只读核查
 

@@ -121,8 +121,8 @@ func TestServeDemoModeEndToEnd(t *testing.T) {
 
 	var status protocol.StatusResult
 	callRPC("agentsrc.status", nil, &status)
-	if len(status.Accounts) != 6 {
-		t.Fatalf("expected 6 demo accounts, got %d", len(status.Accounts))
+	if len(status.Accounts) != 7 {
+		t.Fatalf("expected 7 demo accounts, got %d", len(status.Accounts))
 	}
 
 	var sessions protocol.SessionsResult
