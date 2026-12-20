@@ -496,6 +496,16 @@ type StartSupporter interface {
 	SupportsStart() bool
 }
 
+// StartTarget contains public identifiers for an owner to compare in the provider UI.
+type StartTarget struct {
+	Name, EnvironmentID, BuildID string
+}
+
+// StartChecker optionally checks a SessionCreator's configured target without starting it.
+type StartChecker interface {
+	CheckStart(ctx context.Context, credential string) (StartTarget, error)
+}
+
 // CanStart reports whether a can open a new session with its first message (SessionCreator, and SupportsStart when
 // it tells).
 func CanStart(a Adapter) bool {
@@ -754,4 +764,22 @@ func IsRefusal(err error) bool {
 // after the owner removes one.
 type EntrySiblings interface {
 	Siblings() []string
+}
+
+// CloudInspector optionally extends LiveStater with a user-requested, read-only
+// report. It conveys neither a desktop handle nor a machine credential.
+type CloudInspector interface {
+	InspectCloud(ctx context.Context, credential, agentID string) (CloudReport, error)
+}
+
+// CloudReport contains only public IDs, allow-listed states and summary data.
+// Artifacts belong to the agent, even when their timestamps overlap this run.
+type CloudReport struct {
+	AgentID, AgentStatus, RunID, RunStatus string
+	RunStartMs, RunUpdateMs                int64
+	Artifacts                              *CloudArtifacts // nil when the list could not be verified
+}
+type CloudArtifacts struct {
+	Images, Videos, OlderMedia int
+	LatestMediaMs              int64
 }

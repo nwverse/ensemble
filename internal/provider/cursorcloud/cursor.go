@@ -125,6 +125,7 @@ func session(m map[string]any) provider.RemoteSession {
 }
 func (a *Adapter) ListSessions(ctx context.Context, key string) ([]provider.RemoteSession, error) {
 	var out []provider.RemoteSession
+	seen := map[string]bool{}
 	cursors := map[string]bool{}
 	cursor := ""
 	for page := 0; page < maxAgentPages; page++ {
@@ -142,7 +143,8 @@ func (a *Adapter) ListSessions(ctx context.Context, key string) ([]provider.Remo
 		}
 		for _, item := range items {
 			s := session(item)
-			if agentID(s.ExternalID) {
+			if agentID(s.ExternalID) && !seen[s.ExternalID] {
+				seen[s.ExternalID] = true
 				out = append(out, s)
 			}
 		}
@@ -297,13 +299,17 @@ func (a *Adapter) CreateSession(ctx context.Context, key, title, text string) (p
 	return a.CreateSessionWithOptions(ctx, key, text, provider.StartOptions{Title: title})
 }
 func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string, o provider.StartOptions) (provider.RemoteSession, provider.SendResult, error) {
-	env := *a.environment.Load()
-	if env == "" {
+	if !a.SupportsStart() {
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeUnavailable}
 	}
 	if strings.TrimSpace(text) == "" || len([]rune(o.Title)) > 100 || o.Repo != "" || o.Branch != "" {
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeRequestFailed}
 	}
+	target, err := a.CheckStart(ctx, key)
+	if err != nil {
+		return provider.RemoteSession{}, provider.SendResult{}, err
+	}
+	env := target.Name
 	id := "bc-" + uuid.NewString()
 	body := map[string]any{"agentId": id, "prompt": map[string]string{"text": text},
 		"env": map[string]string{"type": "cloud", "name": env}, "autoCreatePR": false, "workOnCurrentBranch": false}

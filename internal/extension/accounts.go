@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf16"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -108,6 +109,7 @@ const (
 // Actions of the accounts UI.
 const (
 	actSync               = "sync"
+	actCursorCheck        = "cursor_environment_check"
 	actPause              = "pause"
 	actResume             = "resume"
 	actRemove             = "remove"
@@ -164,14 +166,17 @@ const (
 // pageState is the page's state as the apps send it back: which page, about what, and the last action's outcome.
 // Never a credential.
 type pageState struct {
-	Page        string `json:"p,omitempty"`
-	Account     string `json:"a,omitempty"`
-	Provider    string `json:"v,omitempty"`
-	Login       string `json:"l,omitempty"`
-	LoginURL    string `json:"u,omitempty"`
-	Note        string `json:"n,omitempty"`
-	NoteTone    string `json:"t,omitempty"`
-	ConfirmAuto bool   `json:"ca,omitempty"`
+	CloudSource  string `json:"cloud_source,omitempty"`
+	CloudSession string `json:"cloud_session,omitempty"`
+	CloudOffset  int    `json:"cloud_offset,omitempty"`
+	Page         string `json:"p,omitempty"`
+	Account      string `json:"a,omitempty"`
+	Provider     string `json:"v,omitempty"`
+	Login        string `json:"l,omitempty"`
+	LoginURL     string `json:"u,omitempty"`
+	Note         string `json:"n,omitempty"`
+	NoteTone     string `json:"t,omitempty"`
+	ConfirmAuto  bool   `json:"ca,omitempty"`
 	// Chan and Repos are the 仓库 page's channel and repositories (repos_page.go), for 重新检测并挂载.
 	Chan  string `json:"c,omitempty"`
 	Repos string `json:"r,omitempty"`
@@ -295,6 +300,8 @@ func (a *accounts) view(ctx context.Context, r *ext.UIRequest, st pageState) *wi
 	switch {
 	case r.Contribution == HomeCardUI || r.Placement == wire.PlacementOverviewCard:
 		v = a.cardView(ctx, l)
+	case st.Page == pageCloud:
+		v = a.cloudView(ctx, r, l, st, nil)
 	case st.Page == pageAccount:
 		v = a.accountView(ctx, r, l, &st)
 	case st.Page == pageTerminal:
@@ -1130,6 +1137,27 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		info,
 		rename,
 	}
+	if profile, ok := cloudProfileFor(l, acct.Provider); ok {
+		sections = append(sections, wire.Section{Title: l.t("云电脑", "Cloud computer"), Items: []wire.Component{
+			{Type: "row", Title: profile.title, Detail: profile.summary, Action: cloudPush(ui(r), acct.AccountID, "", profile.title)},
+		}})
+	}
+	if acct.Provider == cursorcloud.Name {
+		target := l.t("未配置，请在 Ensemble 设置里填入已保存的环境名称", "Set the saved environment name in Ensemble settings")
+		if adapter, ok := a.club.Registry().Get(acct.Provider); ok {
+			if c, ok := adapter.(*cursorcloud.Adapter); ok && c.SupportsStart() {
+				target = c.Environment()
+			}
+		}
+		sections = append(sections, wire.Section{
+			Title: l.t("Cursor 云端环境", "Cursor Cloud environment"),
+			Items: []wire.Component{
+				{Type: "row", Title: l.t("已保存的名称", "Saved name"), Value: target},
+				{Type: "button", Title: l.t("只读检查 macOS 和构建", "Check macOS and build (read only)"), Action: &wire.Action{ID: actCursorCheck}},
+			},
+			Footer: l.t("检查不会新开任务。启动后请在 Cursor 核实 Darwin 和 arm64。机器配对只在 Persona Link 和「机器」页由本人完成，请勿向助手发送配对链接。", "Checking starts no agent. Verify Darwin and arm64 in Cursor after launch. Pair manually in Persona Link and Machines. Never send a pairing link to an agent."),
+		})
+	}
 	if space.SupportsModels(acct.Provider) {
 		sections = append(sections, modelSection(l, acct))
 	}
@@ -1920,6 +1948,61 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 	case actGWRefresh, actGWIssue, actGWDisconnect, actGWGrant, actGWRepoRevoke, actGWAutoPair, actGWAutoPairAll,
 		actGWWindowOpen, actGWWindowClose, actGWFunnelOn, actGWFunnelOff, actGWFunnelDefault, actGWFreeze, actGWUnfreeze:
 		return a.gwAction(ctx, r, l, st)
+	case actCloudFind:
+		id := strings.TrimSpace(r.Values["cloud_agent_id"])
+		source := r.Values["cloud_source"]
+		if st.Page != pageCloud || st.CloudSession != "" || cursorcloud.AgentURL(id) == "" || !validCloudSource(source) {
+			return refuse(l.t("请只填完整的 bc- 任务 ID。", "Enter only the complete bc- agent ID."))
+		}
+		space, err := a.club.Space(ctx, core.DefaultSpace)
+		if err != nil {
+			return refuse(l.t("账号不可用。", "Account unavailable."))
+		}
+		key := core.SessionKey(cursorcloud.Name, st.Account, id)
+		acct, err := space.Account(ctx, st.Account)
+		if err != nil || acct.Provider != cursorcloud.Name || acct.Status != protocol.AccountActive {
+			return refuse(l.t("请选择已连接的 Cursor 账号。", "Select a connected Cursor account."))
+		}
+		sess, ok, err := space.Store().Session(ctx, key)
+		if err != nil || !ok || sess.IsHidden || sess.AccountID != st.Account || sess.Provider != cursorcloud.Name || sess.ExternalID != id || sess.Kind != protocol.KindTask {
+			return refuse(l.t("这个账号没有已同步的匹配任务。请核对原帖和账号权限。", "No matching synced task on this account. Check the original thread and account permissions."))
+		}
+		st.CloudSession, st.CloudSource = key, source
+		return &wire.ActionResult{View: a.view(ctx, r, st)}, nil
+	case actCloudInspect:
+		if st.Page != pageCloud || st.CloudSession == "" {
+			return refuse(l.t("请从云电脑页选择任务。", "Select a task on the Cloud computer page."))
+		}
+		space, err := a.club.Space(ctx, core.DefaultSpace)
+		if err != nil {
+			return refuse(l.t("账号不可用。", "Account unavailable."))
+		}
+		readCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		report, err := space.InspectCloud(readCtx, st.Account, st.CloudSession)
+		if err != nil {
+			return refuse(cloudProblem(l, err))
+		}
+		v := a.cloudView(ctx, r, l, st, &report)
+		v.State = encodeBoundedState(st)
+		return &wire.ActionResult{View: v}, nil
+	case actCursorCheck:
+		space, err := a.club.Space(ctx, core.DefaultSpace)
+		if err != nil {
+			return failed(err, "")
+		}
+		acct, err := space.Account(ctx, st.Account)
+		if err != nil {
+			return failed(err, "")
+		}
+		if acct.Provider != cursorcloud.Name || st.Page != pageAccount {
+			return refuse(l.t("请从 Cursor Cloud 账号页检查。", "Open a Cursor Cloud account to check its environment."))
+		}
+		target, err := space.CheckStart(ctx, st.Account)
+		if err != nil {
+			return refuse(cursorCheckProblem(l, err))
+		}
+		return done(l.t("已保存 macOS 配置，最新构建成功且已生效。尚未启动或核实客机。", "Saved macOS configuration and latest successful build are active. Guest not started or verified.") + " " + target.EnvironmentID + " / " + target.BuildID)
 	case actSync:
 		// club.accounts.sync answers ok whether or not the sync worked (a failure is kept on the account), so the
 		// outcome is read back from the account. Bound the interactive sync safely below Persona Hub's 20s uiTimeout.
@@ -2415,4 +2498,19 @@ func httpsURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && strings.HasPrefix(s, "https://") &&
 		wire.CheckHTTPS(s, "link") == nil
+}
+
+func cursorCheckProblem(l lang, err error) string {
+	switch provider.CodeOf(err) {
+	case provider.CodeUnavailable:
+		return l.t("请在 Ensemble 设置里填写已保存的 Cursor Cloud 环境名称。", "Set a saved Cursor Cloud environment name in Ensemble settings.")
+	case cursorcloud.CodeEnvironment:
+		return l.t("无法唯一匹配环境，请检查准确名称和访问权限。", "Cannot identify one environment. Check the exact saved name and access.")
+	case cursorcloud.CodePlatform:
+		return l.t("无法核实 macOS。请检查已保存的平台，使用仓库文件时无法确认。", "Cannot verify macOS. Check the saved platform. A repository file can override it.")
+	case cursorcloud.CodeBuild:
+		return l.t("请在 Cursor 的 Builds 核对最新构建。它必须成功、非草稿且已生效。", "Check Builds in Cursor. The latest build must be successful, non-draft and active.")
+	default:
+		return l.t("无法读取环境，请检查账号状态、权限和网络。未启动任务。", "Could not check the environment. Review account status, access and connectivity. No agent started.")
+	}
 }
