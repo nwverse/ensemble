@@ -225,6 +225,9 @@ func (s *Store) RevokeAccountTokens(ctx context.Context, accountID string, now t
 		return out, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := revokePending(ctx, tx, accountID, now); err != nil {
+		return out, err
+	}
 	nowMs := now.UnixMilli()
 	if _, err := tx.ExecContext(ctx, `UPDATE mcp_tokens SET revoked_at = ? WHERE revoked_at IS NULL AND family_id IN
 		(SELECT family_id FROM mcp_token_families WHERE account_id = ?)`, nowMs, accountID); err != nil {

@@ -64,7 +64,7 @@ func TestReadOnlyEndpointHidesAndRefusesWrites(t *testing.T) {
 		t.Fatalf("L2 on /mcp sees %d tools", len(full))
 	}
 	ro, _ := e.listTools("/mcp/ro", at)
-	want := []string{ToolInboxPull, ToolContextGet, ToolGHRepoTree, ToolGHFileRead, ToolGHIssuePRRead}
+	want := []string{ToolInboxPull, ToolContextGet, ToolTaskStatus, ToolGHRepoTree, ToolGHFileRead, ToolGHIssuePRRead}
 	if strings.Join(toolNames(ro), ",") != strings.Join(want, ",") {
 		t.Fatalf("L2 on /mcp/ro sees %v", toolNames(ro))
 	}

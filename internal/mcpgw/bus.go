@@ -140,14 +140,27 @@ func (s *Store) reportStatus(ctx context.Context, st Status, dedupe string, max 
 		return "", false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var lastID, lastDedupe string
-	err = tx.QueryRowContext(ctx, `SELECT status_id, dedupe FROM mcp_status WHERE account_id = ? AND task_id = ?
-		ORDER BY created_at DESC, rowid DESC LIMIT 1`, st.AccountID, st.TaskID).Scan(&lastID, &lastDedupe)
+	handoff := IsHandoffID(st.TaskID)
+	if handoff {
+		var ok bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mcp_handoffs WHERE handoff_id=? AND target_account_id=? AND status='approved' AND resolved_at<=?)`, st.TaskID, st.AccountID, now.UnixMilli()).Scan(&ok); err != nil {
+			return "", false, err
+		}
+		if !ok {
+			return "", false, ErrNotFound
+		}
+	}
+	var lastID, lastDedupe, lastState string
+	err = tx.QueryRowContext(ctx, `SELECT status_id, dedupe, state FROM mcp_status WHERE account_id = ? AND task_id = ?
+		ORDER BY rowid DESC LIMIT 1`, st.AccountID, st.TaskID).Scan(&lastID, &lastDedupe, &lastState)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", false, err
 	}
 	if err == nil && lastDedupe == dedupe {
 		return lastID, true, nil
+	}
+	if handoff && lastID != "" && (lastState == "done" || lastState == "failed" || st.State == "delivered") {
+		return "", false, ErrHandoffChanged
 	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_status WHERE account_id = ? AND created_at > ?`,

@@ -113,17 +113,17 @@ func tools() []toolDef {
 			Schema: `{"type":"object","properties":{"ref_id":{"type":"string","maxLength":128},"offset":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":1,"maximum":65536}},"required":["ref_id"],"additionalProperties":false}`,
 			Run:    (*Gateway).contextGet},
 		{Name: ToolReportStatus, Title: "Report status", Tier: TierL0, ReadOnly: false, Idempotent: true,
-			Description: "Report this agent's state on a task to the owner: running, waiting_input, done or failed, with a short " +
+			Description: "Report this agent's state on a task to the owner. For hand-offs L2 recipients may set share_with_sender=true to publish the summary to the sender. States: delivered, running, waiting_input, done or failed, with a short " +
 				"summary (<= 500 characters). Repeating the same report is answered with the earlier one; at most 6 new " +
 				"reports a minute.",
-			Schema: `{"type":"object","properties":{"task_id":{"type":"string","maxLength":128},"state":{"type":"string","enum":["running","waiting_input","done","failed"]},"summary":{"type":"string","maxLength":500}},"required":["state","summary"],"additionalProperties":false}`,
+			Schema: `{"type":"object","properties":{"task_id":{"type":"string","maxLength":128},"state":{"type":"string","enum":["delivered","running","waiting_input","done","failed"]},"summary":{"type":"string","maxLength":500},"share_with_sender":{"type":"boolean"}},"required":["state","summary"],"additionalProperties":false}`,
 			Run:    (*Gateway).reportStatus},
 	}
 }
 
 // allTools are the tools of every phase, in the order they are listed.
 func allTools() []toolDef {
-	all := append(append(tools(), artifactTools()...), handoffTool())
+	all := append(append(tools(), artifactTools()...), handoffTool(), receiptTool())
 	return append(append(all, githubTools()...), ghProposeTool())
 }
 
@@ -412,13 +412,14 @@ func (g *Gateway) contextRef(ctx context.Context, account, ref string) (ContextR
 	return g.cfg.Store.contextFor(ctx, account, ref)
 }
 
-var validStates = map[string]bool{"running": true, "waiting_input": true, "done": true, "failed": true}
+var validStates = map[string]bool{"delivered": true, "running": true, "waiting_input": true, "done": true, "failed": true}
 
 func (g *Gateway) reportStatus(ctx context.Context, c caller, raw json.RawMessage) (any, error) {
 	var a struct {
 		TaskID  string `json:"task_id"`
 		State   string `json:"state"`
 		Summary string `json:"summary"`
+		Share   bool   `json:"share_with_sender"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
@@ -427,16 +428,35 @@ func (g *Gateway) reportStatus(ctx context.Context, c caller, raw json.RawMessag
 		return nil, err
 	}
 	if !validStates[a.State] {
-		return nil, invalid("state must be running, waiting_input, done or failed")
+		return nil, invalid("state must be delivered, running, waiting_input, done or failed")
 	}
 	if utf8.RuneCountInString(a.Summary) > maxSummaryRunes {
 		return nil, invalid("summary must be at most %d characters", maxSummaryRunes)
 	}
 	now := g.now()
-	sum := sha256.Sum256([]byte(a.TaskID + "\x00" + a.State + "\x00" + a.Summary))
+	field := "summary"
+	// Keep the pre-upgrade digest for ordinary reports and private summaries.
+	material := a.TaskID + "\x00" + a.State + "\x00" + a.Summary
+	if a.Share {
+		if !c.Tier.Allows(TierL2) {
+			return nil, invalid("sharing a hand-off summary requires L2")
+		}
+		if !IsHandoffID(a.TaskID) {
+			return nil, invalid("sharing requires a hand-off")
+		}
+		field = "shared_summary"
+		material = field + "\x00" + material
+	}
+	sum := sha256.Sum256([]byte(material))
 	st := Status{AccountID: c.AccountID, ClientID: c.ClientID, TaskID: a.TaskID, State: a.State,
-		Summary: Wrap(c.source(ToolReportStatus, "summary"), a.Summary, now)}
+		Summary: Wrap(c.source(ToolReportStatus, field), a.Summary, now)}
 	id, dup, err := g.cfg.Store.reportStatus(ctx, st, hex.EncodeToString(sum[:]), statusPerMinute, statusRateWindow, now)
+	if errors.Is(err, ErrNotFound) {
+		return nil, &toolError{Code: toolErrNotFound, Message: "unknown task"}
+	}
+	if errors.Is(err, ErrHandoffChanged) {
+		return nil, &toolError{Code: toolErrConflict, Message: "task state already advanced"}
+	}
 	if errors.Is(err, errRateLimited) {
 		return nil, &toolError{Code: toolErrRateLimit, Message: fmt.Sprintf("at most %d new status reports a minute", statusPerMinute), RetryAfter: 60}
 	}
