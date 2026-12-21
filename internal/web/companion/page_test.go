@@ -16,7 +16,7 @@ func TestGroupPageRequiresOwnerAndCorrectChannel(t *testing.T) {
 		nil, func(context.Context, string, json.RawMessage) error { return denied },
 	} {
 		p := Page(nil, authorize)
-		for _, method := range []string{"agentsrc.messages", "agentsrc.sessions", "agentsrc.send", "club.groups.list", "club.groups.create", "club.accounts.update", "club.cursor.prepare", "club.cursor.names", "club.cursor.add", "club.cursor.check", "club.cursor.start"} {
+		for _, method := range []string{"agentsrc.messages", "agentsrc.sessions", "agentsrc.send", "club.groups.list", "club.groups.create", "club.accounts.update", "club.cursor.receipt", "club.cursor.prepare", "club.cursor.names", "club.cursor.add", "club.cursor.check", "club.cursor.start"} {
 			var q ext.QueryRequest
 			q.Query = method
 			if _, err := p.Query(ctx, &q); err == nil {

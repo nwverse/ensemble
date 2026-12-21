@@ -36,7 +36,7 @@ func Page(club *core.Club, authorize func(context.Context, string, json.RawMessa
 	return ext.Page{
 		Query: func(ctx context.Context, r *ext.QueryRequest) (*wire.UIQueryResult, error) {
 			switch r.Query {
-			case cursorflow.Names, cursorflow.Prepare, cursorflow.Check:
+			case cursorflow.Receipt, cursorflow.Names, cursorflow.Prepare, cursorflow.Check:
 				v, err := cursor.Call(ctx, r.Query, r.Params)
 				if err != nil {
 					return nil, err

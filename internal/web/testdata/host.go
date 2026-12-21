@@ -36,8 +36,12 @@ func must(err error) {
 
 // The real adapter uses this transport exclusively. Never forward a request.
 type cursorFixture struct {
+	lost     atomic.Bool
+	accepted atomic.Value
+	reads    atomic.Int32
 	launches atomic.Int32
 	changed  atomic.Bool
+	renamed  atomic.Bool
 }
 
 func (f *cursorFixture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -58,7 +62,11 @@ func (f *cursorFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "/v1/environments":
 		body = obj{"items": []obj{{"id": env, "name": "mac-smoke"}}}
 	case path:
-		body = obj{"id": env, "name": "mac-smoke", "environmentJson": `{"platform":"macos"}`}
+		name := "mac-smoke"
+		if f.renamed.Load() {
+			name = "renamed"
+		}
+		body = obj{"id": env, "name": name, "environmentJson": `{"platform":"macos"}`}
 	case path + "/builds":
 		body = obj{"items": []obj{{"id": build, "environmentId": env, "draft": false, "status": "SUCCEEDED", "snapshotState": "ACTIVE"}}}
 	case path + "/builds/active":
@@ -74,12 +82,23 @@ func (f *cursorFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Env.Name != "mac-smoke" || in.Prompt.Text != "fixture task" {
 				return nil, errors.New("unexpected task")
 			}
+			if f.lost.Load() {
+				f.accepted.Store(in.AgentID)
+				return nil, io.ErrUnexpectedEOF
+			}
 			body = obj{"agent": obj{"id": in.AgentID, "name": "Fixture launched", "status": "RUNNING"}, "run": obj{"id": "run-3c59dc04-8a1d-4b6e-9f2a-7e5d1c0b9a8f", "agentId": in.AgentID}}
 		} else {
 			body = obj{"items": []obj{}}
 		}
 	default:
 		body = obj{"items": []obj{}}
+		if id, ok := f.accepted.Load().(string); ok && r.Method == "GET" && r.URL.Path == "/v1/agents/"+id {
+			f.reads.Add(1)
+			if f.lost.Load() {
+				return nil, io.ErrUnexpectedEOF
+			}
+			body = obj{"id": id, "latestRunId": "run-3c59dc04-8a1d-4b6e-9f2a-7e5d1c0b9a8f"}
+		}
 	}
 	b, _ := json.Marshal(body)
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(b))), Request: r}, nil
@@ -134,8 +153,13 @@ func main() {
 		var data json.RawMessage
 		var err error
 		switch in.Kind {
+		case "fault":
+			fixture.lost.Store(in.Name == "on")
+			data, _ = json.Marshal(map[string]any{"id": fixture.accepted.Load(), "reads": fixture.reads.Load(), "posts": fixture.launches.Load()})
 		case "count":
 			data, _ = json.Marshal(fixture.launches.Load())
+		case "rename":
+			fixture.renamed.Store(in.Name == "on")
 		case "change":
 			fixture.changed.Store(in.Name == "on")
 		case "revoke":

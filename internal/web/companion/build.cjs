@@ -21,7 +21,7 @@ function snapshot() {
   const actions = ['agentsrc.send','club.groups.create','club.groups.propose',
     'club.groups.approve','club.groups.revoke','club.groups.send','club.cursor.add','club.cursor.start'];
   const queries = ['agentsrc.status','agentsrc.sessions','agentsrc.messages','agentsrc.search',
-    'club.groups.list','club.groups.get','club.groups.status','club.cursor.prepare','club.cursor.names','club.cursor.check'];
+    'club.groups.list','club.groups.get','club.groups.status','club.cursor.prepare','club.cursor.receipt','club.cursor.names','club.cursor.check'];
   const manifest = {
     tier:'privileged',entry:'index.html',
     files:[...files].map(([path,body])=>({path,bytes:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex')})),

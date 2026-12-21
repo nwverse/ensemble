@@ -21,6 +21,7 @@ import (
 )
 
 const (
+	Receipt = "club.cursor.receipt"
 	Names   = "club.cursor.names"
 	Prepare = "club.cursor.prepare"
 	Add     = "club.cursor.add"
@@ -29,9 +30,10 @@ const (
 )
 
 type review struct {
-	expires time.Time
-	account string
-	target  provider.StartTarget
+	previous string
+	expires  time.Time
+	account  string
+	target   provider.StartTarget
 }
 type Flow struct {
 	club      *core.Club
@@ -179,10 +181,26 @@ func (f *Flow) Call(ctx context.Context, method string, raw json.RawMessage) (an
 			return nil, protocol.Unsupported("owner grant expired")
 		}
 		return map[string]any{"names": names}, nil
+	case Receipt:
+		receipt, _, e := s.CursorReceipt(ctx, p.Account, true, allowed)
+		if !allowed() {
+			return nil, protocol.Unsupported("owner grant expired")
+		}
+		if e != nil {
+			return result{Blocked: failure(e, "unknown")}, nil
+		}
+		return receipt, nil
 	case Check:
 		name := strings.TrimSpace(p.Name)
 		if p.Account == "" || name == "" || len(name) > 256 || cursorcloud.PlatformLabel(p.Platform) == "" {
 			return result{Blocked: "input"}, nil
+		}
+		prior, revision, e := s.CursorReceipt(ctx, p.Account, false, allowed)
+		if e != nil {
+			return result{Blocked: failure(e, "check")}, nil
+		}
+		if prior.ID != "" && !prior.Verified {
+			return result{Blocked: "unknown"}, nil
 		}
 		target, e := s.CheckCursor(ctx, p.Account, name, p.Platform)
 		if e != nil {
@@ -191,7 +209,7 @@ func (f *Flow) Call(ctx context.Context, method string, raw json.RawMessage) (an
 		if !allowed() {
 			return nil, protocol.Unsupported("owner grant expired")
 		}
-		r.Ticket = f.issue(review{account: p.Account, target: target})
+		r.Ticket = f.issue(review{account: p.Account, target: target, previous: revision})
 		r.Environment, r.Build = target.EnvironmentID, target.BuildID
 	case Start:
 		v, ok := f.take(p.Ticket, p.Account)
@@ -199,7 +217,7 @@ func (f *Flow) Call(ctx context.Context, method string, raw json.RawMessage) (an
 			return result{Blocked: "expired"}, nil
 		}
 		s.AuditCursorWeb(method, p.Account, "confirmed")
-		session, e := s.StartCursor(ctx, protocol.StartSessionParams{AccountID: p.Account, Title: p.Title, Text: p.Text, Model: p.Model}, v.target, allowed)
+		session, e := s.StartCursor(ctx, protocol.StartSessionParams{AccountID: p.Account, Title: p.Title, Text: p.Text, Model: p.Model}, v.target, v.previous, allowed)
 		if e != nil {
 			r.Blocked = failure(e, "unknown")
 		} else {

@@ -29,7 +29,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
       expired: tr('确认已失效，请重新检查。','Review expired or already used. Check again.'),
       input: tr('请填写准确的环境名并选择系统。','Enter the exact saved name and select an OS.'),
       busy: tr('检查过多，三分钟后再试。','Too many checks. Try again in three minutes.'),
-      unknown: tr('启动结果未知。先在 Cursor 核对，切勿直接重试。','Launch outcome unknown. Check Cursor before retrying.'),
+      unknown: tr('启动结果未知。请只读复查，切勿直接重试。','Launch outcome unknown. Use Recheck last launch. Do not resubmit.'),
       check: tr('未能核实环境，未启动。检查账号权限和网络。','Environment unverified. Nothing launched. Check access and connectivity.')
     };
     return reasons[code] || reasons.check;
@@ -46,6 +46,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
     pair.disabled = busy || (!sealed && !key.value.trim()) || !window.isSecureContext || state.demo;
     check.disabled = busy || !name.value.trim() || !os.value || state.demo || !window.isSecureContext;
     list.disabled = busy || state.demo || !window.isSecureContext;
+    byId('cursor-receipt').disabled = list.disabled;
     saved.disabled = busy;
     for (const id of ['start-title-input','start-text-input','start-model-select','modal-start-close','modal-start-cancel']) byId(id).disabled = busy;
     submit.disabled = busy || add || (cursor ? !review || !confirm.checked : companion || !select.value);
@@ -140,6 +141,24 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
   };
   saved.onchange = () => { name.value = saved.value; invalidate(); };
   name.oninput = () => { saved.value = ''; invalidate(); };
+  byId('cursor-receipt').onclick = async () => {
+    if (!active() || busy) return;
+    invalidate();
+    const id = epoch;
+    busy = true;
+    draw();
+    message.textContent = tr('正在只读复查…','Rechecking receipt…');
+    try {
+      const r = await rpc('club.cursor.receipt',{account_id:select.value});
+      if (id!==epoch) return;
+      if (r.blocked) message.textContent = reason(r.blocked);
+      else if (!r.agentId) message.textContent = tr('当前账号没有启动记录。','No recorded launch for this account.');
+      else message.textContent = (r.verified ?
+        tr('已核实启动，尚未核实任务完成。','Launch verified. Completion unverified.') :
+        reason('unknown'))+' · '+r.agentId;
+    } catch { if (id===epoch) message.textContent = reason('unknown'); }
+    finally { if (id===epoch) { busy=false; draw(); } }
+  };
   check.onclick = async () => {
     if (!active() || check.disabled) return;
     invalidate();

@@ -216,6 +216,15 @@ test('Cursor Web uses scoped vaults, verified builds and one confirmed launch pe
     await el('#start-text-input').fill('fixture task');
     assert(await el(start).isDisabled());
     await el('#cursor-confirm').check();
+    await host.call({kind:'rename',name:'on'});
+    await click(start);
+    await state(/唯一匹配|No unique/);
+    assert.equal(await count(),prior);
+    assert(await el(start).isDisabled());
+    await host.call({kind:'rename',name:'off'});
+    await click('#cursor-check');
+    await state(/bld-/);
+    await el('#cursor-confirm').check();
     await host.call({kind:'change',name:'on'});
     await click(start);
     await state(/构建已变化|Build changed/);
@@ -230,7 +239,7 @@ test('Cursor Web uses scoped vaults, verified builds and one confirmed launch pe
     assert.equal(await count(),prior+1);
     assert(!await page.evaluate(k=>JSON.stringify([sessionStorage,localStorage,location.href]).includes(k),testKey));
     await page.close();
-    t.diagnostic('checked mismatch, build drift, consent and one synthetic POST at '+width+' '+(owner?'SDK':'HTTP'));
+    t.diagnostic('checked mismatch, rename, build drift, consent and one synthetic POST at '+width+' '+(owner?'SDK':'HTTP'));
   }
   const other=await mount('two',1440);
   await other.el('#btn-new-task').click();
@@ -240,4 +249,67 @@ test('Cursor Web uses scoped vaults, verified builds and one confirmed launch pe
   assert.equal(denied.ok,false);
   assert.equal(await count(),2);
   assert.deepEqual(errors,[]);
+});
+
+for (const owner of [null,'one']) test('Cursor lost response and immediate GET, reload and reconcile '+(owner?'SDK':'HTTP'),{timeout:60000},async t=>{
+  const {host,mount,errors}=await harness(t);
+  const fault=async name=>(await host.call({kind:'fault',name})).data;
+  const key=require('node:crypto').randomUUID();
+  let view=await mount(owner,390,key);
+  const click=s=>view.el(s).click();
+  const state=async pattern=>view.root.locator('#cursor-state').filter({hasText:pattern}).waitFor({timeout:5000});
+  const account='#start-account-select';
+  const launch='#modal-start-submit';
+  const unknown=/结果未知|outcome unknown/;
+  await click('#btn-new-task');
+  await view.el(account).selectOption('@cursor');
+  await view.el('#cursor-key').fill(key);
+  await click('#cursor-pair');
+  await state(/已保护|protected/);
+  await click('#cursor-pair');
+  await view.el('#cursor-environment').waitFor();
+  const id=await view.el(account).inputValue();
+  async function preview(){
+    await view.el('#cursor-environment').fill('mac-smoke');
+    await view.el('#cursor-os').selectOption('macos');
+    await click('#cursor-check');
+  }
+  await preview();
+  await state(/bld-/);
+  await view.el('#start-text-input').fill('fixture task');
+  await view.el('#cursor-confirm').check();
+  await fault('on');
+  await click(launch);
+  await state(unknown);
+  const lost=await fault('on');
+  assert.equal(lost.posts,1);
+  assert.match(lost.id,/^bc-/);
+  assert(lost.reads>=1);
+  if(owner){
+    await view.page.close();
+    view=await mount(owner,390,key);
+  }else{
+    await view.page.reload();
+    await view.el('.sess-item[data-session-key]').waitFor();
+  }
+  await click('#btn-new-task');
+  await view.el(account).selectOption(id);
+  await preview();
+  await state(unknown);
+  assert(await view.el(launch).isDisabled());
+  await click('#cursor-receipt');
+  await state(new RegExp(lost.id));
+  await state(unknown);
+  const pending=await fault('off');
+  assert(pending.reads>lost.reads);
+  await click('#cursor-receipt');
+  await state(/已核实启动|Launch verified/);
+  await state(new RegExp(lost.id));
+  const verified=await fault('off');
+  assert.equal(verified.reads,pending.reads+1);
+  assert.equal(verified.posts,1);
+  assert.equal(verified.id,lost.id);
+  assert(await view.el(launch).isDisabled());
+  assert.deepEqual(errors,[]);
+  t.diagnostic('exact same agent ID, one POST, blocked pending preview, GET-only verification after reload');
 });

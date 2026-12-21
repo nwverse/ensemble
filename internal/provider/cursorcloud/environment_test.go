@@ -157,7 +157,7 @@ func TestTaskLocalTargetAndRevokedGrant(t *testing.T) {
 	})
 	a.SetTarget("other", "ubuntu")
 	called := false
-	task := a.ForTask("mac-smoke", "macos", func(got provider.StartTarget) error {
+	task := a.ForTask("mac-smoke", "macos", func(got provider.StartTarget, _ string) error {
 		called = true
 		if got.BuildID != bid || got.EnvironmentID != envID || got.Platform != "macos" {
 			t.Fatal("unverified target")
