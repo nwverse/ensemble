@@ -60,6 +60,34 @@ func quotaExhaustedActive(q *protocol.Quota, now int64) (bool, int64) {
 	return !q.Stale, 0
 }
 
+// quotaDisplayValue is the avatar ring's choice as the page shows it selected.
+func quotaDisplayValue(acct protocol.Account) string {
+	if acct.QuotaDisplay != "" {
+		return acct.QuotaDisplay
+	}
+	if !acct.ShowQuota {
+		return protocol.QuotaDisplayOff
+	}
+	return protocol.QuotaDisplayAuto
+}
+
+// quotaDisplayChoices are the avatar ring's choices on the page (and in the assistant's entry settings): Auto, the
+// service's own windows, the current one if it is none of those, and Off. None while the account has no quota.
+func quotaDisplayChoices(l lang, acct protocol.Account) []wire.Choice {
+	if acct.Quota == nil {
+		return nil
+	}
+	val := quotaDisplayValue(acct)
+	choices := []wire.Choice{
+		{Value: protocol.QuotaDisplayAuto, Title: quotaChoiceTitle(l, protocol.QuotaDisplayAuto, "", nil)},
+	}
+	choices = append(choices, quotaBucketChoices(l, acct.Quota.Buckets, val)...)
+	if val != protocol.QuotaDisplayAuto && val != protocol.QuotaDisplayOff && !slices.ContainsFunc(choices, func(c wire.Choice) bool { return c.Value == val }) {
+		choices = append(choices, wire.Choice{Value: val, Title: quotaChoiceTitle(l, quotaChoiceCurrent, "", nil)})
+	}
+	return append(choices, wire.Choice{Value: protocol.QuotaDisplayOff, Title: quotaChoiceTitle(l, protocol.QuotaDisplayOff, "", nil)})
+}
+
 // quotaDisplaySection renders the account detail page's allowance & usage block:
 //   - when real quota readings or a rate-limit cooldown exist: status, remaining %, reset time, per-window
 //     progress bars, data source + check time, pre-send warning when exhausted, and avatar ring selector;
@@ -69,17 +97,7 @@ func quotaDisplaySection(l lang, acct protocol.Account, c clock) wire.Section {
 	if acct.Quota == nil {
 		return quotaEstimatedSection(l, acct)
 	}
-	val := acct.QuotaDisplay
-	if val == "" {
-		if !acct.ShowQuota {
-			val = protocol.QuotaDisplayOff
-		} else {
-			val = protocol.QuotaDisplayAuto
-		}
-	}
-	choices := []wire.Choice{
-		{Value: protocol.QuotaDisplayAuto, Title: quotaChoiceTitle(l, protocol.QuotaDisplayAuto, "", nil)},
-	}
+	val := quotaDisplayValue(acct)
 	var items []wire.Component
 	if activeExhausted, _ := quotaExhaustedActive(acct.Quota, c.now.UnixMilli()); activeExhausted {
 		items = append(items, wire.Component{
@@ -171,15 +189,10 @@ func quotaDisplaySection(l lang, acct protocol.Account, c clock) wire.Section {
 		Subtitle: srcSub,
 	})
 
-	choices = append(choices, quotaBucketChoices(l, acct.Quota.Buckets, val)...)
-	if val != protocol.QuotaDisplayAuto && val != protocol.QuotaDisplayOff && !slices.ContainsFunc(choices, func(c wire.Choice) bool { return c.Value == val }) {
-		choices = append(choices, wire.Choice{Value: val, Title: quotaChoiceTitle(l, quotaChoiceCurrent, "", nil)})
-	}
-	choices = append(choices, wire.Choice{Value: protocol.QuotaDisplayOff, Title: quotaChoiceTitle(l, protocol.QuotaDisplayOff, "", nil)})
 	items = append(items, wire.Component{
 		Type:    "segmented",
 		Name:    fieldQuotaDisplay,
-		Choices: choices,
+		Choices: quotaDisplayChoices(l, acct),
 		Value:   val,
 		Action:  &wire.Action{ID: actQuotaDisplay},
 	})

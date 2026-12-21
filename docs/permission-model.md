@@ -21,10 +21,20 @@
 以下管理操作归类为 `OpManage`，**在任何等级（包括 `follow` 与 `auto`）以及持有任何 `FollowLease` 的情况下，对助手永远返回 `Deny`**：
 
 - 账号配对、解绑移除、替换或刷新凭据（API Key / 登录态）
-- 修改账号的 `assistant_control` 权限等级或切换「主助手」开关
+- 修改账号的 `assistant_control` 权限等级或切换「主助手」开关（助手的 `club_*` 工具永远改不了；只有主人在账号页上改，或经 Persona Hub 的「按条目设置」`entry_settings.update` 改，见下文）
 - 签发、修改或撤销 `FollowLease`（`club.leases.grant` / `club.leases.revoke`）
 - 签发「一直允许」租约（只能经主人的手机确认卡，见第五节 C 档；撤销则任何时候都可以，且无需确认）
 - 修改 GitHub 仓库授权范围或任何凭据保险箱（Vault）访问
+
+### 经 Persona 助手对话修改账号设置（`entry_settings`）
+
+每个已配对账号在账号页上能改的设置（名称、暂停同步、助手指挥、主助手、进收件箱、头像上的额度、默认模型）也以 Persona 的扩展点 `entry_settings` 交给 Persona 助手的 `persona_settings`：键为 `extension.ensemble.<账号 ID>`（一次改多项）与 `extension.ensemble.<账号 ID>.<字段>`（改一项），新配对的账号自动出现（实现于 `internal/extension/entry_settings.go`）。
+
+- **每次修改都要主人在手机上确认**：Hub 先把改前 → 改后显示在手机卡片上，主人允许后才调用 `entry_settings.update`；这类设置在 Hub 侧固定为必须主人本人确认，任何受信调用方、自动批准或限定授权都不能免卡。助手指挥改高、改低都可以，但每次都要这张卡片。
+- **取值与账号页一致**：字段与选项来自账号页同一套定义（助手指挥五档、额度显示的选项等），修改走账号页同一条 `club.accounts.update` 路径，校验与副作用完全相同：降到 `off` / `read` / `confirm` 照旧撤销该账号的 `FollowLease`，降到 `off` / `read` 照旧撤销「一直允许」租约；未开启「让这些账号可以当主助手」时不能打开主助手。
+- **防并发覆盖**：卡片带着读取时的版本号（`revision`），批准时账号已被别处改过则什么也不保存，助手需重新读取。
+- **审计**：经此路径的助手指挥变更在审计里记为 `entry_settings.update`（而非账号页的 `club.accounts.update`）。
+- `entry_settings.*` 是 Hub 调用扩展的命名空间，不是连接器工具：助手的 `club_*` 工具与反向 MCP 网关都到不了它，`OpManage` 对助手工具仍然永远拒绝。
 
 ---
 

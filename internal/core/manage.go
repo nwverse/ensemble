@@ -116,10 +116,14 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 				return protocol.Account{}, err
 			}
 		}
+		tool := protocol.MethodClubAccountsUpdate
+		if OwnerConfirmedSetting(ctx) {
+			tool = EntrySettingsUpdateTool // the owner confirmed it on the phone (control.go, WithOwnerConfirmedSetting)
+		}
 		s.RecordAudit(AuditEntry{
 			TimeMs:    now,
 			AccountID: a.AccountID,
-			Tool:      protocol.MethodClubAccountsUpdate,
+			Tool:      tool,
 			Operation: OpManage,
 			Level:     nextControl,
 			Verdict:   Allow,
