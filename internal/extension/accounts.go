@@ -130,6 +130,7 @@ const (
 	actGrokStart          = "grok_start"
 	actGrokCheck          = "grok_check"
 	actGrokStop           = "grok_cancel"
+	actTaskRefresh        = "task_refresh"
 	actTakeover           = "takeover"
 	actWake               = "wake"
 	actRecheck            = "recheck"
@@ -167,6 +168,7 @@ const (
 // Never a credential.
 type pageState struct {
 	CloudSource  string `json:"cloud_source,omitempty"`
+	WatchMachine bool   `json:"watch_machine,omitempty"`
 	CloudSession string `json:"cloud_session,omitempty"`
 	CloudOffset  int    `json:"cloud_offset,omitempty"`
 	Page         string `json:"p,omitempty"`
@@ -1198,13 +1200,6 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	}
 	gwSec, gwPairing := a.accountGatewaySection(ctx, l, a.clock(r), at, acct)
 	sections = append(sections, gwSec)
-	if takeoverSupported(acct.Provider) && a.hub != nil {
-		sec, pending := a.machineSection(ctx, l, acct)
-		sections = append(sections, sec)
-		if pending {
-			v.RefreshAfter = 10
-		}
-	}
 	if gwPairing {
 		// this account's automatic pairing is queued or running: its progress shows above as it moves
 		v.RefreshAfter = 5
@@ -2361,19 +2356,13 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		}
 		st = pageState{Page: pageGrok, Account: st.Account}
 		return done(l.t("已取消这次登录", "Sign-in canceled"))
-	case actTakeover:
-		mid, err := a.runTakeover(ctx, st.Account)
-		if err != nil {
-			return failed(err, "")
+	case actTaskRefresh:
+		if st.Page != pageCloud || st.CloudSession == "" {
+			return refuse(l.t("请重新选择任务", "Select a task again"))
 		}
-		return done(l.t("已把配对指令发给这个助手（电脑编号 "+mid+"）。它连上后，请到 Persona 的「机器」页点「这是我的电脑」完成确认",
-			"Pairing command sent ("+mid+"). Once it connects, confirm \"This is my computer\" on the Machines page."))
-	case actWake:
-		mid, err := a.runWake(ctx, st.Account)
-		if err != nil {
-			return failed(err, "")
-		}
-		return done(l.t("已向这个助手发送唤醒消息，让云端电脑重新上线（电脑编号 "+mid+"）", "Wake message sent to reconnect the cloud computer ("+mid+")."))
+		return &wire.ActionResult{View: a.view(ctx, r, st)}, nil
+	case actTakeover, actWake:
+		return refuse(l.t("旧配对入口已关闭，请在云电脑页核实原机器。", "Legacy pairing is disabled. Check the original machine in Cloud computer."))
 	case actTermSaveSSH, actTermClearSSH, actTermProbe, actTermStage, actTermPreset, actTermExec, actTermCancel, actTermChatStage, actTermChatSend,
 		actTermComputerRefresh, actTermComputerStage, actTermComputerPreset, actTermComputerRun, actTermMachineExec:
 		return a.handleTerminalAction(ctx, r, l, st, done, refuse, failed)

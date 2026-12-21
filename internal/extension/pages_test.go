@@ -404,24 +404,16 @@ func TestAccountPageHeadPerEntry(t *testing.T) {
 	}
 }
 
-// The advanced section of an account with a cloud computer says what one gets and when one wants it, in plain words.
-func TestCloudComputerSectionSaysWhatYouGet(t *testing.T) {
+// No account page should offer pairing via a message to a model.
+func TestCloudComputerNoChatPairing(t *testing.T) {
 	h, club := start(t)
 	act(t, h, pageState{Page: pagePair, Provider: "echo"}, actPair, map[string]string{fieldCredential: demoCredential})
 	space, _ := club.Space(context.Background(), core.DefaultSpace)
 	status, _ := space.Status(context.Background())
 	v := render(t, h, pageState{Page: pageAccount, Account: status.Accounts[0].AccountID})
-	i := sectionIndex(v, "高级：")
-	if i < 0 {
-		t.Fatalf("no advanced section: %s", text(v))
-	}
-	s := v.Sections[i]
-	for _, want := range []string{"云端电脑", "「机器」页", "运行程序、处理文件", "才需要"} {
-		if !strings.Contains(s.Title+s.Footer, want) {
-			t.Errorf("lacks %q: %q / %q", want, s.Title, s.Footer)
+	for _, bad := range []string{"配对指令", actTakeover, "persona://link"} {
+		if strings.Contains(viewText(v), bad) {
+			t.Errorf("legacy pairing still available: %q", bad)
 		}
-	}
-	if strings.Contains(s.Title, "接进 Persona") || strings.Count(s.Footer, "。") > 1 {
-		t.Errorf("still the old wording, or more than one line: %q / %q", s.Title, s.Footer)
 	}
 }

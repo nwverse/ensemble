@@ -95,7 +95,7 @@ func TestTerminalPageOffersPersonaTerminals(t *testing.T) {
 		}
 		checkView(t, &v)
 		acts := actionsOf(&v)
-		if a := acts["webshell-open"]; a == nil || a.Open != webShellOpenLink(acct.AccountID) {
+		if a := acts["webshell-open"]; a == nil || a.Open != webShellOpenLink(acct.AccountID, core.SSHTarget{Target: "dev@100.64.0.1"}) {
 			t.Fatalf("%s: no WebShell open link: %+v", l, a)
 		}
 		if a := acts["native-term-"+takeoverMachineID(acct)]; a == nil || a.Open != nativeTerminalLink(takeoverMachineID(acct)) {

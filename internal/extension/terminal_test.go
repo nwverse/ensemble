@@ -263,35 +263,22 @@ func TestTerminalSSHReadOnlyProbeAndTwoStepConfirmation(t *testing.T) {
 		t.Fatalf("replay was not rejected: toast=%q calls=%d", replayRes.Toast, len(runner.calls))
 	}
 
-	// 5. Chat-assisted sandbox execution: succeeds on Muse, blocked by QUOTA_EXHAUSTED on exhausted Grok Bot.
-	chatStage := doAct(museAcct.AccountID, actTermChatStage, map[string]string{fieldTermChatCmd: "uname -a"})
-	if !strings.Contains(chatStage.Toast, "已准备好命令") {
-		t.Fatalf("chat stage toast = %q", chatStage.Toast)
+	// Stale chat actions must never dispatch commands.
+	for _, acct := range []protocol.Account{museAcct, grokAcct} {
+		for _, action := range []string{actTermChatStage, actTermChatSend} {
+			res := doAct(acct.AccountID, action, map[string]string{fieldTermChatCmd: "fixture"})
+			if !strings.Contains(res.Toast, "已停用") || len(muse.sentText)+len(grok.sentText) != 0 {
+				t.Fatal("chat action accepted")
+			}
+		}
 	}
-	csc, ok := a.term().getStaged(museAcct.AccountID, now)
-	if !ok || csc.Mode != termModeChat {
-		t.Fatalf("chat staged = %+v, ok=%v", csc, ok)
-	}
-	chatSend := doAct(museAcct.AccountID, actTermChatSend, map[string]string{valTermDigest: csc.Digest})
-	if !strings.Contains(chatSend.Toast, "已发到主对话") || len(muse.sentText) != 1 || !strings.Contains(muse.sentText[0], "uname -a") {
-		t.Fatalf("chat send: toast=%q sent=%+v", chatSend.Toast, muse.sentText)
-	}
-
-	// Grok Bot view shows read-only sandbox state ("已休眠") and blocks chat send when quota is exhausted.
 	grokView := renderTerm(grokAcct.AccountID)
 	grokTxt := text(grokView)
-	for _, want := range []string{"云端沙箱状态（只读）", "已休眠", "sand:v2", "当前额度已用完"} {
+	for _, want := range []string{"云端沙箱状态（只读）", "已休眠", "sand:v2"} {
 		if !strings.Contains(grokTxt, want) {
 			t.Errorf("grok terminal view lacks %q:\n%s", want, grokTxt)
 		}
 	}
-	_ = doAct(grokAcct.AccountID, actTermChatStage, map[string]string{fieldTermChatCmd: "uptime"})
-	gsc, _ := a.term().getStaged(grokAcct.AccountID, now)
-	grokBlocked := doAct(grokAcct.AccountID, actTermChatSend, map[string]string{valTermDigest: gsc.Digest})
-	if !strings.Contains(grokBlocked.Toast, "额度已用完") || len(grok.sentText) != 0 {
-		t.Fatalf("exhausted grok chat send was not blocked: toast=%q sent=%d", grokBlocked.Toast, len(grok.sentText))
-	}
-
 	// 6. Non-terminal hosted service (Claude Duet): clearly marked unsupported, no SSH form, and no Persona terminal
 	// entries without an SSH target or a computer of its own (nwverse/persona#16741 removed the old blocker list).
 	duetView := renderTerm(duetAcct.AccountID)

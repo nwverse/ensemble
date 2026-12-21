@@ -66,3 +66,19 @@ if ([Environment]::OSVersion.Platform -eq 'Win32NT') { "ENSEMBLE_OS_V1 Windows "
 ## 参考
 
 [Cursor 入口](https://docs.grok.com/build/agents-window/cloud-agent) · [Slack 身份和费用](https://docs.grok.com/build/agents-window/integrations/slack) · [公开 v1 接口](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) · [虚拟机生命周期](https://docs.grok.com/build/agents-window/cloud-agent/security) · [Grok Bot 电脑](https://docs.grok.com/grok-bot/computer-and-apps) · [ChatGPT 云浏览器](https://help.openai.com/en/articles/20001280-using-cloud-browser-in-chatgpt) · [Dots 与 Work Cloud 权限](https://help.openai.com/en/articles/20001554-managing-dots-in-chatgpt-workspaces)
+
+## Cursor Cloud、Grok Bot 和 Muse 的 Persona Link 接入
+
+参见[夺舍计划 RFC](https://github.com/nwverse/ensemble/issues/156)。仅在当前 Hub 核对记录。旧的自定义名称不会自动迁移。
+
+1. 在「账号 → 云电脑」选已同步的会话，核对账号、任务和原电脑。仅操作本人拥有且供应商允许接入的机器。Cursor 使用账号和完整 Agent ID 匹配。恢复任务可能换机，须核实原机后再操作。Grok Bot 的不同 Bot 共用账号电脑，各自有独立屏幕，配对一次即可。Muse 以会话为匹配范围，无法从会话判断底层虚机是否共用，已有机器请用原条目。
+2. 先在同一助手的「机器」页查重。没有对应机器时，回会话复制机器编号，在「机器 → 添加电脑」选择原机系统，粘贴为名称。配套 Web 版本会按该编号申请添加，已有编号会提示返回。旧客户端如生成了不同编号或添加了数字后缀，请停止并核对。移除重加账号会改变匹配范围。
+3. 仅在原机允许安装和运行 Link 时，使用 Persona 自带的私密配对流程。不要把配对信息发送到聊天、日志或工单。由主人核对原机与编号，确认加入。编号只能匹配 Hub 记录，无法独立证明供应商物理机器身份。任何不一致都应拒绝。
+4. 在「查看连接」观察 Link 在线、待确认、节点未就绪及断线。仅在该页每 30 秒读取 Hub，返回后停止。按[官方 Link 指南](https://github.com/nwverse/persona/blob/main/docs/operations/link.md)在授权环境使用可用的系统服务。系统服务负责重连，原机休眠、重置、失去权限或不支持常驻服务时不能保证在线。恢复原机后复用原登记。撤销时在 Persona「机器」移除授权，并在原机停用 Link。移除 Ensemble 账号不会卸载独立服务。
+5. [Grok Bot 原应用](https://docs.grok.com/grok-bot/computer-and-apps)在会话右侧提供电脑预览。这里没有浏览器直连或模拟活动。Muse 的实时桌面与运行状态未验证。网页端仅在 Persona 自己的机器页提供屏幕入口且主人已授权时使用该入口。
+
+### WebShell 回归
+
+使用获准的独立 SSH 目标。核对页面显示的目标和确认框的末八位，再确认连接。SSH 登录用户拥有的权限适用于这次交互，输入不会逐条审批。变更地址后，旧入口应失效。关闭终端再重连应回到确认页。关闭不会保证远端后台作业退出。没有授权 SSH 地址时请用已确认的 Persona 机器入口或供应商原应用。
+
+自动化使用 SDK 测试宿主、模拟供应商和只回显文本的伪终端。真人验收需检查真实原机的 Link 安装许可、机器列表、批准与拒绝、断网恢复、撤权，以及原应用的桌面预览。不要为验收新增付费任务。

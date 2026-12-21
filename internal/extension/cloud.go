@@ -55,6 +55,8 @@ func cloudProfileFor(l lang, p string) (cloudProfile, bool) {
 	case browser.SiteChatGPTChat.Provider:
 		return cloudProfile{title: "ChatGPT", summary: l.t("查看对话中的浏览器操作", "Review browser activity in the conversation"),
 			help: l.t("仅当原对话提供浏览器操作时，在 ChatGPT 中查看截图或接管。这里不导入登录态，也不能通过浏览器操作系统桌面。", "If the original chat offers browser actions, review screenshots or take over there. No sign-in is imported and no OS desktop is granted.")}, true
+	case providerMuse:
+		return cloudProfile{"Muse", l.t("核对会话与原机器", "Check the session and original computer"), l.t("请在 Muse 原会话核对云电脑。这里无法确认实时状态或直接打开供应商桌面。", "Check the cloud computer in the original Muse session. Live state and direct desktop access are unavailable here."), false}, true
 	case grokBot:
 		return cloudProfile{"Grok Bot", l.t("在原应用查看电脑预览", "Check the computer preview in Grok Bot"),
 			l.t("在原应用对话右侧打开电脑预览。同账号的 Bot 共用文件和登录态。关闭预览后云任务可继续，常开窗口不保证永久在线或免费。", "Open the computer preview on the right in Grok Bot. Bots share files and logins within the account. Cloud work can continue after closing the preview. Leaving it open guarantees neither uptime nor free use."), true}, true
@@ -158,7 +160,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 		sec := wire.Section{Title: l.t("已同步的会话", "Synced sessions")}
 		skipped := 0
 		for _, s := range rows {
-			if s.IsHidden || s.AccountID != st.Account || s.Provider != acct.Provider || (s.Provider != grokBot && cloudURL(s.Provider, s.ExternalID) == "") {
+			if s.IsHidden || s.AccountID != st.Account || s.Provider != acct.Provider || (!taskProvider(s.Provider) && cloudURL(s.Provider, s.ExternalID) == "") {
 				continue
 			}
 			if skipped < st.CloudOffset {
@@ -192,7 +194,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 	sec := wire.Section{Title: clipRunes(cmp.Or(s.Title, profile.title), 100), Footer: l.t("任务活动、浏览器截图、提供方桌面和 Persona 在线状态需分别核实。", "Verify task activity, browser screenshots, provider desktop and Persona connectivity separately.")}
 	if link := cloudURL(s.Provider, s.ExternalID); link != "" {
 		sec.Items = append(sec.Items, wire.Component{Type: "link", Title: l.t("打开原任务", "Open original task"), URL: link})
-	} else if s.Provider != grokBot {
+	} else if !taskProvider(s.Provider) {
 		return unavailable()
 	}
 	if s.Provider == cursorcloud.Name {
@@ -212,6 +214,41 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 	v.Sections = append(v.Sections, sec)
 	if report != nil && s.Provider == cursorcloud.Name && report.AgentID == s.ExternalID {
 		v.Sections = append(v.Sections, cloudReportSection(l, *report))
+	}
+	if taskProvider(s.Provider) || s.Provider == cursorcloud.Name {
+		if taskMachineID(acct, s) == "" {
+			return unavailable()
+		}
+		if st.WatchMachine {
+			v.RefreshAfter = 30
+			v.Sections = []wire.Section{{Title: sec.Title, Items: []wire.Component{{Type: "text", Text: l.t("仅检查 Persona 连接。返回后停止刷新。", "Checking Persona only. Go back to stop refreshing.")}}}, a.taskMachine(ctx, l, acct, s, false), machineWatch(l, ui(r), st)}
+			return v
+		}
+		allowActions := s.Provider == providerMuse || s.Provider == cursorcloud.Name
+		if s.Provider == grokBot {
+			value := l.t("未知", "Unknown")
+			if box, supported, err := space.AccountBoxState(ctx, acct.AccountID); err != nil {
+				v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("无法核实沙箱访问权限，请检查账号后重试。", "Cannot verify sandbox access. Check the account and retry.")}}})
+				return v
+			} else if supported {
+				value, _ = boxStateLabel(l, box.State)
+				allowActions = box.State == "running"
+			}
+			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "row", Title: l.t("账号沙箱 · 只读", "Account sandbox · read only"), Value: value, Subtitle: l.t("此状态不能证明任务运行位置。查询不会唤醒机器。", "This does not establish task location. Checking does not wake the machine.")}}})
+		}
+		if s.Provider == cursorcloud.Name {
+			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("同一 Agent 恢复后可能更换云机。请核对原机，已添加的电脑直接在「机器」页使用。", "The same agent may resume on a different computer. Verify the original guest. Use Machines for an existing registration.")}}})
+		}
+		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions), machineWatch(l, ui(r), st))
+		if taskProvider(s.Provider) {
+			v.Sections = append(v.Sections, a.terminalEntrySection(ctx, l, ui(r), acct))
+		}
+	}
+	if s.Provider == grokBot {
+		v.Sections = append(v.Sections, wire.Section{Title: l.t("查看 Grok Bot 桌面", "View the Grok Bot desktop"), Items: []wire.Component{
+			{Type: "text", Text: l.t("在已登录的 Grok Bot 中选择上面的会话，点击右侧电脑预览。各 Bot 屏幕不同，账号内共用一台电脑。网页直连桌面尚未验证。", "Select this conversation in Grok Bot and click the computer preview on the right. Screens differ but the account shares one computer. Direct web desktop access is unverified.")},
+			{Type: "link", Title: l.t("打开官方桌面说明", "Official computer guide"), URL: "https://docs.grok.com/grok-bot/computer-and-apps"},
+		}})
 	}
 	if profile.shell {
 		v.Sections = append(v.Sections, guestSection(ctx, r, l, space, s))
