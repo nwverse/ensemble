@@ -228,7 +228,7 @@ func TestChunkedPost(t *testing.T) {
 
 func TestToolNamesAndReadOnlyHonesty(t *testing.T) {
 	e := newEnv(t)
-	wantReadOnly := map[string]bool{ToolInboxPull: true, ToolContextGet: true, ToolGHRepoTree: true, ToolGHFileRead: true,
+	wantReadOnly := map[string]bool{ToolTaskStatus: true, ToolInboxPull: true, ToolContextGet: true, ToolGHRepoTree: true, ToolGHFileRead: true,
 		ToolGHIssuePRRead: true}
 	openWorld := map[string]bool{ToolGHRepoTree: true, ToolGHFileRead: true, ToolGHIssuePRRead: true}
 	for _, td := range allTools() {

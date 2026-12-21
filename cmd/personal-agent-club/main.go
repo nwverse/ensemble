@@ -36,6 +36,7 @@ Usage:
   personal-agent-club accounts [flags]      list a space's accounts, read-only (works while serve runs)
   personal-agent-club always-allow <cmd>    session "always allow" leases of command cards: list, revoke
   personal-agent-club drive <command>       the Drive bridge on this computer: bind, list, sync-in, pull-out
+  personal-agent-club mcp-status -issuer URL -task-id ID   read receipt (OAuth access token from stdin)
   personal-agent-club mcp-gateway [flags]   the reverse MCP gateway: cloud agents connect to Ensemble (OAuth 2.1)
   personal-agent-club mcp-pair [flags]      issue a one-time, 10-minute pairing code for one account and tier
   personal-agent-club mcp-repos <command>   the gateway's per-account GitHub repository allowlist: list, grant, revoke
@@ -114,6 +115,8 @@ func runWith(args []string, d deps) int {
 		return runAlwaysAllow(args[1:], d)
 	case "drive":
 		return runDrive(args[1:], d)
+	case "mcp-status":
+		return runMCPStatus(args[1:], d, os.Stdin)
 	case "mcp-gateway":
 		return runMCPGateway(args[1:], d)
 	case "mcp-pair":

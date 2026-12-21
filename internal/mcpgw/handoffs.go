@@ -148,13 +148,16 @@ func (s *Store) RequestHandoff(ctx context.Context, h Handoff, now time.Time) (H
 		if err := withArtifacts(ctx, tx, &old); err != nil {
 			return Handoff{}, false, err
 		}
-		if old.TargetRole != h.TargetRole || old.Intent.Text != h.Intent.Text || old.Summary.Text != h.Summary.Text ||
+		if old.ClientID != h.ClientID || old.TargetRole != h.TargetRole || old.Intent.Text != h.Intent.Text || old.Summary.Text != h.Summary.Text ||
 			!slices.Equal(old.ArtifactIDs, h.ArtifactIDs) {
 			return Handoff{}, false, errHandoffConflict
 		}
 		return old, true, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return Handoff{}, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_handoffs SET status='expired',resolved_at=? WHERE account_id=? AND status='pending_approval' AND created_at<=?`, now.UnixMilli(), h.AccountID, now.Add(-approvalTTL).UnixMilli()); err != nil {
 		return Handoff{}, false, err
 	}
 	var pending, recent int
@@ -199,8 +202,9 @@ func (s *Store) Handoff(ctx context.Context, id string) (Handoff, error) {
 
 // Handoffs are hand-offs, oldest first: only those waiting when pendingOnly, else the latest of every state.
 func (s *Store) Handoffs(ctx context.Context, pendingOnly bool, limit int) ([]Handoff, error) {
-	q := `SELECT ` + handoffCols + ` FROM mcp_handoffs WHERE status = ? ORDER BY created_at, handoff_id LIMIT ?`
-	a := []any{HandoffPending, limit}
+	cutoff := time.Now().Add(-approvalTTL).UnixMilli()
+	q := `SELECT ` + handoffCols + ` FROM mcp_handoffs WHERE status = ? AND created_at > ? ORDER BY created_at, handoff_id LIMIT ?`
+	a := []any{HandoffPending, cutoff, limit}
 	if !pendingOnly {
 		q = `SELECT ` + handoffCols + ` FROM (SELECT * FROM mcp_handoffs ORDER BY created_at DESC LIMIT ?) ORDER BY created_at, handoff_id`
 		a = []any{limit}
@@ -215,6 +219,9 @@ func (s *Store) Handoffs(ctx context.Context, pendingOnly bool, limit int) ([]Ha
 		h, err := scanHandoff(rows)
 		if err != nil {
 			return nil, err
+		}
+		if h.Status == HandoffPending && h.CreatedAt <= cutoff {
+			h.Status = "expired"
 		}
 		out = append(out, h)
 	}
@@ -258,6 +265,9 @@ func (s *Store) ResolveHandoff(ctx context.Context, r Resolution, now time.Time)
 		return Handoff{}, err
 	}
 	if h.Status != HandoffPending || h.Fingerprint != r.Fingerprint || HandoffFingerprint(h) != h.Fingerprint {
+		return Handoff{}, ErrHandoffChanged
+	}
+	if r.Approve && now.UnixMilli() >= h.CreatedAt+approvalTTL.Milliseconds() {
 		return Handoff{}, ErrHandoffChanged
 	}
 	if r.Approve && r.TargetAccountID == "" {
@@ -329,7 +339,7 @@ func (s *Store) ResolveHandoff(ctx context.Context, r Resolution, now time.Time)
 		if r.Note != "" {
 			body["owner_note"] = r.Note
 		}
-		if err := insertInbox(ctx, tx, r.TargetAccountID, "", "handoff", body, now); err != nil {
+		if err := insertInbox(ctx, tx, r.TargetAccountID, h.HandoffID, "handoff", body, now); err != nil {
 			return Handoff{}, err
 		}
 	}
@@ -337,7 +347,7 @@ func (s *Store) ResolveHandoff(ctx context.Context, r Resolution, now time.Time)
 	if r.Note != "" {
 		decision["owner_note"] = r.Note
 	}
-	if err := insertInbox(ctx, tx, h.AccountID, "", "handoff_decision", decision, now); err != nil {
+	if err := insertInbox(ctx, tx, h.AccountID, h.HandoffID, "handoff_decision", decision, now); err != nil {
 		return Handoff{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -417,7 +427,10 @@ func (g *Gateway) requestHandoff(ctx context.Context, c caller, raw json.RawMess
 	case err != nil:
 		return nil, err
 	}
-	out := map[string]any{"handoff_id": h.HandoffID, "status": h.Status, "accepted": true, "http_status_semantics": 202,
-		"duplicate": dup, "next": "Poll ensemble_inbox_pull for a handoff_decision item; do not resend."}
+	if h.Status == HandoffPending && now.UnixMilli() >= h.CreatedAt+approvalTTL.Milliseconds() {
+		h.Status = "expired"
+	}
+	out := map[string]any{"task_id": h.HandoffID, "handoff_id": h.HandoffID, "status": h.Status, "accepted": true, "http_status_semantics": 202,
+		"duplicate": dup, "next": "Read ensemble_task_status with task_id for approval and progress. Do not resend."}
 	return out, nil
 }

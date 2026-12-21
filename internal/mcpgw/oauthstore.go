@@ -239,6 +239,9 @@ func (s *Store) redeemCode(ctx context.Context, code string, now time.Time, chec
 }
 
 func revokeFamily(ctx context.Context, tx *sql.Tx, family string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_handoffs SET status='revoked',resolved_at=? WHERE status='pending_approval' AND (account_id,client_id) IN (SELECT account_id,client_id FROM mcp_token_families WHERE family_id=?)`, now.UnixMilli(), family); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE mcp_token_families SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`,
 		now.UnixMilli(), family); err != nil {
 		return err
@@ -364,6 +367,9 @@ func (s *Store) RevokeAccount(ctx context.Context, accountID string, now time.Ti
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := revokePending(ctx, tx, accountID, now); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT family_id FROM mcp_token_families WHERE account_id = ? AND revoked_at IS NULL`, accountID)
 	if err != nil {
 		return err

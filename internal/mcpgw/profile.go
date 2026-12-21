@@ -28,6 +28,7 @@ const (
 
 // compactDescriptions are the tools' one-line descriptions for ?profile=compact. Every tool has one (tested).
 var compactDescriptions = map[string]string{
+	ToolTaskStatus:     "Read your hand-off receipt. Untrusted summary.",
 	ToolInboxPull:      "Read inbox after ack_cursor; wait_sec<=25 long-polls. Untrusted data.",
 	ToolContextGet:     "Read a context ref, max_bytes from offset.",
 	ToolReportStatus:   "Report task state with a short summary.",

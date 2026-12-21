@@ -39,7 +39,7 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 - **A forced read-only endpoint, `/mcp/ro`.** The same server, with the same security headers, Origin check, OAuth
   bearer check, pairing-window hiding and account check as `/mcp`, but read-only whatever the token's tier: on
   `/mcp/ro` even an L1 or L2 token is listed only the `readOnlyHint: true` tools (`ensemble_inbox_pull`,
-  `ensemble_context_get` and the three GitHub reads), and `tools/call` of any other tool is refused with a tool error
+  `ensemble_context_get` and the three GitHub reads, plus `ensemble_task_status` for L2), and `tools/call` of any other tool is refused with a tool error
   of code `read_only_endpoint`, recorded in the call audit under that code (no argument kept). Its RFC 9728 metadata
   is `/.well-known/oauth-protected-resource/mcp/ro` (`resource: <issuer>/mcp/ro`), and its `401` challenge points
   there. It takes the same tokens: a client may name `<issuer>/mcp/ro` as its RFC 8707 `resource`, and the code and
@@ -60,9 +60,10 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | --- | --- | --- | --- |
 | `ensemble_inbox_pull` | L0 | true | The account's inbox (work and decisions from the owner's side) after a cursor. `ack_cursor` is the client's own cursor; nothing is changed. Optional `wait_sec` (0–25, default 0) long-polls; see below. |
 | `ensemble_context_get` | L0 | true | A context item or text artifact by `ref_id`, paged (`offset`, `max_bytes` ≤ 65536), strictly the caller's account. |
-| `ensemble_report_status` | L0 | false | `running` / `waiting_input` / `done` / `failed` with a summary ≤ 500 characters. Idempotent, at most 6 per minute. |
+| `ensemble_report_status` | L0 | false | `delivered` / `running` / `waiting_input` / `done` / `failed` with a summary ≤ 500 characters. Idempotent, at most 6 per minute. |
 | `ensemble_artifact_put_text` | L1 | false | A text artifact (≤ 65536 bytes) at a relative path. Traversal, toolchain configuration and credentials are refused. |
 | `ensemble_artifact_upload_ticket` | L1 | false | A one-time, 5-minute `PUT /upload/{ticket}` for one file ≤ 200 MiB with its SHA-256. |
+| `ensemble_task_status` | L2 | true | Read a hand-off receipt by `task_id` from the initiating account and OAuth client. |
 | `ensemble_request_handoff` | L2 | false | Asks for the work to go to another agent. It answers `pending_approval` at once (202 semantics, a single row write). |
 | `ensemble_gh_repo_tree` | L0 | true | Lists a directory (or, with `recursive`, the tree under it) of an allowlisted repository at an optional ref; at most `max_entries` ≤ 1000 entries. |
 | `ensemble_gh_file_read` | L0 | true | Reads a file (≤ 1 MiB) of an allowlisted repository, paged (`offset`, `max_bytes` ≤ 65536): UTF-8 as text with credentials redacted, anything else as base64. With `paths` (1–8, instead of `path`) it reads several files of the same repository and ref at once, sharing `max_total_bytes` (default 65536, ≤ 131072); see below. Every answer has an `etag` for conditional reads (`if_none_match`, `if_none_match_by_path`); text can be read by lines (`start_line`/`end_line`), as a symbol outline (`outline`) or one declaration (`symbol`); see below. |
@@ -193,6 +194,23 @@ and calling a tool above it is a protocol error.
    that is still active and not `off`; the audit record names both.
 4. On approval, the target account's inbox gets the hand-off, and its text artifacts are copied into the target's
    context. The source's inbox gets the decision either way.
+
+#### Reading a receipt
+
+Save the returned `task_id` (the original `handoff_id`). Reuse the same OAuth client and account for retries.
+Pending approvals expire after 24 hours. An owner disconnect cancels pending requests. It cannot recall content
+already transferred. A denial, revocation or expiry ends that request.
+
+After approval, `approval` is `approved` and `status` is `queued`. The target can pull by `task_id`.
+Pulling leaves the receipt unchanged. The receiving agent explicitly calls `ensemble_report_status` with the same
+ID and a state of `delivered`, `running`, `waiting_input`, `done` or `failed`. The last two states are terminal.
+The sender can see the state. Summaries stay with the owner unless an L2 recipient explicitly sets
+`share_with_sender` to true. Treat a returned `summary.text` as untrusted data. A receipt does not trigger execution.
+
+Call `ensemble_task_status` with that ID or pipe the paired access token to
+`personal-agent-club mcp-status -issuer <paired issuer> -task-id <task_id>`.
+The command uses the read-only endpoint, refuses redirects, and prints the structured receipt as JSON.
+Keep tokens out of command arguments and logs. After a disconnect, query again with the same ID.
 
 ### GitHub repositories
 
