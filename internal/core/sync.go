@@ -532,6 +532,11 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if err != nil {
 				return storeError{err}
 			}
+			if x.Provider == "gemini_tasks" {
+				if err := s.receiveGroupReplies(ctx, x.SessionKey, page.Messages); err != nil {
+					return storeError{err}
+				}
+			}
 			settled, err := s.settleStatus(ctx, x.SessionKey, page)
 			if err != nil {
 				return storeError{err}

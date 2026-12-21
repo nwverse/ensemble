@@ -1,0 +1,76 @@
+.inbox-actions, #recovery { display:flex; align-items:center; gap:8px; padding:10px 12px }
+#recovery { background:var(--warn-soft); color:var(--warn-text); justify-content:center }
+.inbox-actions select, #recipient, #group-name { flex:1; min-width:0; max-width:100%; color:var(--text-primary); border:1px solid var(--border); padding:7px; border-radius:8px; background:white }
+#group-picker { width:min(92vw,420px); border:none; border-radius:16px; padding:22px; color:var(--text-primary) }
+#group-picker::backdrop { background:#101a3266 }
+#group-name { width:100% }
+#members { max-height:45dvh; overflow:auto; margin:12px 0 }
+#members label { display:block; padding:10px; overflow-wrap:anywhere }
+#members label:hover { background:var(--accent-soft) }
+button:disabled { opacity:.48; cursor:default }
+#rooms { overflow:auto; max-height:24% }
+#rooms button { width:100%; background-color:var(--bg-subtle); border:none; overflow-wrap:anywhere }
+#rooms button.active { background:var(--accent-soft); color:var(--accent) }
+#preview { border:1px dashed var(--border-strong); color:var(--text-muted); padding:10px; margin:8px; border-radius:9px; text-align:center }
+#back-list { display:none }
+.hub-grid:not(.desktop-open) { grid-template-columns:232px 342px minmax(0,1fr) }
+.sess-item { gap:2px; padding:11px 12px 10px 57px; position:relative }
+.sess-agent-badge img { position:absolute; left:12px; top:14px; width:34px; height:34px; border-radius:11px }
+.sess-agent-badge span:first-of-type,.participants,.composer-target { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.sess-agent-badge,.composer-left-tools,.model-picker-wrap,.composer-input-row textarea,.msg-card,.pane-stage,.pane-sessions,.fleet-card,.fleet-card-id>div { min-width:0 }
+.sess-badges,.stage-head-actions,.stage-header,.composer-left-tools,.msg-meta,.fleet-hero-banner,.fleet-hero-metrics,.fleet-card-head { flex-wrap:wrap }
+.sess-preview { -webkit-line-clamp:1 }
+.participants { color:var(--text-muted); font-size:12px }
+.msg-row { max-width:min(860px,94%) }
+.msg-card,.fleet-card,.window { overflow-wrap:anywhere }
+.model-select,.model-picker-wrap { max-width:100% }
+.fallback { display:inline-grid; place-items:center; color:var(--accent); background:var(--accent-soft); border-radius:50%; width:24px; height:24px }
+#health { background:white; padding:16px; border:1px solid var(--border); border-radius:12px }
+.window { display:grid; grid-template-columns:1fr 1fr 2fr 1fr; gap:14px; align-items:center; padding:9px 0; border-bottom:1px solid var(--border); font-size:12px }
+.axis { height:12px; position:relative; background:repeating-linear-gradient(90deg,var(--border) 0 1px,var(--bg-subtle) 1px calc(100% / 7)) }
+.axis i { position:absolute; height:100%; width:4px; border-radius:2px; background:var(--accent) }
+@media(max-width:1180px) {
+  .hub-grid:not(.desktop-open) { grid-template-columns:314px minmax(0,1fr) }
+  .rail-accounts,.brand-sub,.composer-hint { display:none }
+  .topbar-brand { min-width:auto }
+  .topbar { overflow-x:auto }
+  .topbar-center { min-width:max-content }
+  .search-box { min-width:155px }
+}
+@media(max-width:760px) {
+  .hub-grid:not(.desktop-open) { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) }
+  .hub-grid:not(.reading):not(.desktop-open) .pane-stage,.reading .pane-sessions,#preview { display:none }
+  #back-list { display:block; align-self:flex-start; padding:10px 12px; color:var(--accent) }
+  .stage-header,.decision-bar { max-height:25dvh; overflow:auto }
+  .stage-header { gap:4px }
+  .stage-head-actions .btn { font-size:11px }
+  .message-stream { padding:12px }
+  .msg-card { padding:9px }
+  .msg-row { gap:6px; max-width:100% }
+  .fleet-cards-grid,.inspector-grid { grid-template-columns:minmax(0,1fr) }
+  .window { grid-template-columns:1fr 1fr; gap:6px }
+  .fleet-hero-metrics { gap:6px }
+  .hero-metric { min-width:0; flex:1 0 40% }
+  .fleet-view,.fleet-hero-banner,.fleet-card { padding:10px }
+}
+@media(max-width:760px) {
+  .app-shell .topbar { height:auto; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px; padding:6px 8px }
+  .topbar-brand { display:none }
+  .topbar-center { display:contents }
+  .topbar .view-tabs { grid-column:1 / -1; justify-content:center }
+  .view-tab { flex:1; justify-content:center; font-size:12px }
+  .search-box { min-width:0; max-width:none }
+  .topbar-actions { gap:4px }
+  .topbar-actions button { padding:7px; min-height:34px }
+  #btn-sync-all span { display:none }
+  .app-shell:has(.reading) .topbar:has(~ #view-hub:not(.hidden)) .search-box,
+  .app-shell:has(.reading) .topbar:has(~ #view-hub:not(.hidden)) .topbar-actions { display:none }
+}
+#mobile-demo { align-self:center }
+@media(min-width:761px) { #mobile-demo { display:none } }
+#preview { background:white; cursor:pointer }
+#inspector-body > button { white-space:normal; overflow-wrap:anywhere; text-align:left }
+.task-actions { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px }
+.task-actions span { color:var(--text-muted) }
+.task-actions [data-action=send] { color:white; background:var(--accent) }
+.companion :is(#btn-sync-all,#btn-new-task,#preview,#btn-stage-sync,#btn-stage-inspect,.control-row,.composer-hint) { display:none }

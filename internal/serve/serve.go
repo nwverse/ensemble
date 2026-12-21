@@ -208,6 +208,10 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 		// readers (the assistant runtime's ServeClient) never send the header, so their scans open no browser tab.
 		ctx = core.WithUserFacing(ctx)
 	}
+	if _, group := core.GroupMethod(req.Method); group && r.PathValue("space") != s.space {
+		writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden", Message: "group outside the configured owner space"}})
+		return
+	}
 	res, err := s.club.Call(ctx, r.PathValue("space"), req.Method, req.Params)
 	if err != nil {
 		var pe *protocol.Error

@@ -4,8 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ensemble · Personal Agent Conversational Hub</title>
-  <link rel="stylesheet" href="/assets/styles.css" />
-  <link rel="stylesheet" href="/assets/desktop.css" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <link rel="stylesheet" href="assets/desktop.css" />
+  <link rel="stylesheet" href="assets/inbox.css" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -25,7 +26,7 @@
             <span id="demo-badge" class="pill pill-demo hidden">DEMO FIXTURE</span>
           </div>
           <div class="brand-meta-row">
-            <span id="sse-indicator" class="sse-dot online"></span>
+            <span id="sse-indicator" class="sse-dot"></span>
             <span id="sse-label" class="meta-label">Standalone Local Hub</span>
             <span class="meta-sep">·</span>
             <span id="version-label" class="meta-label">v0.7.19</span>
@@ -35,6 +36,7 @@
 
       <div class="topbar-center">
         <nav class="view-tabs" role="tablist">
+          <span id="mobile-demo" class="pill pill-demo hidden">DEMO</span>
           <button id="tab-hub" class="view-tab active" data-view="hub" type="button">
             <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3h9A2.5 2.5 0 0 1 17 5.5v6A2.5 2.5 0 0 1 14.5 14H8l-4 3v-3.2A2.5 2.5 0 0 1 3 11.5v-6Z"/></svg>
             <span data-i18n="tabHub">统一对话</span>
@@ -55,7 +57,7 @@
 
       <div class="topbar-actions">
         <button id="btn-lang" class="btn btn-ghost" type="button" title="Switch Language">EN</button>
-        <button id="btn-sync-all" class="btn btn-secondary" type="button">
+        <button aria-label="Sync" id="btn-sync-all" class="btn btn-secondary" type="button">
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16.5 10a6.5 6.5 0 0 1-11.2 4.5M3.5 10a6.5 6.5 0 0 1 11.2-4.5"/><path d="M12.2 5.5h3.1V2.4M7.8 14.5H4.7v3.1"/></svg>
           <span data-i18n="btnSyncAll">同步全部</span>
         </button>
@@ -66,6 +68,9 @@
       </div>
     </header>
 
+    <div id="recovery" role="alert" class="hidden">
+      <span data-i18n="offline"></span> <button id="retry" type="button" data-i18n="retry"></button>
+    </div>
     <!-- Main View 1: Conversational Hub -->
     <main id="view-hub" class="hub-grid">
       <!-- Left Rail: Personal Agent Accounts -->
@@ -80,6 +85,12 @@
 
       <!-- Middle Pane: Unified Session Stream -->
       <section class="pane-sessions">
+        <div class="inbox-actions">
+          <select id="account-picker"></select>
+          <button id="reload-groups" class="btn btn-secondary" type="button" data-i18n="reload"></button>
+          <button id="new-group" class="btn btn-secondary" data-i18n="group" type="button"></button>
+        </div>
+        <div id="rooms"></div>
         <div class="pane-head">
           <div class="filter-pills" id="session-filters">
             <button class="filter-pill active" data-filter="all" type="button"><span data-i18n="filterAll">全部</span> <em id="cnt-all">0</em></button>
@@ -90,10 +101,12 @@
         </div>
         <div id="search-results-banner" class="search-banner hidden"></div>
         <div id="session-list" class="session-list"></div>
+        <button type="button" id="preview" data-i18n="preview"></button>
       </section>
 
       <!-- Right Pane: Unified Conversation Stage -->
       <section class="pane-stage">
+        <button id="back-list" type="button" class="link-btn" data-i18n="back"></button>
         <div id="stage-empty" class="stage-empty hidden">
           <p data-i18n="emptyStage">从左侧选择一个个人 Agent 会话即可查看上下文并直接对话。</p>
         </div>
@@ -101,7 +114,7 @@
         <div id="stage-active" class="stage-active">
           <header class="stage-header" id="stage-header"></header>
 
-          <div id="message-stream" class="message-stream"></div>
+          <div role="log" id="message-stream" class="message-stream"></div>
 
           <div id="decision-bar" class="decision-bar hidden"></div>
 
@@ -109,6 +122,7 @@
             <div id="composer-alert" class="composer-alert hidden"></div>
             <div class="composer-toolbar">
               <div class="composer-left-tools">
+                <select id="recipient" class="hidden"></select>
                 <span id="composer-target-pill" class="composer-target"></span>
                 <label id="model-picker-wrap" class="model-picker-wrap hidden">
                   <span class="model-picker-label" data-i18n="modelLabel">模型</span>
@@ -133,11 +147,23 @@
     <main id="view-fleet" class="fleet-view hidden">
       <div class="fleet-container">
         <section class="fleet-hero-banner" id="fleet-summary-banner"></section>
+        <section id="health"></section>
         <section class="fleet-cards-grid" id="fleet-cards-grid"></section>
       </div>
     </main>
   </div>
 
+  <dialog id="group-picker">
+    <form method="dialog">
+      <strong data-i18n="group"></strong>
+      <p data-i18n="explain"></p>
+      <div id="members"></div>
+      <div class="modal-foot">
+        <button value="cancel" type="button" class="btn btn-secondary" data-i18n="btnCancel"></button>
+        <button id="create-room" class="btn btn-primary" data-i18n="create" disabled></button>
+      </div>
+    </form>
+  </dialog>
   <!-- Modal: Start New Session / Task -->
   <div id="modal-start" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
@@ -202,7 +228,8 @@
     </div>
   </div>
 
-  <script src="/assets/desktop.js"></script>
-  <script src="/assets/app.js"></script>
+  <script src="assets/desktop.js"></script>
+  <script src="assets/timeline.js"></script>
+  <script src="assets/app.js"></script>
 </body>
 </html>

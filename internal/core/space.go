@@ -43,6 +43,7 @@ type Space struct {
 	vault vault.Vault
 
 	mu             sync.Mutex
+	groupsMu       sync.Mutex
 	addMu          sync.Mutex
 	asyncSyncMu    sync.Mutex
 	asyncSyncQueue []string
@@ -724,9 +725,26 @@ func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Sessio
 	}
 	ref := provider.SessionRef{ExternalID: sess.ExternalID, Ref: sess.Ref}
 	msg := provider.Outgoing{ClientID: row.ClientID, Text: row.Text, Model: model}
+	checkGroup := func() error {
+		if ctx.Value(groupAnswerKey{}) == nil {
+			return nil
+		}
+		if check, ok := ctx.Value(groupAuthorizationKey{}).(func(context.Context) error); ok {
+			if err := check(ctx); err != nil {
+				return &provider.Error{Code: "GROUP_AUTH_REVOKED"}
+			}
+		}
+		if !s.groupMemberOK(ctx, GroupMember{Account: row.AccountID, Session: row.SessionKey}) {
+			return &provider.Error{Code: "GROUP_RECIPIENT_UNAVAILABLE"}
+		}
+		return nil
+	}
 	var res provider.SendResult
 	err = s.withBrowserOp(ctx, adapter, cred, sess.AccountID, true, func() error {
 		var serr error
+		if err := checkGroup(); err != nil {
+			return err
+		}
 		res, serr = adapter.Send(ctx, cred, ref, msg, sc)
 		return serr
 	})
@@ -735,6 +753,9 @@ func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Sessio
 		if fresh := s.refresh(ctx, sess.AccountID, adapter, cred); fresh != "" {
 			err = s.withBrowserOp(ctx, adapter, fresh, sess.AccountID, true, func() error {
 				var serr error
+				if err := checkGroup(); err != nil {
+					return err
+				}
 				res, serr = adapter.Send(ctx, fresh, ref, msg, sc)
 				return serr
 			})
@@ -767,6 +788,12 @@ func (s *Space) attempt(ctx context.Context, row store.Outbox, sess store.Sessio
 	}
 	switch res.Status {
 	case provider.Sent:
+		groupAnswer(ctx, res, row.Text)
+		if ctx.Value(groupAnswerKey{}) != nil && sess.Provider == "gemini_tasks" && res.ExternalID != "" {
+			if err := s.bindGroupTurn(ctx, row, res.ExternalID); err != nil {
+				s.log().Warn("group turn unavailable")
+			}
+		}
 		if len(res.Messages) > 0 {
 			if _, err := s.store.UpsertMessages(ctx, sess.SessionKey, storeMessages(sess.SessionKey, res.Messages, 0), s.now()); err != nil {
 				s.log().Warn("store answered messages failed", "space", s.name, "err", err)
@@ -969,6 +996,15 @@ func (s *Space) recover(ctx context.Context) error {
 		return err
 	}
 	for _, row := range pending {
+		// A group approval is one-shot. Crashing before claim never authorizes replay.
+		if _, group, err := s.store.Setting(ctx, groupTaskKey+row.ClientID); err != nil {
+			return err
+		} else if group {
+			if _, err := s.store.CancelOutbox(ctx, row.ClientID, row.SessionKey, s.now()); err != nil {
+				return err
+			}
+			continue
+		}
 		if sess, ok, _ := s.store.Session(ctx, row.SessionKey); ok {
 			if settled := s.dispatch(ctx, row, sess); settled.Status == protocol.LocalFailed {
 				s.sendFailed(settled)

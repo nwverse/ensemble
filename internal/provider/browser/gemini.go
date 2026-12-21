@@ -434,10 +434,11 @@ func geminiTaskSession(prefix, id, title string, at int64, status string) provid
 }
 
 type geminiMessage struct {
-	ID    string `json:"id"`
-	At    int64  `json:"at"`
-	Owner bool   `json:"owner"`
-	Text  string `json:"text"`
+	ReplyTo string `json:"reply_to,omitempty"`
+	ID      string `json:"id"`
+	At      int64  `json:"at"`
+	Owner   bool   `json:"owner"`
+	Text    string `json:"text"`
 	// Images are the addresses of the pictures Gemini generated for an answer, as the conversation's record gives
 	// them (a preview size); geminiImageBlocks makes them full-size attachments.
 	Images []string `json:"images,omitempty"`
@@ -547,6 +548,7 @@ const geminiTurnsJS = fitJS + `
       if (newest && cand && (typeof answer === "string" || images.length)) newestAnswered = true;
       if (cand && (typeof answer === "string" || images.length) && !(newest && running)) {
         const m = { id: String(cand[0] || turnId + ":a"), at: at + 1, owner: false, text: typeof answer === "string" ? answer : "" };
+        if (turnId && ARGS.checkRunning && !isMain && (!newest || status !== "waiting") && !String(answer).includes("待确认操作卡片")) m.reply_to = turnId + ":u";
         if (images.length) m.images = images;
         all.push(m);
       }
@@ -652,6 +654,7 @@ func (geminiSite) listMessages(ctx context.Context, a *Adapter, credential strin
 		}
 		out = append(out, provider.RemoteMessage{
 			ExternalID:   m.ID,
+			ReplyTo:      m.ReplyTo,
 			Role:         role(m.Owner),
 			Blocks:       append(blocks, images...),
 			CreateTimeMs: m.At,

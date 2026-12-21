@@ -70,6 +70,8 @@ func (s RemoteSession) SessionRef() SessionRef {
 
 // RemoteMessage is a message as the provider gives it.
 type RemoteMessage struct {
+	// ReplyTo is the exact user turn answered by a complete provider response, if known.
+	ReplyTo    string `json:"-"`
 	ExternalID string
 	Role       string
 	Blocks     []protocol.Block
