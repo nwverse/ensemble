@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/cue"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/gemininative"
@@ -184,7 +185,7 @@ type pageState struct {
 
 // Providers paired by pasting a key on the accounts page. Grok Bot signs in through its own page instead, and
 // muse2api (a key too) has its own row, since it needs its server's address first.
-var keyProviders = []string{"cue", "groq", gemininative.Name}
+var keyProviders = []string{"cue", "groq", gemininative.Name, cursorcloud.Name}
 
 const grokBot = "grok_bot"
 
@@ -1708,6 +1709,9 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 		intro = []wire.Component{{Type: "text", Text: cueWhat(l)}}
 		keyHelp = l.t("你 Manus 账号的 API Key：到 Manus 网站复制，整串粘贴到这里。", "Your Manus account's API key: copy it from Manus and paste all of it.")
 		sendsTo = l.t("Manus（api.manus.ai）", "Manus (api.manus.ai)")
+	case cursorcloud.Name:
+		intro = []wire.Component{{Type: "text", Text: l.t("通过官方接口同步 Cursor 云端任务和最终回复。发送会启动可能计费的运行。请在 Ensemble 设置里填写你已在 Cursor 创建的环境名称后再新开任务。", "Sync Cursor Cloud agents and final replies through the official API. Sending can start a billable run. Set a saved Cursor environment name in Ensemble settings before starting a new agent.")}}
+		sendsTo = "Cursor (api.cursor.com)"
 	case muse2api.Name:
 		keyHelp = l.t("你自己搭的 Muse 转接服务启动时设的那串密钥。", "The key your own Muse relay was started with.")
 	case gemininative.Name:

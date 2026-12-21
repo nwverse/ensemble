@@ -54,6 +54,7 @@ type brand struct {
 // translated. A label carries no brackets: "Muse（网页版） · Ada" leaves a wider gap before the dot than any other
 // title, so the bracketed labels 0.6.1 and 0.6.2 showed are legacy spellings, read back as club's and shown anew.
 var brands = map[string]brand{
+	"cursor_cloud":  {zh: "Cursor Cloud", en: "Cursor Cloud", letters: "CC", color: "#595615"},
 	"grok_bot":      {zh: "Grok Bot", en: "Grok Bot", letters: "GB", color: "#191919", mark: "grokbot"},
 	"muse":          {zh: "Muse 网页版", en: "Muse (web)", legacy: []string{"Muse", "Muse（网页版）"}, site: []string{"Muse", "Chat", "聊天"}, letters: "Mu", color: "#7C3AED"},
 	"claude_duet":   {zh: "Claude Duet", en: "Claude Duet", site: []string{"Claude", "Duet", "Claude.ai", "Anthropic"}, letters: "Cl", color: "#C2410C"},

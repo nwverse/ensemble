@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/provider/cue"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/ensemble/internal/provider/geminiapp"
 	"github.com/nwverse/ensemble/internal/provider/gemininative"
@@ -37,12 +38,13 @@ import (
 
 // Environment variables Config reads.
 const (
-	EnvProxy         = "PERSONAL_AGENT_CLUB_PROXY"
-	EnvGroqModel     = "PERSONAL_AGENT_CLUB_GROQ_MODEL"
-	EnvMuse2APIURL   = "PERSONAL_AGENT_CLUB_MUSE2API_URL"
-	EnvMuse2APIModel = "PERSONAL_AGENT_CLUB_MUSE2API_MODEL"
-	EnvLocalEgo      = "PERSONAL_AGENT_CLUB_LOCAL_EGO"
-	EnvOrcaBrowser   = "PERSONAL_AGENT_CLUB_ORCA_BROWSER"
+	EnvCursorCloudEnvironment = "PERSONAL_AGENT_CLUB_CURSOR_CLOUD_ENVIRONMENT"
+	EnvProxy                  = "PERSONAL_AGENT_CLUB_PROXY"
+	EnvGroqModel              = "PERSONAL_AGENT_CLUB_GROQ_MODEL"
+	EnvMuse2APIURL            = "PERSONAL_AGENT_CLUB_MUSE2API_URL"
+	EnvMuse2APIModel          = "PERSONAL_AGENT_CLUB_MUSE2API_MODEL"
+	EnvLocalEgo               = "PERSONAL_AGENT_CLUB_LOCAL_EGO"
+	EnvOrcaBrowser            = "PERSONAL_AGENT_CLUB_ORCA_BROWSER"
 	// EnvGeminiApp is the absolute path of GeminiDock's compiled accessibility helper (gemini-ax-helper); set on
 	// macOS, it registers gemini_app (Config.GeminiAppHelper).
 	EnvGeminiApp = "PERSONAL_AGENT_CLUB_GEMINI_APP"
@@ -70,6 +72,8 @@ const pluginStartBudget = 30 * time.Second
 
 // Config configures the providers.
 type Config struct {
+	// CursorCloudEnvironment is an existing owner-selected environment, not an OS guess.
+	CursorCloudEnvironment string
 	// Proxy every provider request goes through (socks5://, socks5h://, http:// or https://); "" uses HTTP_PROXY,
 	// HTTPS_PROXY and NO_PROXY from the environment.
 	Proxy string
@@ -127,12 +131,13 @@ type Config struct {
 // FromEnv is the configuration in the environment.
 func FromEnv() Config {
 	return Config{
-		Proxy:         strings.TrimSpace(os.Getenv(EnvProxy)),
-		GroqModel:     strings.TrimSpace(os.Getenv(EnvGroqModel)),
-		Muse2APIURL:   strings.TrimSpace(os.Getenv(EnvMuse2APIURL)),
-		Muse2APIModel: strings.TrimSpace(os.Getenv(EnvMuse2APIModel)),
-		LocalEgo:      strings.TrimSpace(os.Getenv(EnvLocalEgo)),
-		OrcaBrowser:   strings.TrimSpace(os.Getenv(EnvOrcaBrowser)),
+		CursorCloudEnvironment: strings.TrimSpace(os.Getenv(EnvCursorCloudEnvironment)),
+		Proxy:                  strings.TrimSpace(os.Getenv(EnvProxy)),
+		GroqModel:              strings.TrimSpace(os.Getenv(EnvGroqModel)),
+		Muse2APIURL:            strings.TrimSpace(os.Getenv(EnvMuse2APIURL)),
+		Muse2APIModel:          strings.TrimSpace(os.Getenv(EnvMuse2APIModel)),
+		LocalEgo:               strings.TrimSpace(os.Getenv(EnvLocalEgo)),
+		OrcaBrowser:            strings.TrimSpace(os.Getenv(EnvOrcaBrowser)),
 
 		GeminiAppHelper:   strings.TrimSpace(os.Getenv(EnvGeminiApp)),
 		GeminiAppStateDir: strings.TrimSpace(os.Getenv(EnvGeminiAppState)),
@@ -175,6 +180,7 @@ func Registry(c Config) (*provider.Registry, error) {
 	r := provider.NewRegistry(
 		cue.New(cue.Options{Client: client}),
 		grokbot.New(grokbot.Options{Client: client}),
+		cursorcloud.New(client, c.CursorCloudEnvironment),
 		groq.New(groq.Options{Client: client, Model: c.GroqModel}),
 		geminiNative(c, client),
 	)
