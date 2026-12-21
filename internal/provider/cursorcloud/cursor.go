@@ -28,6 +28,8 @@ const (
 type Adapter struct {
 	client      *http.Client
 	environment atomic.Pointer[selection]
+	// A Web launch is pinned to the exact preflight the owner reviewed.
+	beforeCreate func(provider.StartTarget) error
 }
 
 func New(client *http.Client, environment string) *Adapter {
@@ -58,6 +60,14 @@ func (a *Adapter) SetTarget(name, platform string) {
 	} // compatible with pre-platform settings
 	a.environment.Store(&selection{strings.TrimSpace(name), platform})
 }
+
+// ForTask returns a request-local adapter. It never reconfigures other accounts.
+func (a *Adapter) ForTask(name, platform string, beforeCreate func(provider.StartTarget) error) *Adapter {
+	task := &Adapter{client: a.client, beforeCreate: beforeCreate}
+	task.SetTarget(name, platform)
+	return task
+}
+
 func (a *Adapter) Target() (string, string) {
 	v := a.environment.Load()
 	return v.name, v.platform
@@ -329,6 +339,11 @@ func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string
 	target, err := a.CheckStart(ctx, key)
 	if err != nil {
 		return provider.RemoteSession{}, provider.SendResult{}, err
+	}
+	if a.beforeCreate != nil {
+		if err := a.beforeCreate(target); err != nil {
+			return provider.RemoteSession{}, provider.SendResult{}, err
+		}
 	}
 	env := target.Name
 	id := "bc-" + uuid.NewString()

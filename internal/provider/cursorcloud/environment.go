@@ -19,52 +19,93 @@ const (
 
 var buildID = regexp.MustCompile("(?i)^bld-[0-9]{8}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
+// NamedEnvironments returns names only. CheckStart still requires a unique,
+// exact match and a verified build, even if the name came from this list.
+func (a *Adapter) NamedEnvironments(ctx context.Context, key string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	names := []string{}
+	seen := map[string]bool{}
+	size := 0
+	err := a.walkNames(ctx, key, "", func(name, id string) error {
+		if !typedID(id, "") || len(name) > 256 {
+			return badResponse()
+		}
+		if !seen[name] {
+			size += len(name)
+			if size > 32000 {
+				return badResponse()
+			}
+			names = append(names, name)
+			seen[name] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
 // The query is a case-insensitive substring search. Only an exhaustive walk
 // with one exact hit can be used for the name-only agent creation API.
 func (a *Adapter) environmentID(ctx context.Context, key, name string) (string, error) {
+	id := ""
+	err := a.walkNames(ctx, key, name, func(n, v string) error {
+		if n != name {
+			return nil
+		}
+		if id != "" {
+			return &provider.Error{Code: CodeEnvironment}
+		}
+		if !typedID(v, "") {
+			return badResponse()
+		}
+		id = v
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", &provider.Error{Code: CodeEnvironment}
+	}
+	return id, nil
+}
+func (a *Adapter) walkNames(ctx context.Context, key, name string, visit func(string, string) error) error {
 	q := url.Values{"query": {name}, "named": {"true"}, "limit": {"100"}}
 	seen := map[string]bool{}
-	id := ""
+
 	for page := 0; page < maxAgentPages; page++ {
 		m, err := a.read(ctx, key, "/v1/environments?"+q.Encode())
 		if err != nil {
-			return "", err
+			return err
 		}
 		rows, ok := m["items"].([]any)
 		if !ok {
-			return "", badResponse()
+			return badResponse()
 		}
 		for _, row := range rows {
 			item := web.Record(row)
 			if field(item, "name") == "" {
-				return "", badResponse()
+				return badResponse()
 			}
-			if field(item, "name") != name {
-				continue
-			}
-			if id != "" {
-				return "", &provider.Error{Code: CodeEnvironment}
-			}
-			id = field(item, "id")
-			if !typedID(id, "") {
-				return "", badResponse()
+			if err := visit(field(item, "name"), field(item, "id")); err != nil {
+				return err
 			}
 		}
 		cursor, more := m["nextCursor"]
 		if !more {
-			if id == "" {
-				return "", &provider.Error{Code: CodeEnvironment}
-			}
-			return id, nil
+			return nil
 		}
 		next, ok := cursor.(string)
 		if !ok || next == "" || len(next) > 1024 || seen[next] {
-			return "", badResponse()
+			return badResponse()
 		}
 		seen[next] = true
 		q.Set("cursor", next)
 	}
-	return "", &provider.Error{Code: CodeEnvironment}
+	return &provider.Error{Code: CodeEnvironment}
 }
 
 // CheckStart reads metadata only. Never expose setup scripts, build logs or

@@ -3,6 +3,8 @@
 
   const I18N = {
     zh: {
+      cursorList:'列出已保存环境', savedEnv:'已有 Cursor 环境的完整名称', targetOS:'目标系统', checkBuild:'只读检查系统和构建',
+      cursorConsent:'启动可能计费。我已核对所选账号、环境和可用套餐额度，确认启动一次。',
       group: '新建群聊', create: '创建', groupName: '群聊名称', back: '‹ 会话列表', all: '全部账号',
       explain: '选 2–32 个可写会话。仅显示群内提案和回执，确认后仍需手动发送给单个成员。',
       propose: '提案', approve: '确认', revoke: '撤销', send: '发送', groupTitle: '群聊', reload: '刷新', denied: '无法访问会话，请重新打开或检查授权。',
@@ -74,6 +76,8 @@
       }
     },
     en: {
+      cursorList:'List saved environments', savedEnv:'Exact saved Cursor environment name', targetOS:'Target OS', checkBuild:'Check OS and build (read only)',
+      cursorConsent:'Starting may incur charges. I verified this account, environment and included quota. Start once.',
       group: 'New group', create: 'Create', groupName: 'Group name', back: '‹ Conversations', all: 'All accounts',
       explain: 'Choose 2–32 writable chats. Only proposals and receipts appear here. Approve, then send to one recipient.',
       propose: 'Propose', approve: 'Approve', revoke: 'Revoke', send: 'Send', groupTitle: 'Group', reload: 'Refresh', denied: 'Access unavailable. Reopen the page or check authorization.',
@@ -185,7 +189,10 @@
   let candidates = [];
   let searchTimer = null;
 
+  const cursorTask = createCursorTask({byId,state,rpc,refreshAll,companion});
+
   function clearOwner() {
+    cursorTask.reset();
     generation++;
     clearTimeout(searchTimer);
     candidates = [];
@@ -1189,14 +1196,16 @@
     const modelSelect = document.getElementById('start-model-select');
     document.getElementById('start-error').classList.add('hidden');
 
-    const startable = state.accounts.filter((a) => a.provider !== 'groq');
+    const startable = state.accounts.filter((a) => companion ? a.provider === 'cursor_cloud' : a.provider !== 'groq');
     acctSelect.innerHTML = startable.map((a) => `
       <option value="${escapeHTML(a.accountId)}" ${a.accountId === state.selectedAccount ? 'selected' : ''}>
         ${escapeHTML(accountName(a))} (${escapeHTML(providerConnection(a.provider))})
       </option>
     `).join('');
 
+    cursorTask.options();
     const syncModels = () => {
+      cursorTask.reset();
       const acct = state.accounts.find((a) => a.accountId === acctSelect.value);
       const models = (acct && acct.availableModels) || [];
       if (models.length > 0) {
@@ -1504,13 +1513,17 @@
 
     document.getElementById('btn-new-task').addEventListener('click', openNewTaskModal);
     document.getElementById('modal-start-close').addEventListener('click', () => {
+      cursorTask.reset();
       document.getElementById('modal-start').classList.add('hidden');
     });
     document.getElementById('modal-start-cancel').addEventListener('click', () => {
+      cursorTask.reset();
       document.getElementById('modal-start').classList.add('hidden');
     });
     document.getElementById('modal-start-submit').addEventListener('click', async () => {
+      if (byId('modal-start-submit').disabled) return;
       const accountId = document.getElementById('start-account-select').value;
+      if (!state.accounts.some(a => a.accountId === accountId)) return;
       const title = document.getElementById('start-title-input').value.trim();
       const text = document.getElementById('start-text-input').value.trim();
       const modelField = document.getElementById('start-model-field');
@@ -1524,12 +1537,16 @@
         return;
       }
       try {
-        const created = await rpc('club.sessions.start', {
+        const params = {
           account_id: accountId,
           title: title || undefined,
           text,
           model: model || undefined
-        });
+        };
+        const created = cursorTask.active() ? await cursorTask.start(params) :
+          companion ? null : await rpc('club.sessions.start', params);
+        if (!created) return;
+        cursorTask.reset();
         document.getElementById('modal-start').classList.add('hidden');
         document.getElementById('start-title-input').value = '';
         document.getElementById('start-text-input').value = '';

@@ -73,4 +73,15 @@ button:disabled { opacity:.48; cursor:default }
 .task-actions { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px }
 .task-actions span { color:var(--text-muted) }
 .task-actions [data-action=send] { color:white; background:var(--accent) }
-.companion :is(#btn-sync-all,#btn-new-task,#preview,#btn-stage-sync,#btn-stage-inspect,.control-row,.composer-hint) { display:none }
+.companion :is(#btn-sync-all,#preview,#btn-stage-sync,#btn-stage-inspect,.control-row,.composer-hint) { display:none }
+
+#modal-start .modal-card { display:flex; flex-direction:column; max-height:92dvh; min-width:0 }
+#modal-start .modal-body { overflow:auto; min-height:0 }
+#modal-start .form-field, #modal-start select, #modal-start input { min-width:0; max-width:100%; box-sizing:border-box }
+#modal-start.pairing .modal-body > label:not(:first-child) { display:none }
+#cursor-panel { border:1px solid var(--border); border-radius:10px; padding:12px; overflow-wrap:anywhere }
+#cursor-panel .form-field { margin-bottom:10px }
+#cursor-panel p, #cursor-consent { font-size:13px; line-height:1.5 }
+#cursor-panel p:empty { display:none }
+#cursor-panel button { white-space:normal }
+#cursor-state { margin-bottom:0 }

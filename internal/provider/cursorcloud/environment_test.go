@@ -147,3 +147,44 @@ func TestPlatformSelectionFailClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskLocalTargetAndRevokedGrant(t *testing.T) {
+	a := stub(t, "other", func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" {
+			t.Fatal("revoked grant allowed write")
+		}
+		return envFixture(t, r), nil
+	})
+	a.SetTarget("other", "ubuntu")
+	called := false
+	task := a.ForTask("mac-smoke", "macos", func(got provider.StartTarget) error {
+		called = true
+		if got.BuildID != bid || got.EnvironmentID != envID || got.Platform != "macos" {
+			t.Fatal("unverified target")
+		}
+		return &provider.Error{Code: provider.CodeUnavailable}
+	})
+	_, _, err := task.CreateSession(context.Background(), "fake-cursor-test-key", "test", "test")
+	if !called || provider.CodeOf(err) != provider.CodeUnavailable {
+		t.Fatal("missing live grant check")
+	}
+	if n, os := a.Target(); n != "other" || os != "ubuntu" {
+		t.Fatal("registry settings changed")
+	}
+}
+
+func TestNamedEnvironmentPages(t *testing.T) {
+	a := stub(t, "", func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.URL.Path != "/v1/environments" || r.URL.Query().Get("named") != "true" {
+			t.Fatal("expected only named metadata")
+		}
+		if r.URL.Query().Get("cursor") == "" {
+			return response(r, 200, `{"items":[`+match+`],"nextCursor":"next"}`), nil
+		}
+		return response(r, 200, `{"items":[`+match+`,{"id":"`+envID+`","name":"second","setup":"not returned"}]}`), nil
+	})
+	got, e := a.NamedEnvironments(context.Background(), "fake-cursor-test-key")
+	if e != nil || len(got) != 2 || got[0] != "mac-smoke" || got[1] != "second" {
+		t.Fatal("unexpected environment listing")
+	}
+}

@@ -1,0 +1,19 @@
+# Cursor Cloud in the shared inbox
+
+This layer depends on the VVT-170 inbox. It leaves the native account page, the default Cursor target, the deployment manifest and existing grants alone. The extension manifest on the reviewed main is 0.7.72. The separately reported live bridge 0.7.73-bridge.2 is outside this build.
+
+## User flow
+
+Open New Task, select Add Cursor Cloud account, enter the key and click Protect key. Confirm the current vault on the second click. Existing accounts can skip pairing. Select an account, list saved environments or enter the exact name, choose an OS and check the active build. A successful check verifies metadata only. It proves neither guest identity nor remaining quota. Enter the prompt, verify included quota independently, confirm the charge warning and start once. If the outcome is unknown, check Cursor before attempting another launch. The provider uses its existing client-assigned ID reconciliation. No paid run is part of the automated tests.
+
+## Integration
+
+Standalone uses the normal Web Hub, a direct loopback connection or TLS, the configured owner space, the Web marker and admin authorization. Demo mode cannot add accounts or launch. A reverse proxy terminating TLS without TLS to the Hub is intentionally blocked.
+
+For Companion, run `node internal/web/companion/build.cjs NEW_STAGING_DIRECTORY`. This creates only a page payload under web/privileged/ensemble-inbox and a web_bundle.json fragment. The installing host must register this dedicated page with companion.Page on its own owner-scoped club and grant the exact actions and queries in the fragment. Keep the host confirmation metadata. Never attach these handlers to the native account page. The host must check the live owner, collection access, account and action, deny unsupported operations, and tear down the page on revocation. Do not share a club, storage location, vault or review cache between owners. The fragment neither installs a page nor grants permissions.
+
+The password field is cleared when protection begins. Web Crypto seals up to 190 UTF-8 bytes to a transient page/server RSA-OAEP public key using SHA-256 and a single-use label. Only ciphertext crosses the action channel. The standard Cursor verifier and owner vault handle pairing. No key is put in a URL, application log or browser storage. Secure contexts are required. A three-minute single-use review binds the account, environment name, OS, environment ID and active build. The provider repeats its normal checks before dispatch, including rejecting ambiguous names, unknown OS, repo overrides and inactive builds. Logs contain operation, space, account ID and outcome only. The saved environment is chosen per task and never replaces shared adapter settings.
+
+## Verification
+
+Use the Go build and Node commands in VVT-170.md. The dual suite builds the same staged JavaScript with the Persona guest and an isolated MessageChannel test host. The Cursor adapter's HTTP transport never forwards traffic. The test verifies sealed pairing, a saved environment list, OS mismatch, a changed active build, renewed consent, one successful request per owner, and isolation. A real Persona installation and a real, independently authorized Cursor run remain separate acceptance steps.

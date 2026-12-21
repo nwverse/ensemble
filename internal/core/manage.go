@@ -598,6 +598,10 @@ func (s *Space) CheckStart(ctx context.Context, id string) (provider.StartTarget
 
 // StartSession opens a new session with its first message on a provider implementing provider.SessionCreator.
 func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams) (protocol.Session, error) {
+	return s.startSession(ctx, p, nil)
+}
+
+func (s *Space) startSession(ctx context.Context, p protocol.StartSessionParams, selected provider.Adapter) (protocol.Session, error) {
 	text := strings.TrimSpace(p.Text)
 	title := strings.TrimSpace(p.Title)
 	explicitModel, err := ValidateModelName(p.Model)
@@ -625,6 +629,12 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 	adapter, err := s.adapter(acct.Provider)
 	if err != nil {
 		return protocol.Session{}, err
+	}
+	if selected != nil {
+		if selected.Name() != acct.Provider || acct.Status != protocol.AccountActive {
+			return protocol.Session{}, noAccount()
+		}
+		adapter = selected
 	}
 	sc, ok := provider.As[provider.SessionCreator](adapter, provider.CapStart)
 	if !ok || !provider.CanStart(adapter) {

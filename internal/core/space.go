@@ -1227,6 +1227,9 @@ func (s *Space) settleName(ctx context.Context, id string, high bool) {
 // back out. The account starts with assistant control off and is synced once. The same remote account twice in a
 // space is a conflict.
 func (s *Space) AddAccount(ctx context.Context, p protocol.AddAccountParams) (protocol.Account, error) {
+	return s.addAccount(ctx, p, nil)
+}
+func (s *Space) addAccount(ctx context.Context, p protocol.AddAccountParams, allowed func() bool) (protocol.Account, error) {
 	cred := strings.TrimSpace(p.Credential)
 	name := strings.TrimSpace(p.DisplayName)
 	if p.Provider == "" {
@@ -1268,6 +1271,10 @@ func (s *Space) AddAccount(ctx context.Context, p protocol.AddAccountParams) (pr
 			return protocol.Account{}, protocol.Conflict("this account is already paired as " + a.AccountID).
 				Because(protocol.ReasonAlreadyPaired)
 		}
+	}
+	if allowed != nil && !allowed() {
+		s.addMu.Unlock()
+		return protocol.Account{}, protocol.Unsupported("owner grant expired")
 	}
 	id := NewAccountID()
 	if err := s.vault.Put(ctx, id, cred); err != nil {

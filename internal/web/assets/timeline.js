@@ -100,8 +100,10 @@ async function personaRPC(guest, method, params) {
   // The guest unwraps query data itself. Actions need a fresh, trusted click.
   switch (method) {
     case 'agentsrc.status': case 'agentsrc.sessions': case 'agentsrc.messages': case 'agentsrc.search':
+    case 'club.cursor.names': case 'club.cursor.prepare': case 'club.cursor.check':
     case 'club.groups.list': case 'club.groups.get': case 'club.groups.status':
       return guest.data.query(method, params);
+    case 'club.cursor.add': case 'club.cursor.start':
     case 'agentsrc.send': case 'club.groups.create': case 'club.groups.propose':
     case 'club.groups.approve': case 'club.groups.send': case 'club.groups.revoke':
       return (await guest.actions.invoke(method, params)).data;

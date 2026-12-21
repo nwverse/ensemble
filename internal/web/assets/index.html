@@ -176,6 +176,27 @@
           <span data-i18n="fieldTargetAgent">目标个人 Agent 账号</span>
           <select id="start-account-select"></select>
         </label>
+        <section id="cursor-panel" hidden>
+          <div id="cursor-add" hidden>
+            <p id="cursor-owner"></p>
+            <label class="form-field">Cursor Cloud API key
+              <input type="password" id="cursor-key" autocomplete="off" autocapitalize="none" spellcheck="false" />
+            </label>
+            <button id="cursor-pair" type="button" class="btn btn-secondary" disabled></button>
+          </div>
+          <div id="cursor-target" hidden>
+            <div class="form-field"><span id="env-label" data-i18n="savedEnv"></span>
+              <button type="button" class="btn btn-secondary" id="cursor-list" data-i18n="cursorList"></button>
+              <select id="cursor-saved" aria-labelledby="env-label" hidden></select>
+              <input id="cursor-environment" aria-labelledby="env-label" maxlength="256" autocomplete="off" spellcheck="false" />
+            </div>
+            <label class="form-field"><span data-i18n="targetOS"></span>
+              <select id="cursor-os"><option value="">—</option><option value="macos">macOS</option><option value="ubuntu">Ubuntu</option><option value="windows">Windows</option></select>
+            </label>
+            <button id="cursor-check" class="btn btn-secondary" type="button" data-i18n="checkBuild" disabled></button>
+          </div>
+          <p id="cursor-state" role="status"></p>
+        </section>
         <label id="start-model-field" class="form-field hidden">
           <span data-i18n="fieldTargetModel">执行模型（Task 模式支持先切模型再发首条指令）</span>
           <select id="start-model-select"></select>
@@ -188,6 +209,7 @@
           <span data-i18n="fieldFirstPrompt">首条任务指令</span>
           <textarea id="start-text-input" rows="4" placeholder="输入要交给该 Agent 独立执行的任务或问题…"></textarea>
         </label>
+        <label id="cursor-consent" hidden><input type="checkbox" id="cursor-confirm" /> <span data-i18n="cursorConsent"></span></label>
         <div id="start-error" class="form-error hidden"></div>
       </div>
       <div class="modal-foot">
@@ -230,6 +252,7 @@
 
   <script src="assets/desktop.js"></script>
   <script src="assets/timeline.js"></script>
+  <script src="assets/cursor.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

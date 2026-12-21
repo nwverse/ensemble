@@ -7,9 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/ensemble/internal/core"
@@ -28,12 +33,64 @@ func must(err error) {
 		panic(err)
 	}
 }
+
+// The real adapter uses this transport exclusively. Never forward a request.
+type cursorFixture struct {
+	launches atomic.Int32
+	changed  atomic.Bool
+}
+
+func (f *cursorFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	const env = "8f14e45f-ceea-4e6b-9c3a-1d2e3f4a5b6c"
+	const path = "/v1/environments/" + env
+	build := "bld-20260930-3c59dc04-8a1d-4b6e-9f2a-7e5d1c0b9a8f"
+	if f.changed.Load() {
+		build = "bld-20260930-3c59dc04-8a1d-4b6e-9f2a-7e5d1c0b9a80"
+	}
+	if r.URL.Host != "api.cursor.com" || r.Header.Get("Authorization") == "" {
+		return nil, errors.New("unexpected endpoint")
+	}
+	type obj = map[string]any
+	var body obj
+	switch r.URL.Path {
+	case "/v1/me":
+		body = obj{"userId": 42, "userEmail": "fixture@example.invalid"}
+	case "/v1/environments":
+		body = obj{"items": []obj{{"id": env, "name": "mac-smoke"}}}
+	case path:
+		body = obj{"id": env, "name": "mac-smoke", "environmentJson": `{"platform":"macos"}`}
+	case path + "/builds":
+		body = obj{"items": []obj{{"id": build, "environmentId": env, "draft": false, "status": "SUCCEEDED", "snapshotState": "ACTIVE"}}}
+	case path + "/builds/active":
+		body = obj{"type": "build", "buildId": build}
+	case "/v1/agents":
+		if r.Method == "POST" {
+			f.launches.Add(1)
+			var in struct {
+				AgentID string
+				Env     struct{ Name string }
+				Prompt  struct{ Text string }
+			}
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Env.Name != "mac-smoke" || in.Prompt.Text != "fixture task" {
+				return nil, errors.New("unexpected task")
+			}
+			body = obj{"agent": obj{"id": in.AgentID, "name": "Fixture launched", "status": "RUNNING"}, "run": obj{"id": "run-3c59dc04-8a1d-4b6e-9f2a-7e5d1c0b9a8f", "agentId": in.AgentID}}
+		} else {
+			body = obj{"items": []obj{}}
+		}
+	default:
+		body = obj{"items": []obj{}}
+	}
+	b, _ := json.Marshal(body)
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(b))), Request: r}, nil
+}
 func main() {
+	fixture := new(cursorFixture)
 	ctx := context.Background()
 	open := func(name string) *core.Club {
 		path := filepath.Join(os.Args[1], name+".sqlite")
 		_, err := os.Stat(path)
-		c := core.New(core.Options{Registry: provider.NewRegistry(echo.New()), FollowUps: []time.Duration{}, OpenSpace: func(space string) (store.Store, vault.Vault, error) {
+		c := core.New(core.Options{Registry: provider.NewRegistry(echo.New(), cursorcloud.New(&http.Client{Transport: fixture}, "")), FollowUps: []time.Duration{}, OpenSpace: func(space string) (store.Store, vault.Vault, error) {
 			db, e := store.OpenSQLite(path)
 			return db, vault.NewMemory(), e
 		}})
@@ -77,6 +134,10 @@ func main() {
 		var data json.RawMessage
 		var err error
 		switch in.Kind {
+		case "count":
+			data, _ = json.Marshal(fixture.launches.Load())
+		case "change":
+			fixture.changed.Store(in.Name == "on")
 		case "revoke":
 			granted = false
 		case "query":

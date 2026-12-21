@@ -10,14 +10,14 @@ const test = require('node:test');
 
 function bundle() {
   const guest = readFileSync(process.env.PERSONA_GUEST,'utf8');
-  const asset = file => readFileSync(__dirname + '/assets/' + file,'utf8');
-  return asset('index.html')
+  const {files}=require('./companion/build.cjs')();
+  return files.get('index.html')
     .replace('<head>', () => '<head><script>' + guest + '({nonce:"test",desktop:true,dark:false,vars:{},modules:[]})</script>')
-    .replace(/<script src="assets\/([\w.]+)"><\/script>/g, (_,file) => '<script>' + asset(file) + '</script>')
-    .replace(/<link rel="stylesheet" href="assets\/([\w.]+)" \/>/g, (_,file) => '<style>' + asset(file) + '</style>');
+    .replace('<script type="module" src="assets/inbox.js"></script>',()=>'<script type="module">'+files.get('assets/inbox.js')+'</script>')
+    .replace(/<link rel="stylesheet" href="(assets\/[\w.]+)" \/>/g, (_,file) => '<style>' + files.get(file) + '</style>');
 }
 
-test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:150000}, async t => {
+async function harness(t) {
   const dir = mkdtempSync(tmpdir() + '/dual-');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM});
   let host;
@@ -42,14 +42,24 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
   });
   const errors = [];
   const calls = [];
-  async function mount(owner,width) {
+  const contract = require('./companion/build.cjs')().manifest;
+  async function mount(owner,width,secret) {
     const page = await browser.newPage({viewport:{width,height:840}});
     page.setDefaultTimeout(12000);
+    if (secret) {
+      page.on('request',r=>{ if ((r.url()+(r.postData()||'')).includes(secret)) errors.push('plaintext in request'); });
+      page.on('console',m=>{ if (m.text().includes(secret)) errors.push('plaintext in console'); });
+    }
     page.on('pageerror',e => errors.push(e.message));
     let root = page;
     if (owner) {
+      await page.route('http://127.0.0.1/fixture',r=>r.fulfill({contentType:'text/html',body:'<body></body>'}),{times:1});
+      await page.goto('http://127.0.0.1/fixture');
       await page.route('**/*',route => {errors.push('unexpected guest network');return route.abort();});
       await page.exposeFunction('bridge',async msg => {
+        assert((msg.kind==='query'?contract.allowed_queries:contract.allowed_actions).includes(msg.name));
+        if (msg.kind==='action') assert(contract.action_metadata[msg.name].confirm);
+        if (secret && JSON.stringify(msg).includes(secret)) errors.push('plaintext in guest');
         calls.push(msg.name);
         return host.call({...msg,owner});
       });
@@ -80,6 +90,14 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
     return {page,el,root};
   }
 
+  host=await start();
+  return {mount,calls,errors,host,restart:async()=>{await host.stop();host=await start();return host;}};
+}
+
+test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:150000}, async t => {
+  const h=await harness(t);
+  const {mount,calls,errors}=h;
+  let host=h.host;
   async function exercise(owner,width,content) {
     const {page,el,root} = await mount(owner,width);
     assert.equal(await root.locator('#rooms button').count(),0);
@@ -128,7 +146,6 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
     assert(history.includes('revoked'));
     return {page,el};
   }
-  host=await start();
   await exercise(null,1440,'Local only');
   await exercise('one',1440,'Host only');
   const {data:owned}=await host.call({owner:'one',kind:'query',name:'club.groups.list',params:{}});
@@ -152,8 +169,7 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
   await local.el('#rooms button').waitFor();
   await local.page.close();
   await (await check('one',390,'Host only','Local only')).page.close();
-  await host.stop();
-  host=await start();
+  host=await h.restart();
   await (await check(null,320,'Local only','Host only')).page.close();
   const active=await check('one',320,'Host only','Local only');
   await host.call({kind:'revoke'});
@@ -164,4 +180,64 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
   assert.equal(calls.filter(s=>s==='club.groups.send').length,1);
   assert.deepEqual(errors,[]);
   t.diagnostic('reload, process restart, separate owner, revocation and no replay passed');
+});
+
+test('Cursor Web uses scoped vaults, verified builds and one confirmed launch per owner', {timeout:90000},async t=>{
+  const {host,mount,errors}=await harness(t);
+  const count=async()=> (await host.call({kind:'count'})).data;
+  const testKey=require('node:crypto').randomUUID();
+  for(const [owner,width,prior] of [[null,320,0],['one',390,1]]){
+    const {page,el,root}=await mount(owner,width,testKey);
+    const click=s=>el(s).click();
+    const state=async pattern=>root.locator('#cursor-state').filter({hasText:pattern}).waitFor({timeout:4000});
+    const start='#modal-start-submit';
+    await click('#btn-new-task');
+    await el('#start-account-select').selectOption('@cursor');
+    assert.equal(await root.locator('#start-account-select option').count(),owner?1:3);
+    await el('#cursor-key').fill(testKey);
+    await click('#cursor-pair');
+    await state(/已保护|protected/);
+    assert.equal(await el('#cursor-key').inputValue(),'');
+    await click('#cursor-pair');
+    await el('#cursor-environment').waitFor({timeout:5000});
+    assert(await el(start).isDisabled());
+    await click('#cursor-list');
+    await el('#cursor-saved').selectOption('mac-smoke');
+    assert.equal(await el('#cursor-environment').inputValue(),'mac-smoke');
+    await el('#cursor-os').selectOption('windows');
+    await click('#cursor-check');
+    await state(/不匹配|mismatch/);
+    assert(await el(start).isDisabled());
+    await el('#cursor-os').selectOption('macos');
+    await click('#cursor-check');
+    await state(/bld-/);
+    assert(await el(start).isDisabled());
+    await el('#cursor-confirm').check();
+    await el('#start-text-input').fill('fixture task');
+    assert(await el(start).isDisabled());
+    await el('#cursor-confirm').check();
+    await host.call({kind:'change',name:'on'});
+    await click(start);
+    await state(/构建已变化|Build changed/);
+    assert.equal(await count(),prior);
+    await host.call({kind:'change',name:'off'});
+    await click('#cursor-check');
+    await state(/bld-/);
+    assert(await el('#modal-start .modal-card').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    await el('#cursor-confirm').check();
+    await click(start);
+    await el('#modal-start').waitFor({state:'hidden',timeout:5000});
+    assert.equal(await count(),prior+1);
+    assert(!await page.evaluate(k=>JSON.stringify([sessionStorage,localStorage,location.href]).includes(k),testKey));
+    await page.close();
+    t.diagnostic('checked mismatch, build drift, consent and one synthetic POST at '+width+' '+(owner?'SDK':'HTTP'));
+  }
+  const other=await mount('two',1440);
+  await other.el('#btn-new-task').click();
+  assert.equal(await other.root.locator('#start-account-select option').count(),1);
+  await host.call({kind:'revoke'});
+  const denied=await host.call({kind:'query',owner:'two',name:'club.cursor.prepare',params:{}});
+  assert.equal(denied.ok,false);
+  assert.equal(await count(),2);
+  assert.deepEqual(errors,[]);
 });
