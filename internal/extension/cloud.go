@@ -50,8 +50,8 @@ func cloudProfileFor(l lang, p string) (cloudProfile, bool) {
 		return cloudProfile{"ChatGPT Work", l.t("打开任务，确认是否在 Work Cloud 执行", "Open a task and check whether it runs in Work Cloud"),
 			l.t("在原任务确认使用 Work Cloud。工作区可分别禁用云浏览器、桌面和网络。仅凭 Work 会话无法判定执行位置。", "Confirm Work Cloud in the original task. Workspace controls for cloud browser, desktop and network are separate. A Work conversation alone does not establish the execution location."), true}, true
 	case browser.SiteChatGPTCodex.Provider:
-		return cloudProfile{"ChatGPT Codex", l.t("打开编码任务并核对执行环境", "Open a coding task and check the execution environment"),
-			l.t("在 Codex 里核对是否选中了云端环境。任务链接不能证明工作区运行位置，也不授予通用桌面。", "Check the selected cloud environment in Codex. A task link does not establish where the workspace runs or grant a desktop."), true}, true
+		return cloudProfile{"ChatGPT Codex", l.t("打开编码任务，查看桌面入口", "Check the desktop option in a coding task"),
+			l.t("在 Codex 原任务核对账号与执行位置。若「环境」下有「桌面」，打开后可在原页查看并按需获取控制权。", "Check your account and execution location in Codex. If Desktop appears under Environment, view it and request control there."), true}, true
 	case browser.SiteChatGPTChat.Provider:
 		return cloudProfile{title: "ChatGPT", summary: l.t("查看对话中的浏览器操作", "Review browser activity in the conversation"),
 			help: l.t("仅当原对话提供浏览器操作时，在 ChatGPT 中查看截图或接管。这里不导入登录态，也不能通过浏览器操作系统桌面。", "If the original chat offers browser actions, review screenshots or take over there. No sign-in is imported and no OS desktop is granted.")}, true
@@ -82,6 +82,12 @@ func cloudURL(p, id string) string {
 		return "https://chatgpt.com/local/" + id
 	}
 	return ""
+}
+
+// A ChatGPT desktop can be opened in the provider UI. An SSH target
+// always belongs to the owner and is never derived from a thread.
+func chatGPTDesktop(p string) bool {
+	return p == browser.SiteChatGPTCodex.Provider || p == browser.SiteChatGPTWork.Provider || p == browser.SiteDots.Provider
 }
 
 func validCloudSource(v string) bool {
@@ -193,7 +199,11 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 	}
 	sec := wire.Section{Title: clipRunes(cmp.Or(s.Title, profile.title), 100), Footer: l.t("任务活动、浏览器截图、提供方桌面和 Persona 在线状态需分别核实。", "Verify task activity, browser screenshots, provider desktop and Persona connectivity separately.")}
 	if link := cloudURL(s.Provider, s.ExternalID); link != "" {
-		sec.Items = append(sec.Items, wire.Component{Type: "link", Title: l.t("打开原任务", "Open original task"), URL: link})
+		title := l.t("打开原任务", "Open original task")
+		if s.Provider == browser.SiteChatGPTCodex.Provider {
+			title = l.t("去 Codex 查看桌面入口", "Check desktop access in Codex")
+		}
+		sec.Items = append(sec.Items, wire.Component{Type: "link", Title: title, URL: link})
 	} else if !taskProvider(s.Provider) {
 		return unavailable()
 	}
@@ -249,6 +259,9 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 			{Type: "text", Text: l.t("在已登录的 Grok Bot 中选择上面的会话，点击右侧电脑预览。各 Bot 屏幕不同，账号内共用一台电脑。网页直连桌面尚未验证。", "Select this conversation in Grok Bot and click the computer preview on the right. Screens differ but the account shares one computer. Direct web desktop access is unverified.")},
 			{Type: "link", Title: l.t("打开官方桌面说明", "Official computer guide"), URL: "https://docs.grok.com/grok-bot/computer-and-apps"},
 		}})
+	}
+	if chatGPTDesktop(s.Provider) {
+		v.Sections = append(v.Sections, a.terminalEntrySection(ctx, l, ui(r), acct))
 	}
 	if profile.shell {
 		v.Sections = append(v.Sections, guestSection(ctx, r, l, space, s))

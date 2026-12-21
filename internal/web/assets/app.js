@@ -132,6 +132,7 @@
     }
   };
 
+  const desktop = createTaskDesktop();
   const state = {
     lang: new URLSearchParams(window.location.search).get('lang') === 'en' ? 'en' : 'zh',
     view: new URLSearchParams(window.location.search).get('view') === 'fleet' ? 'fleet' : 'hub',
@@ -196,6 +197,7 @@
       throw err;
     }
     if (!resp.ok || data.error) {
+      if (resp.status === 403) desktop.close();
       const err = new Error((data.error && data.error.message) || `HTTP ${resp.status}`);
       err.code = data.error && data.error.code;
       err.reason = data.error && data.error.reason;
@@ -319,6 +321,7 @@
     state.accounts = statusRes.accounts || [];
     state.providers = statusRes.providers || [];
     state.sessions = sessRes.sessions || [];
+    desktop.sync(state);
 
     // Fetch live states and active follow leases in parallel.
     await Promise.all([
@@ -588,6 +591,7 @@
 
   async function selectSession(sessionKey, markRead) {
     state.selectedSessionKey = sessionKey;
+    desktop.sync(state);
     state.pendingClientId = null;
     document.getElementById('composer-alert').classList.add('hidden');
     await loadMessages(sessionKey, markRead);
@@ -599,6 +603,7 @@
     const emptyEl = document.getElementById('stage-empty');
     const activeEl = document.getElementById('stage-active');
     if (!sess) {
+      desktop.sync(state);
       emptyEl.classList.remove('hidden');
       activeEl.classList.add('hidden');
       return;
@@ -640,6 +645,7 @@
       </div>
     `;
 
+    desktop.sync(state, accountName(acct), document.querySelector('#stage-header .stage-head-actions'));
     document.getElementById('btn-stage-sync').addEventListener('click', async () => {
       if (!acct) return;
       try {
@@ -1007,6 +1013,8 @@
   }
 
   function showAuthModal() {
+    desktop.close();
+    document.getElementById('btn-task-desktop')?.remove();
     const modal = document.getElementById('modal-auth');
     modal.querySelector('h3').setAttribute('data-i18n', state.localKey ? 'localKeyTitle' : 'authTitle');
     modal.querySelector('p.muted-note').setAttribute('data-i18n', state.localKey ? 'localKeyDesc' : 'authDesc');
@@ -1142,6 +1150,7 @@
         state.view = 'hub';
         state.selectedAccount = null;
         state.selectedSessionKey = created.sessionKey;
+        desktop.sync(state);
         await refreshAll();
       } catch (err) {
         errEl.textContent = err.message;
