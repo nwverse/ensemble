@@ -77,10 +77,9 @@ func (c *countingStore) Messages(ctx context.Context, key string, limit int, bef
 
 // A provider that does not ask what is stored is told nothing, and the store is not read for it.
 func TestSyncTellsOnlyAWantingProviderWhatIsStored(t *testing.T) {
-	fx := setup(t)
+	cs := &countingStore{Store: store.NewMemory()}
+	fx := setupWithStore(t, cs)
 	ctx := context.Background()
-	cs := &countingStore{Store: fx.space.store}
-	fx.space.store = cs
 	storedMessages(fx)
 	fx.space.sync(ctx, fx.acct.AccountID, fx.main)
 	fx.space.sync(ctx, fx.acct.AccountID, fx.main)
@@ -100,10 +99,9 @@ func TestSyncTellsOnlyAWantingProviderWhatIsStored(t *testing.T) {
 
 // A store that cannot tell what is kept costs the hints, not the sync.
 func TestSyncGoesOnWithoutStoredTextsOnStoreError(t *testing.T) {
-	fx := setup(t)
+	cs := &countingStore{Store: store.NewMemory(), err: errors.New("disk on fire")}
+	fx := setupWithStore(t, cs)
 	ctx := context.Background()
-	cs := &countingStore{Store: fx.space.store, err: errors.New("disk on fire")}
-	fx.space.store = cs
 	storedMessages(fx)
 	fx.fake.mu.Lock()
 	fx.fake.storedTexts = true
