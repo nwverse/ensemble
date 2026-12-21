@@ -111,12 +111,22 @@ func (c *clock) Now() time.Time {
 
 func setup(t *testing.T, followUps ...time.Duration) *fixture {
 	t.Helper()
+	return setupWithStore(t, nil, followUps...)
+}
+
+// Install a test store before Club.Space starts polling and checking sibling accounts.
+func setupWithStore(t *testing.T, st store.Store, followUps ...time.Duration) *fixture {
+	t.Helper()
 	f := newFake()
 	clk := &clock{t: time.UnixMilli(1_800_000_000_000)}
 	if followUps == nil {
 		followUps = []time.Duration{}
 	}
-	club := New(Options{Version: "test", Registry: provider.NewRegistry(f), Now: clk.Now, FollowUps: followUps})
+	opts := Options{Version: "test", Registry: provider.NewRegistry(f), Now: clk.Now, FollowUps: followUps}
+	if st != nil {
+		opts.OpenSpace = func(string) (store.Store, vault.Vault, error) { return st, vault.NewMemory(), nil }
+	}
+	club := New(opts)
 	t.Cleanup(club.Close)
 	ctx := context.Background()
 	space, err := club.Space(ctx, DefaultSpace)
