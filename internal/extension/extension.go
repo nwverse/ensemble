@@ -46,6 +46,7 @@ const (
 
 // Config is the extension's configuration (persona-extension.json "configuration").
 type Config struct {
+	CursorCloudPlatform    string  `json:"cursor_cloud_platform"`
 	CursorCloudEnvironment *string `json:"cursor_cloud_environment"`
 	DemoEcho               bool    `json:"demo_echo"`
 	// BrowserProviders adds Muse, Claude Duet, Gemini Tasks and Dots through a paired computer's browser. On unless
@@ -241,7 +242,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			}
 			if a, ok := club.Registry().Get(cursorcloud.Name); ok && cfg.CursorCloudEnvironment != nil {
 				if api, ok := a.(*cursorcloud.Adapter); ok {
-					api.SetEnvironment(*cfg.CursorCloudEnvironment)
+					api.SetTarget(*cfg.CursorCloudEnvironment, cfg.CursorCloudPlatform)
 				}
 			}
 			if strings.TrimSpace(cfg.Muse2APIURL) != "" {

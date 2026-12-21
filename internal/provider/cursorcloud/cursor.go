@@ -27,7 +27,7 @@ const (
 
 type Adapter struct {
 	client      *http.Client
-	environment atomic.Pointer[string]
+	environment atomic.Pointer[selection]
 }
 
 func New(client *http.Client, environment string) *Adapter {
@@ -35,7 +35,7 @@ func New(client *http.Client, environment string) *Adapter {
 		client, _ = web.NewClient("")
 	}
 	a := &Adapter{client: web.UseClient(client)}
-	a.SetEnvironment(environment)
+	a.SetTarget(environment, "")
 	return a
 }
 func (*Adapter) Capabilities() []provider.Capability {
@@ -48,14 +48,35 @@ func (*Adapter) WantsStoredTexts() bool { return true }
 func (*Adapter) Name() string           { return Name }
 func (*Adapter) Connection() string     { return protocol.ConnectionServer }
 
-// SetEnvironment sets the owner-selected saved cloud environment. Concerns such as guest OS and repository
-// setup belong to Cursor's saved environment; nothing here silently falls back to a different VM.
-func (a *Adapter) SetEnvironment(name string) {
-	name = strings.TrimSpace(name)
-	a.environment.Store(&name)
+// Store both settings together so a concurrent preflight cannot combine
+// one environment's name with a different platform.
+type selection struct{ name, platform string }
+
+func (a *Adapter) SetTarget(name, platform string) {
+	if platform == "" {
+		platform = "macos"
+	} // compatible with pre-platform settings
+	a.environment.Store(&selection{strings.TrimSpace(name), platform})
 }
-func (a *Adapter) Environment() string { return *a.environment.Load() }
-func (a *Adapter) SupportsStart() bool { return a.Environment() != "" }
+func (a *Adapter) Target() (string, string) {
+	v := a.environment.Load()
+	return v.name, v.platform
+}
+func PlatformLabel(p string) string {
+	switch p {
+	case "macos":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	case "ubuntu":
+		return "Ubuntu"
+	}
+	return ""
+}
+func (a *Adapter) SupportsStart() bool {
+	v := a.environment.Load()
+	return v.name != "" && PlatformLabel(v.platform) != ""
+}
 
 func (a *Adapter) request(ctx context.Context, key, method, path string, body any) web.Result {
 	return web.Request(ctx, a.client, method, origin+path, map[string]string{
@@ -125,6 +146,7 @@ func session(m map[string]any) provider.RemoteSession {
 }
 func (a *Adapter) ListSessions(ctx context.Context, key string) ([]provider.RemoteSession, error) {
 	var out []provider.RemoteSession
+	seen := map[string]bool{}
 	cursors := map[string]bool{}
 	cursor := ""
 	for page := 0; page < maxAgentPages; page++ {
@@ -142,7 +164,8 @@ func (a *Adapter) ListSessions(ctx context.Context, key string) ([]provider.Remo
 		}
 		for _, item := range items {
 			s := session(item)
-			if agentID(s.ExternalID) {
+			if agentID(s.ExternalID) && !seen[s.ExternalID] {
+				seen[s.ExternalID] = true
 				out = append(out, s)
 			}
 		}
@@ -297,13 +320,17 @@ func (a *Adapter) CreateSession(ctx context.Context, key, title, text string) (p
 	return a.CreateSessionWithOptions(ctx, key, text, provider.StartOptions{Title: title})
 }
 func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string, o provider.StartOptions) (provider.RemoteSession, provider.SendResult, error) {
-	env := *a.environment.Load()
-	if env == "" {
+	if !a.SupportsStart() {
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeUnavailable}
 	}
 	if strings.TrimSpace(text) == "" || len([]rune(o.Title)) > 100 || o.Repo != "" || o.Branch != "" {
 		return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeRequestFailed}
 	}
+	target, err := a.CheckStart(ctx, key)
+	if err != nil {
+		return provider.RemoteSession{}, provider.SendResult{}, err
+	}
+	env := target.Name
 	id := "bc-" + uuid.NewString()
 	body := map[string]any{"agentId": id, "prompt": map[string]string{"text": text},
 		"env": map[string]string{"type": "cloud", "name": env}, "autoCreatePR": false, "workOnCurrentBranch": false}

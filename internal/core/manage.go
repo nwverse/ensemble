@@ -567,6 +567,35 @@ func (s *Space) CanStart(providerName string) bool {
 	return err == nil && provider.CanStart(adapter)
 }
 
+// CheckStart keeps the credential in core. The result is for display only.
+// The provider checks again when it creates a session.
+func (s *Space) CheckStart(ctx context.Context, id string) (provider.StartTarget, error) {
+	var empty provider.StartTarget
+	acct, err := s.requireAccount(ctx, id)
+	if err != nil {
+		return empty, err
+	}
+	adapter, err := s.adapter(acct.Provider)
+	if err != nil {
+		return empty, err
+	}
+	checker, ok := provider.As[provider.StartChecker](adapter, provider.CapStart)
+	if !ok || !provider.CanStart(adapter) {
+		return empty, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	if acct.Status == protocol.AccountPaused {
+		return empty, protocol.Conflict("the account is paused").Because(protocol.ReasonAccountPaused)
+	}
+	cred, found, err := s.vault.Get(ctx, id)
+	if err != nil {
+		return empty, err
+	}
+	if !found {
+		return empty, &provider.Error{Code: provider.CodeAuthFailed}
+	}
+	return checker.CheckStart(ctx, cred)
+}
+
 // StartSession opens a new session with its first message on a provider implementing provider.SessionCreator.
 func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams) (protocol.Session, error) {
 	text := strings.TrimSpace(p.Text)
@@ -844,4 +873,40 @@ func (s *Space) MarkInboxSince(ctx context.Context, on bool) (int64, error) {
 		cur = 0
 	}
 	return cur, nil
+}
+
+// InspectCloud resolves a visible local task on each click. Never accept a
+// remote URL, agent ID or a credential from the page.
+func (s *Space) InspectCloud(ctx context.Context, account, key string) (provider.CloudReport, error) {
+	var empty provider.CloudReport
+	a, err := s.requireAccount(ctx, account)
+	if err != nil {
+		return empty, err
+	}
+	session, err := s.requireSession(ctx, key)
+	if err != nil {
+		return empty, err
+	}
+	if session.IsHidden || session.AccountID != account || session.Provider != a.Provider || session.Kind != protocol.KindTask {
+		return empty, noSession()
+	}
+	if a.Status != protocol.AccountActive {
+		return empty, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	adapter, err := s.adapter(a.Provider)
+	if err != nil {
+		return empty, err
+	}
+	inspector, ok := provider.As[provider.CloudInspector](adapter, provider.CapLiveState)
+	if !ok {
+		return empty, &provider.Error{Code: provider.CodeUnavailable}
+	}
+	cred, ok, err := s.vault.Get(ctx, account)
+	if err != nil {
+		return empty, err
+	}
+	if !ok {
+		return empty, &provider.Error{Code: provider.CodeAuthFailed}
+	}
+	return inspector.InspectCloud(ctx, cred, session.ExternalID)
 }

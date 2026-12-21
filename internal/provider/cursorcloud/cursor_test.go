@@ -116,6 +116,9 @@ func TestNamedEnvironmentAndUncertainLaunch(t *testing.T) {
 					}
 					return response(r, tc.postStatus, fmt.Sprintf(`{"agent":{"id":%q,"status":"ACTIVE"},"run":{"id":%q,"agentId":%q}}`, assigned, testRun, assigned)), nil
 				}
+				if strings.HasPrefix(r.URL.Path, "/v1/environments") {
+					return envFixture(t, r), nil
+				}
 				reads++
 				if r.Method != "GET" || r.URL.Path != "/v1/agents/"+assigned {
 					t.Fatalf("unexpected reconciliation %s %s", r.Method, r.URL)
@@ -173,5 +176,36 @@ func TestFollowupIsNeverRetried(t *testing.T) {
 	_, err := a.Send(context.Background(), "fake-cursor-test-key", provider.SessionRef{ExternalID: testAgent}, provider.Outgoing{Text: "follow up"}, provider.SendContext{})
 	if err == nil || provider.IsRefusal(err) || count != 1 {
 		t.Fatalf("expected one unconfirmed follow-up, got calls=%d error=%v", count, err)
+	}
+}
+
+func TestInterruptOnlyCurrentActiveRun(t *testing.T) {
+	for _, status := range []string{"RUNNING", "CREATING", "WAITING_FOR_BACKGROUND_WORK", "FINISHED", "ERROR", "EXPIRED", "CANCELLED"} {
+		t.Run(status, func(t *testing.T) {
+			const base = "/v1/agents/" + testAgent
+			const current = base + "/runs/" + testRun
+			var cancels int
+			a := stub(t, "", func(r *http.Request) (*http.Response, error) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET " + base:
+					return response(r, 200, fmt.Sprintf(`{"id":%q,"latestRunId":%q}`, testAgent, testRun)), nil
+				case "GET " + current:
+					return response(r, 200, fmt.Sprintf(`{"id":%q,"agentId":%q,"status":%q}`, testRun, testAgent, status)), nil
+				case "POST " + current + "/cancel":
+					cancels++
+					return response(r, 200, `{}`), nil
+				default:
+					t.Fatal(r.Method, r.URL)
+					return nil, nil
+				}
+			})
+			want := 0
+			if status == "RUNNING" || status == "CREATING" || status == "WAITING_FOR_BACKGROUND_WORK" {
+				want = 1
+			}
+			if err := a.Interrupt(t.Context(), "fake-cursor-test-key", provider.SessionRef{ExternalID: testAgent}); err != nil || cancels != want {
+				t.Fatalf("cancels=%d error=%v", cancels, err)
+			}
+		})
 	}
 }

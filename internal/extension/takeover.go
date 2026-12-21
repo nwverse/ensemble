@@ -366,6 +366,9 @@ func (a *accounts) runWake(ctx context.Context, acctID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !takeoverSupported(acct.Provider) {
+		return "", protocol.Unsupported("provider does not support machine wake")
+	}
 	sessionKey, err := takeoverSessionKey(ctx, space, acct.AccountID)
 	if err != nil {
 		return "", err
