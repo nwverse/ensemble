@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -126,14 +127,42 @@ type Status struct {
 	TaskID    string   `json:"task_id,omitempty"`
 	State     string   `json:"state"`
 	Summary   Envelope `json:"summary"`
-	CreatedAt string   `json:"created_at"`
+	// Sequence is the reporter's own order within the task; 0 when the report came without one.
+	Sequence  int64  `json:"sequence,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+
+const statusCols = `status_id, account_id, client_id, task_id, state, summary, sequence, created_at`
+
+func scanStatus(r scanner) (Status, error) {
+	var st Status
+	var sum string
+	var at int64
+	if err := r.Scan(&st.StatusID, &st.AccountID, &st.ClientID, &st.TaskID, &st.State, &sum, &st.Sequence, &at); err != nil {
+		return Status{}, err
+	}
+	st.Summary = ParseEnvelope(sum)
+	st.CreatedAt = time.UnixMilli(at).UTC().Format(time.RFC3339)
+	return st, nil
 }
 
 // errRateLimited is a report over the per-minute limit.
 var errRateLimited = errors.New("rate limited")
 
+// staleSequenceError is a sequenced report that is not newer than the task's latest sequenced one.
+type staleSequenceError struct{ latest int64 }
+
+func (e *staleSequenceError) Error() string {
+	return fmt.Sprintf("sequence must be greater than %d", e.latest)
+}
+
 // reportStatus stores a report unless the account's latest report for the task is the same (then that one is
 // answered, duplicate true, and nothing counts against the limit); more than max new reports in per is refused.
+//
+// Content alone cannot tell a late copy of "running" from a real return to running after the owner's answer, so only
+// the reporter can order its reports. One with a Sequence is a duplicate of the stored report with the same sequence
+// and content, however late it comes, and is otherwise stored only if its sequence is above every one the account has
+// used for the task (staleSequenceError if not). One without keeps the behaviour above.
 func (s *Store) reportStatus(ctx context.Context, st Status, dedupe string, max int, per time.Duration, now time.Time) (id string, duplicate bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -150,17 +179,38 @@ func (s *Store) reportStatus(ctx context.Context, st Status, dedupe string, max 
 			return "", false, ErrNotFound
 		}
 	}
+	if st.Sequence > 0 {
+		var id string
+		err := tx.QueryRowContext(ctx, `SELECT status_id FROM mcp_status WHERE account_id = ? AND task_id = ? AND
+			sequence = ? AND dedupe = ?`, st.AccountID, st.TaskID, st.Sequence, dedupe).Scan(&id)
+		if err == nil {
+			return id, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+	}
 	var lastID, lastDedupe, lastState string
 	err = tx.QueryRowContext(ctx, `SELECT status_id, dedupe, state FROM mcp_status WHERE account_id = ? AND task_id = ?
 		ORDER BY rowid DESC LIMIT 1`, st.AccountID, st.TaskID).Scan(&lastID, &lastDedupe, &lastState)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", false, err
 	}
-	if err == nil && lastDedupe == dedupe {
+	if err == nil && st.Sequence == 0 && lastDedupe == dedupe {
 		return lastID, true, nil
 	}
 	if handoff && lastID != "" && (lastState == "done" || lastState == "failed" || st.State == "delivered") {
 		return "", false, ErrHandoffChanged
+	}
+	if st.Sequence > 0 {
+		var latest int64
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(MAX(sequence), 0) FROM mcp_status WHERE account_id = ? AND
+			task_id = ?`, st.AccountID, st.TaskID).Scan(&latest); err != nil {
+			return "", false, err
+		}
+		if st.Sequence <= latest {
+			return "", false, &staleSequenceError{latest: latest}
+		}
 	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_status WHERE account_id = ? AND created_at > ?`,
@@ -172,16 +222,33 @@ func (s *Store) reportStatus(ctx context.Context, st Status, dedupe string, max 
 	}
 	id = newID("st_")
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_status (status_id, account_id, client_id, task_id, state, summary,
-		dedupe, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, st.AccountID, st.ClientID, st.TaskID, st.State,
-		st.Summary.JSON(), dedupe, now.UnixMilli()); err != nil {
+		dedupe, sequence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, st.AccountID, st.ClientID, st.TaskID, st.State,
+		st.Summary.JSON(), dedupe, st.Sequence, now.UnixMilli()); err != nil {
 		return "", false, err
 	}
 	return id, false, tx.Commit()
 }
 
-// Statuses are an account's latest reports, newest first (the extension reads these).
+// HandoffStatus is the latest report the target account made on an approved hand-off, nil when there is none. Like
+// the sender's receipt, it never takes another account's report on the same task id.
+func (s *Store) HandoffStatus(ctx context.Context, h Handoff) (*Status, error) {
+	if h.Status != HandoffApproved {
+		return nil, nil
+	}
+	st, err := scanStatus(s.db.QueryRowContext(ctx, `SELECT `+statusCols+` FROM mcp_status WHERE account_id = ? AND
+		task_id = ? AND created_at >= ? ORDER BY rowid DESC LIMIT 1`, h.TargetAccountID, h.HandoffID, h.ResolvedAt))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// Statuses are an account's latest reports, newest first.
 func (s *Store) Statuses(ctx context.Context, accountID string, limit int) ([]Status, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT status_id, account_id, client_id, task_id, state, summary, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+statusCols+`
 		FROM mcp_status WHERE account_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, accountID, limit)
 	if err != nil {
 		return nil, err
@@ -189,14 +256,10 @@ func (s *Store) Statuses(ctx context.Context, accountID string, limit int) ([]St
 	defer rows.Close()
 	var out []Status
 	for rows.Next() {
-		var st Status
-		var sum string
-		var at int64
-		if err := rows.Scan(&st.StatusID, &st.AccountID, &st.ClientID, &st.TaskID, &st.State, &sum, &at); err != nil {
+		st, err := scanStatus(rows)
+		if err != nil {
 			return nil, err
 		}
-		st.Summary = ParseEnvelope(sum)
-		st.CreatedAt = time.UnixMilli(at).UTC().Format(time.RFC3339)
 		out = append(out, st)
 	}
 	return out, rows.Err()

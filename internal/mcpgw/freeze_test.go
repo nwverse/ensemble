@@ -345,7 +345,8 @@ func TestFreezeMigratesFromSchemaSix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.db.Exec(`DROP TABLE mcp_gateway_freeze; DROP TABLE mcp_call_audit; PRAGMA user_version = 6`); err != nil {
+	if _, err := st.db.Exec(`DROP TABLE mcp_gateway_freeze; DROP TABLE mcp_call_audit;
+		ALTER TABLE mcp_status DROP COLUMN sequence; PRAGMA user_version = 6`); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.Close()
