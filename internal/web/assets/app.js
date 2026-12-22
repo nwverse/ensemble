@@ -199,7 +199,7 @@
       throw err;
     }
     if (!resp.ok || data.error) {
-      if (resp.status === 403 && !method.startsWith('club.settings.')) desktop.close();
+      if (resp.status === 403) desktop.close();
       const err = new Error((data.error && data.error.message) || `HTTP ${resp.status}`);
       err.code = data.error && data.error.code;
       err.reason = data.error && data.error.reason;
