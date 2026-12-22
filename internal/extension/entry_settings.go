@@ -230,19 +230,20 @@ func (s *entrySettings) update(ctx context.Context, p entrySettingsUpdateParams)
 		return nil, entryError(codeEntryInvalid, "nothing to change")
 	}
 	patch := map[string]any{"account_id": acct.AccountID}
+	// Decode through pointers so JSON null cannot silently become false or empty text.
 	str := func(k string) (string, error) {
-		var v string
-		if err := json.Unmarshal(p.Values[k], &v); err != nil {
+		var v *string
+		if err := json.Unmarshal(p.Values[k], &v); err != nil || v == nil {
 			return "", entryError(codeEntryInvalid, k+" must be text")
 		}
-		return strings.TrimSpace(v), nil
+		return strings.TrimSpace(*v), nil
 	}
 	boolean := func(k string) (bool, error) {
-		var v bool
-		if err := json.Unmarshal(p.Values[k], &v); err != nil {
+		var v *bool
+		if err := json.Unmarshal(p.Values[k], &v); err != nil || v == nil {
 			return false, entryError(codeEntryInvalid, k+" must be true or false")
 		}
-		return v, nil
+		return *v, nil
 	}
 	for k := range p.Values {
 		switch k {

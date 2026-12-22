@@ -287,3 +287,42 @@ func TestEntrySettingsMainAssistantNeedsRuntime(t *testing.T) {
 		t.Fatalf("switched on without the runtime: %v", err)
 	}
 }
+
+func TestEntrySettingsValueTypes(t *testing.T) {
+	f := newEntryFixture(t)
+	before := f.entry(t)
+	// Error responses can go through the SDK host without returning an entry schema.
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{fieldPaused, nil}, {fieldInbox, nil}, {fieldAssistantBackend, nil},
+		{fieldName, nil}, {fieldControl, nil}, {fieldPaused, "false"},
+		{fieldInbox, 0}, {fieldName, false}, {fieldControl, []string{"off"}},
+	} {
+		values := map[string]any{fieldName: "must not persist", fieldPaused: true}
+		values[tc.key] = tc.value
+		err := f.h.Call("entry_settings.update", map[string]any{
+			"contribution": EntrySettingsContribution, "entry": f.account, "revision": before.Revision, "values": values,
+		}, nil)
+		if codeOf(err) != codeEntryInvalid {
+			t.Errorf("%s=%#v: expected invalid input, got %v", tc.key, tc.value, err)
+		}
+		if f.entry(t).Revision != before.Revision {
+			t.Fatalf("partial update for %s=%#v", tc.key, tc.value)
+		}
+	}
+	if err := f.update(before.Revision, map[string]any{fieldInbox: false}); err != nil {
+		t.Fatal(err)
+	}
+	disabled := f.entry(t)
+	if disabled.Values[fieldInbox] != false || disabled.Values[fieldName] != before.Values[fieldName] {
+		t.Fatalf("explicit false: %+v", disabled.Values)
+	}
+	if err := f.update(disabled.Revision, map[string]any{fieldName: "  Work  "}); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.acct(t); a.DisplayName != "Work" || !a.InboxOff {
+		t.Fatalf("omitted inbox changed or name not saved: %q inboxOff=%v", a.DisplayName, a.InboxOff)
+	}
+}
