@@ -868,8 +868,39 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	_ = json.Unmarshal([]byte(payload), &answer)
+	answer.Busy = answer.Busy || pageProtected(payload)
 	failed = false
 	return nil
+}
+
+// pageProtected says whether a script's answer shows a page that must stay open: an approval card, a sign-in or a
+// turn still running. recycleScript checks the same fields in the page, but only a read that would close the tab
+// carries it; without this a send, or the next read of the kept page, would clear busy and hand the page to the reaper.
+func pageProtected(payload string) bool {
+	var v map[string]any
+	if json.Unmarshal([]byte(payload), &v) != nil {
+		return false
+	}
+	for _, k := range []string{"card", "pendingAction", "needsApproval", "signedOut", "live"} {
+		switch x := v[k].(type) {
+		case nil:
+		case bool:
+			if x {
+				return true
+			}
+		case string:
+			if x != "" {
+				return true
+			}
+		case float64:
+			if x != 0 {
+				return true
+			}
+		default: // an object or a list, as in JavaScript
+			return true
+		}
+	}
+	return v["signedIn"] == false || v["status"] == "waiting"
 }
 
 // scriptValue is what a site script returned. Persona's browser.run (and LocalEgoDriver, which wraps scripts the
