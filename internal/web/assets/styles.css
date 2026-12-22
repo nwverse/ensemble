@@ -1502,3 +1502,7 @@ button, input, select, textarea {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.memory-policy { padding: 16px 0; font-size: 14px; line-height: 1.6; }
+.memory-policy select { margin: 4px 12px; padding: 6px; color: inherit; background: inherit; border: 1px solid currentColor; border-radius: 6px; }
+.memory-policy p { margin: 6px 0; opacity: .8; font-size: 13px; }

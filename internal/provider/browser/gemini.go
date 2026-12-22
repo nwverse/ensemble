@@ -1263,7 +1263,7 @@ try {
     }
   }
 } finally {
-  await qp.close().catch(() => {});
+  await qp.close();
 }
 // Tell recycleScript if the main Gemini chat tab is still answering so tab recycling never drops a live reply.
 if (out && typeof out === "object") out.busy = await __busy();

@@ -30,6 +30,8 @@ func (d *museSyncDriver) Run(_ context.Context, req browser.RunRequest) (browser
 	d.mu.Unlock()
 	var val any
 	switch {
+	case strings.Contains(req.Script, "tabClosed: true"):
+		val = map[string]any{"tabClosed": true}
 	case strings.Contains(req.Script, "signedIn, title"):
 		val = map[string]any{"signedIn": true, "title": "Muse"}
 	case strings.Contains(req.Script, "threads.push"):
@@ -57,9 +59,10 @@ func TestMuseTransientNotReadyKeepsAccountActive(t *testing.T) {
 	}
 	clk := &clock{t: time.UnixMilli(1_800_000_000_000)}
 	club := New(Options{
-		Version:  "test",
-		Registry: provider.NewRegistry(browser.New(browser.SiteMuse, drv)),
-		Now:      clk.Now,
+		BrowserSyncStagger: -1, // Exercise sequential failures without sleeping between polls.
+		Version:            "test",
+		Registry:           provider.NewRegistry(browser.New(browser.SiteMuse, drv)),
+		Now:                clk.Now,
 	})
 	t.Cleanup(club.Close)
 
@@ -107,10 +110,11 @@ func TestMuseTransientNotReadyKeepsAccountActive(t *testing.T) {
 		t.Fatalf("after ListMessages not ready: status=%q lastError=%q, want active / UPSTREAM_ERROR", got.Status, got.LastError)
 	}
 
-	// 3. Because status stayed active, the very next SyncAll recovers immediately (no 15-minute AccountError backoff).
+	// 3. Because status stayed active, SyncAll recovers after the transient retry interval (no 15-minute AccountError backoff).
 	drv.mu.Lock()
 	drv.msgRes = map[string]any{"messages": []map[string]any{{"id": "m1", "role": "assistant", "text": "hello"}}}
 	drv.mu.Unlock()
+	clk.advance(21 * time.Second)
 	space.SyncAll(ctx)
 	got, err = space.Account(ctx, acct.AccountID)
 	if err != nil {

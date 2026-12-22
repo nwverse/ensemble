@@ -252,13 +252,14 @@
       },
       "browser_tab_idle": {
         "type": "string",
-        "title": "浏览器标签页空闲多久自动关闭",
-        "description": "Ensemble 在电脑浏览器里开的标签页用完后多久关掉，以免一直占内存。只关标签页，不会退出登录（Cookie 和本地存储都保留）；还在生成回答的页面、你在 Live Screen 里手动打开的页面不会被关。默认 30 秒。",
-        "default": "30s",
+        "title": "浏览器标签页空闲策略",
+        "description": "全局管理 Ensemble 自建网页。可恢复任务在回执保存后关页，轮询读完即关。保留手开、登录、审批、生成中和不能安全恢复的页面。实时画面、语音、终端和远程桌面不受影响。",
+        "default": "auto",
         "oneOf": [
-          {"const": "0s", "title": "用完立刻关（最省内存）"},
-          {"const": "30s", "title": "空闲 30 秒后关（默认）"},
-          {"const": "90s", "title": "空闲 90 秒后关（多留一会儿，连续操作更快）"}
+          {"const": "auto", "title": "默认（全局极致省内存）"},
+          {"const": "0s", "title": "极致省内存 / Extreme Memory Saver"},
+          {"const": "30s", "title": "空闲 30 秒后关"},
+          {"const": "90s", "title": "空闲 90 秒后关"}
         ]
       }
     }

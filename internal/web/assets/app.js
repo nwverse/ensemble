@@ -7,6 +7,7 @@
       tabHub: '统一对话',
       tabFleet: '账号、额度与门禁',
       btnSyncAll: '同步全部',
+      memoryTitle:'浏览器标签页空闲策略', memoryAuto:'默认（极致省内存）', memoryMax:'极致省内存', memoryHelp:'全局管理 Ensemble 自建网页。可恢复任务在回执保存后关页，轮询读完即关。保留手开、登录、审批、生成中和不能安全恢复的页面。实时画面、语音、终端和远程桌面不受影响。', memoryLock:'由主机配置管理', memoryError:'无法确认设置，请刷新', memorySaved:'已保存',
       btnNewTask: '新建任务',
       agentsHeader: '已接入个人 Agent',
       showAll: '查看全部',
@@ -71,6 +72,7 @@
       tabHub: 'Conversations',
       tabFleet: 'Fleet, Quota & Gates',
       btnSyncAll: 'Sync All',
+      memoryTitle:'Browser tab policy', memoryAuto:'Default (Extreme Memory Saver)', memoryMax:'Extreme Memory Saver', memoryHelp:'Applies to all Ensemble-owned tabs. Resumable tasks close after the receipt is saved. Polls close after reading. Manual tabs, sign-in, approvals, active generation and non-resumable work stay open. Live screen, voice, terminals and remote desktops are excluded.', memoryLock:'Managed by host', memoryError:'Cannot verify settings. Refresh to retry.', memorySaved:'Saved',
       btnNewTask: 'New Task',
       agentsHeader: 'Paired Personal Agents',
       showAll: 'Show all',
@@ -197,7 +199,7 @@
       throw err;
     }
     if (!resp.ok || data.error) {
-      if (resp.status === 403) desktop.close();
+      if (resp.status === 403 && !method.startsWith('club.settings.')) desktop.close();
       const err = new Error((data.error && data.error.message) || `HTTP ${resp.status}`);
       err.code = data.error && data.error.code;
       err.reason = data.error && data.error.reason;
@@ -1185,6 +1187,29 @@
     });
   }
 
+  async function loadBrowserPolicy() {
+    const select = document.getElementById('browser-idle');
+    const status = document.getElementById('memory-status');
+    function show(settings) {
+      const value = settings.browser_tab_idle;
+      if (!value) throw new Error('unsupported');
+      if (!Array.from(select.options).some(o => o.value === value)) select.add(new Option(value, value));
+      select.value = value;
+      select.disabled = Boolean(settings.lifecycle_locked);
+      status.textContent = select.disabled ? t('memoryLock') : '';
+    }
+    try { show(await rpc('club.settings.get', {})); }
+    catch { select.selectedIndex = -1; status.textContent = t('memoryError'); return; }
+    select.onchange = async () => {
+      select.disabled = true;
+      status.textContent = '';
+      try {
+        show(await rpc('club.settings.set', {browser_tab_idle: select.value}));
+        status.textContent = t('memorySaved');
+      } catch { select.selectedIndex = -1; status.textContent = t('memoryError'); }
+    };
+  }
+
   async function init() {
     bindEvents();
     renderI18nStatic();
@@ -1205,6 +1230,7 @@
           return;
         }
       }
+      void loadBrowserPolicy();
       const qs = new URLSearchParams(window.location.search);
       if (qs.get('filter')) {
         state.sessionFilter = qs.get('filter');

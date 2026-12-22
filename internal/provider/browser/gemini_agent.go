@@ -278,6 +278,7 @@ const geminiAgentThreadJS = `
       turns,
       omitted: Math.max(0, all.length - max),
       running: [...root.querySelectorAll(S.model)].some(el => S.running.includes(String(el.getAttribute("data-turn-status") || ""))),
+      busy: [...root.querySelectorAll(S.model)].some(el => S.running.includes(String(el.getAttribute("data-turn-status") || ""))),
     };
 `
 
@@ -464,6 +465,7 @@ return {
   answerId: fresh ? now.modelId : "",
   answerOrigin: fresh ? now.modelOrigin : "",
   answerStatus: fresh ? now.modelStatus : "",
+  busy: !answered(now),
   answer: fresh && now.modelStatus === S.settled ? now.modelText.slice(0, ARGS0.turnChars) : "",
   authUser: who.authUser,
 };

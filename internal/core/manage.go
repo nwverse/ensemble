@@ -436,13 +436,21 @@ func (s *Space) Settings(ctx context.Context) (protocol.Settings, error) {
 		clean = protocol.BrowserIdentity{ExtraArgs: []string{}}
 	}
 	lazy := s.club.LazySessionSync()
-	return protocol.Settings{BrowserIdentity: clean, Sync: &protocol.SyncSettings{
+	idle, locked := s.lifecycleStatus()
+	return protocol.Settings{BrowserTabIdle: idle, LifecycleLocked: locked, BrowserIdentity: clean, Sync: &protocol.SyncSettings{
 		BrowserPollInterval: FormatBrowserPollInterval(s.club.BrowserPollInterval()), LazySessionSync: &lazy}}, nil
 }
 
 // SetSettings is club.settings.set.
 func (s *Space) SetSettings(ctx context.Context, p protocol.SettingsParams) (protocol.Settings, error) {
-	if p.BrowserIdentity == nil && p.Sync == nil {
+	if p.BrowserTabIdle != nil {
+		if p.BrowserIdentity != nil || p.Sync != nil {
+			return protocol.Settings{}, badInput("set browser_tab_idle separately")
+		}
+		if err := s.saveLifecycle(ctx, *p.BrowserTabIdle); err != nil {
+			return protocol.Settings{}, err
+		}
+	} else if p.BrowserIdentity == nil && p.Sync == nil {
 		return protocol.Settings{}, badInput("browser_identity is required")
 	}
 	var poll time.Duration
@@ -659,6 +667,7 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 		sess provider.RemoteSession
 		res  provider.SendResult
 	}
+	ctx = provider.WithBrowserCheckpoint(ctx)
 	out, err := callWithRefresh(ctx, s, acct.AccountID, adapter, cred, func(c string) (createOut, error) {
 		var co createOut
 		err := s.withBrowserOp(ctx, adapter, c, acct.AccountID, true, func() error {
@@ -704,6 +713,9 @@ func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams)
 	}
 	if !ok {
 		return protocol.Session{}, noSession()
+	}
+	if out.res.Status == provider.Sent && strings.TrimSpace(sess.ExternalID) != "" && sess.ExternalID == out.sess.ExternalID && sess.AccountID == acct.AccountID {
+		s.closeBrowserAfterCheckpoint(ctx, adapter, acct.AccountID)
 	}
 	if !wantsHistory(adapter) {
 		s.followUp(sess)

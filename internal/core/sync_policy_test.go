@@ -436,3 +436,19 @@ func TestMessagesScanOpensNoBrowserTabs(t *testing.T) {
 		t.Fatalf("session list reads = %d, want 1", l)
 	}
 }
+
+func TestGlobalPollBackoff(t *testing.T) {
+	club := New(Options{Now: func() time.Time { return time.Unix(1, 0) }})
+	defer club.Close()
+	s := &Space{club: club}
+	for i, want := range []int64{10, 20, 40, 80, 160, 320, 640, 640} {
+		s.recordPoll("fixture", fmt.Errorf("offline"))
+		if got := s.pollFailures["fixture"].until - s.now(); got != want*1000 {
+			t.Fatalf("attempt %d: %d", i, got)
+		}
+	}
+	s.recordPoll("fixture", nil)
+	if _, ok := s.pollFailures["fixture"]; ok {
+		t.Fatal("retry delay persisted after recovery")
+	}
+}
