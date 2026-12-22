@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/ensemble/internal/provider"
 	"os"
 	"strconv"
 	"strings"
@@ -106,10 +107,12 @@ func tabRecycleFromEnv() TabRecycle {
 
 // closeIdleTabScript closes the task space's tabs without navigating or touching profile cookies / localStorage.
 const closeIdleTabScript = `
-if (typeof task !== "undefined" && task && typeof task.finish === "function") {
-  try { await task.finish({ keep: [] }); } catch (e) {}
-}
-return { tabClosed: true };
+if (typeof task === "undefined" || !task || typeof task.finish !== "function") return { tabClosed: false };
+try {
+  const ack = await task.finish({ keep: [] });
+  if (ack === false || ack?.tabClosed === false || ack?.ok === false) return { tabClosed: false };
+  return { tabClosed: true };
+} catch (e) { return { tabClosed: false }; }
 `
 
 func openJS(gotoURL, stay string) string {
@@ -152,8 +155,17 @@ func recycleScript(script string) string {
 const __v = await (async () => {
 ` + script + `
 })();
-if (__v && typeof __v === "object" && !__v.error && !__v.busy && typeof task !== "undefined" && task && typeof task.finish === "function") {
-  try { await task.finish({ keep: [] }); __v.tabRecycled = true; } catch (e) {}
+if (__v && (__v.card || __v.pendingAction || __v.needsApproval || __v.signedOut || __v.signedIn === false || __v.live || __v.status === "waiting")) __v.busy = true;
+if (__v && typeof __v === "object" && (!__v.error || __v.error === "http 429") && !__v.busy && !__v.tabUntouched && !__v.tabRecycled && !__v.tabCloseFailed) {
+  if (typeof task === "undefined" || !task || typeof task.finish !== "function") {
+    __v.tabCloseFailed = true;
+  } else {
+    try {
+      const ack = await task.finish({ keep: [] });
+      if (ack === false || ack?.tabClosed === false || ack?.ok === false) __v.tabCloseFailed = true;
+      else __v.tabRecycled = true;
+    } catch (e) { __v.tabCloseFailed = true; }
+  }
 }
 return __v;
 `
@@ -167,18 +179,23 @@ type tabs struct {
 }
 
 type tabUse struct {
-	runs     int           // reads since the tab was opened
-	since    time.Time     // when the first of them ran
-	lastUsed time.Time     // when the last run finished in the tab
-	open     bool          // whether the tab is currently open in the task space
-	reload   bool          // the next read loads its page again (the last answer in the tab failed)
-	busy     bool          // the page is still writing an answer (e.g. Gemini) — never close under it
-	userOpen bool          // OpenForUser brought the tab up for Live Screen — keep until next healthy read
-	cred     Credential    // bound computer + account metadata for proactive idle close
-	baseSlot string        // base task space slot name
-	inflight int           // runs in the tab now
-	closing  chan struct{} // closed when the run that closes the tab ends; nil when none does
-	sending  chan struct{} // closed when the send running in the tab ends; nil when none runs
+	// A queued cleanup is valid only until the next binding or lease. Pointer
+	// identity also separates re-pairings when the slot and clock are unchanged.
+	idleToken        *byte
+	runs             int       // reads since the tab was opened
+	since            time.Time // when the first of them ran
+	lastUsed         time.Time // when the last run finished in the tab
+	open             bool      // whether the tab is currently open in the task space
+	reload           bool      // the next read loads its page again (the last answer in the tab failed)
+	busy             bool      // the page is still writing an answer (e.g. Gemini) — never close under it
+	closeUnconfirmed bool
+	checkpoint       *provider.BrowserCheckpoint // until Core persists the outcome of this operation
+	userOpen         bool                        // owner-opened Live Screen is never recycled automatically
+	cred             Credential                  // bound computer + account metadata for proactive idle close
+	baseSlot         string                      // base task space slot name
+	inflight         int                         // runs in the tab now
+	closing          chan struct{}               // closed when the run that closes the tab ends; nil when none does
+	sending          chan struct{}               // closed when the send running in the tab ends; nil when none runs
 }
 
 func newTabs(policy TabRecycle) *tabs {
@@ -198,6 +215,7 @@ func (t *tabs) bind(key string, cred Credential, baseSlot string) {
 		u = &tabUse{since: t.now()}
 		t.use[key] = u
 	}
+	u.idleToken = nil
 	u.cred = cred
 	u.baseSlot = baseSlot
 	t.mu.Unlock()
@@ -238,9 +256,10 @@ func (t *tabs) beginMainProbe(key string) (tabLease, bool) {
 		u = &tabUse{since: now}
 		t.use[key] = u
 	}
-	if u.inflight > 0 || u.closing != nil || u.sending != nil || u.busy || u.userOpen {
+	if u.inflight > 0 || u.closing != nil || u.sending != nil || u.busy || u.userOpen || u.checkpoint != nil {
 		return tabLease{}, false
 	}
+	u.idleToken = nil
 	u.inflight++
 	u.runs++
 	u.closing = make(chan struct{})
@@ -275,6 +294,11 @@ func (t *tabs) beginWithHeal(ctx context.Context, key string, read, wantHeal boo
 				return tabLease{}, ctx.Err()
 			}
 		}
+		if u.closeUnconfirmed && t.policy.CloseAfterRead {
+			t.mu.Unlock()
+			return tabLease{}, fmt.Errorf("waiting for close acknowledgement")
+		}
+		u.idleToken = nil
 		u.inflight++
 		l := tabLease{key: key, read: read}
 		if !read {
@@ -283,7 +307,7 @@ func (t *tabs) beginWithHeal(ctx context.Context, key string, read, wantHeal boo
 		if read {
 			u.runs++
 			l.reload = u.reload && u.inflight == 1
-			if wantHeal && u.inflight == 1 && !u.busy && !u.userOpen {
+			if wantHeal && u.inflight == 1 && !u.busy && !u.userOpen && u.checkpoint == nil {
 				l.safeToHeal = true
 				l.wasOpen = u.open
 				u.closing = make(chan struct{})
@@ -301,9 +325,9 @@ func (t *tabs) beginWithHeal(ctx context.Context, key string, read, wantHeal boo
 }
 
 func (t *tabs) dueLocked(u *tabUse, now time.Time) bool {
-	if u.busy || u.userOpen {
+	if u.busy || u.userOpen || u.checkpoint != nil {
 		// Never recycle under an answer still being written, nor a tab the owner brought up on Live Screen (#102):
-		// the next healthy read clears userOpen, and busy is read again from the page by every read.
+		// busy is read again from the page by each successful read.
 		return false
 	}
 	if t.policy.Runs > 0 && u.runs >= t.policy.Runs {
@@ -322,7 +346,7 @@ func (t *tabs) dueLocked(u *tabUse, now time.Time) bool {
 // under an answer still being written (busy) nor a tab the owner brought up on Live Screen (userOpen). The read's own
 // script checks busy again in the page before closing (recycleScript).
 func (t *tabs) closeAfterReadLocked(u *tabUse) bool {
-	return t.policy.CloseAfterRead && !u.busy && !u.userOpen
+	return t.policy.CloseAfterRead && !u.busy && !u.userOpen && u.checkpoint == nil
 }
 
 // endUntouched ends a run that did not use the space's tab (it read in a temporary page, or did nothing): what is
@@ -372,16 +396,17 @@ func (t *tabs) endWithState(l tabLease, failed, recycled, busy, userOpened bool)
 		return
 	}
 	u.open = true
-	u.busy = busy
-	if userOpened && !failed {
-		u.userOpen = true
-	} else if l.read && !failed && !busy {
-		u.userOpen = false
+	if busy || !failed {
+		u.busy = busy
 	}
-	u.reload = failed
+	if userOpened {
+		u.userOpen = true
+	}
+	u.reload = failed && !u.closeUnconfirmed
 }
 
 type idleSlotSnapshot struct {
+	token      *byte
 	key        string
 	cred       Credential
 	baseSlot   string
@@ -400,13 +425,17 @@ func (t *tabs) idleSnapshots(now time.Time) []idleSlotSnapshot {
 			delete(t.use, k)
 			continue
 		}
-		if !u.open || u.inflight > 0 || u.closing != nil || u.sending != nil || u.reload || u.busy || u.userOpen {
+		if !u.open || u.inflight > 0 || u.closing != nil || u.sending != nil || u.reload || u.busy || u.userOpen || u.checkpoint != nil {
 			continue
 		}
 		if u.cred.MachineID == "" || u.baseSlot == "" {
 			continue
 		}
+		if u.idleToken == nil {
+			u.idleToken = new(byte)
+		}
 		snap := idleSlotSnapshot{
+			token:    u.idleToken,
 			key:      k,
 			cred:     u.cred,
 			baseSlot: u.baseSlot,
@@ -424,16 +453,55 @@ func (t *tabs) idleSnapshots(now time.Time) []idleSlotSnapshot {
 	return out
 }
 
-func (t *tabs) beginIdleClose(key string) (Credential, string, bool) {
+func (t *tabs) holdCheckpoint(key string, token *provider.BrowserCheckpoint) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if u := t.use[key]; u != nil {
+		if u.checkpoint != nil && u.checkpoint != token {
+			// A later acknowledgement cannot settle an earlier ambiguous send.
+			u.userOpen = true
+		}
+		u.checkpoint = token
+	}
+}
+func (t *tabs) releaseCheckpoint(key string, token *provider.BrowserCheckpoint) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	u := t.use[key]
-	if u == nil || !u.open || u.inflight > 0 || u.closing != nil || u.sending != nil || u.reload || u.busy || u.userOpen {
+	if token == nil || u == nil || u.checkpoint != token || u.sending != nil {
+		return false
+	}
+	u.checkpoint = nil
+	return true
+}
+
+func (t *tabs) closePending(key string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u := t.use[key]
+	return u != nil && u.closeUnconfirmed
+}
+
+func (t *tabs) markClosePending(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if u := t.use[key]; u != nil {
+		u.closeUnconfirmed = true
+		u.reload = false
+	}
+}
+
+func (t *tabs) beginIdleClose(key string, expected *byte) (Credential, string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u := t.use[key]
+	if u == nil || (expected != nil && expected != u.idleToken) || !u.open || u.inflight > 0 || u.closing != nil || u.sending != nil || u.reload || u.busy || u.userOpen || u.checkpoint != nil {
 		return Credential{}, "", false
 	}
 	if u.cred.MachineID == "" || u.baseSlot == "" {
 		return Credential{}, "", false
 	}
+	u.idleToken = nil
 	u.inflight = 1
 	u.closing = make(chan struct{})
 	return u.cred, u.baseSlot, true
@@ -451,7 +519,11 @@ func (t *tabs) endIdleClose(key string, closed bool) {
 		close(u.closing)
 		u.closing = nil
 	}
+	if !closed && t.policy.CloseAfterRead {
+		u.closeUnconfirmed = true
+	}
 	if closed {
+		u.closeUnconfirmed = false
 		now := t.now()
 		u.open = false
 		u.runs = 0

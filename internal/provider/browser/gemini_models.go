@@ -647,7 +647,7 @@ try {
   }
 } finally {
   if (tempPage) {
-    await mp.close().catch(() => {});
+    await mp.close();
   }
 }
 if (out && typeof out === "object") out.busy = await __mainBusy();

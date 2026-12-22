@@ -135,7 +135,7 @@ func runServe(args []string, d deps) int {
 			return 1
 		}
 		defer dir.Close()
-		club = core.New(core.Options{Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll,
+		club = core.New(core.Options{StandaloneLifecycle: true, Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll,
 			BrowserPollInterval: browserEvery, LazySyncCooldown: lazyCooldown, Log: log})
 		// Deferred after dir.Close, so it runs first: the club stops using the stores before they close.
 		defer club.Close()
@@ -146,7 +146,7 @@ func runServe(args []string, d deps) int {
 			fmt.Fprintln(d.stderr, "serve:", err)
 			return 1
 		}
-		for _, name := range spaces {
+		for _, name := range append([]string{core.DefaultSpace}, spaces...) {
 			if !core.ValidSpace(name) {
 				continue
 			}

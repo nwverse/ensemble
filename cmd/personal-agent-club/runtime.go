@@ -72,7 +72,7 @@ func runRuntime(args []string, d deps) int {
 			return 1
 		}
 		defer dir.Close()
-		club := core.New(core.Options{
+		club := core.New(core.Options{StandaloneLifecycle: true,
 			Version:      version,
 			Registry:     reg,
 			OpenSpace:    dir.OpenSpace,
@@ -85,7 +85,7 @@ func runRuntime(args []string, d deps) int {
 			fmt.Fprintln(d.stderr, "runtime:", err)
 			return 1
 		}
-		for _, name := range spaces {
+		for _, name := range append([]string{core.DefaultSpace}, spaces...) {
 			if !core.ValidSpace(name) {
 				continue
 			}

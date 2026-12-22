@@ -426,10 +426,33 @@ type slotTable struct {
 
 // New creates a browser-backed provider.Adapter for site using driver.
 func New(site Site, driver Driver) *Adapter {
-	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(tabRecycleFromEnv()),
+	return &Adapter{site: site, driver: driver, timeout: 45 * time.Second, tabs: newTabs(initialTabRecycle()),
 		pictures: newPictureCache(pictureCacheMax), authUsers: map[string]int{}, slots: &slotTable{gens: map[string]int{}},
 		health: newSlotHealthTracker(DefaultHealthPolicy, time.Now), lists: newChatGPTListGate()}
 }
+
+func resumesAfterSend(site Site) bool {
+	switch site.Provider {
+	case SiteGeminiTasks.Provider, SiteGeminiAgent.Provider, SiteDots.Provider, SiteChatGPTWork.Provider, SiteChatGPTCodex.Provider, SiteClaudeCode.Provider:
+		return true
+	}
+	return false
+}
+
+func initialTabRecycle() TabRecycle {
+	p := tabRecycleFromEnv()
+	if _, set := TabIdleFromEnv(); !set {
+		p = p.WithIdle(0)
+	}
+	return p
+}
+
+// MaxMemorySavings applies the same-account background budget to every automated slot.
+func (a *Adapter) MaxMemorySavings() bool {
+	return a.TabRecycle().CloseAfterRead
+}
+
+func (a *Adapter) ResetTabIdle() { a.tabs.setPolicy(initialTabRecycle()) }
 
 // slotFor is the ego-lite task space slot for cred. Legacy single-account credentials stay on a.site.Slot; a
 // multi-account Gemini or AI Studio binding gets its own stable slot (pac-gemini-<8hex>, pac-aistudio-<8hex>, <= 32
@@ -720,6 +743,9 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		return err
 	}
 	baseSlot, leaseKey := a.slotLeaseKey(cred)
+	if a.MaxMemorySavings() && a.tabs.closePending(leaseKey) && !a.CloseIdleTab(ctx, leaseKey) {
+		return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
+	}
 	a.tabs.bind(leaseKey, cred, baseSlot)
 	slot := a.activeSlot(cred, baseSlot)
 	var lease tabLease
@@ -730,11 +756,16 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		}
 	} else {
 		wantHeal := false
-		if read && a.health != nil {
+		if read && a.health != nil && !a.MaxMemorySavings() {
 			wantHeal, _ = a.health.needsSelfHeal(leaseKey, a.clock())
 		}
 		if lease, err = a.tabs.beginWithHeal(ctx, leaseKey, read, wantHeal); err != nil {
 			return notRun{&provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}}
+		}
+	}
+	if !read {
+		if token := provider.BrowserCheckpointFrom(ctx); token != nil {
+			a.tabs.holdCheckpoint(leaseKey, token)
 		}
 	}
 	if lease.safeToHeal && a.health != nil {
@@ -771,6 +802,7 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		TabRecycled  bool   `json:"tabRecycled"`
 		Busy         bool   `json:"busy"`
 		TabUntouched bool   `json:"tabUntouched"`
+		CloseFailed  bool   `json:"tabCloseFailed"`
 	}
 	failed := true
 	defer func() {
@@ -778,6 +810,9 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 			// The script never used the space's tab (a temporary page): its busy / userOpen state still holds.
 			a.tabs.endUntouched(lease)
 			return
+		}
+		if answer.CloseFailed && a.MaxMemorySavings() {
+			a.tabs.markClosePending(leaseKey)
 		}
 		a.tabs.endWithState(lease, failed || answer.Error != "", answer.TabRecycled, answer.Busy, false)
 	}()
@@ -798,7 +833,7 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 	runStart := a.clock()
 	res, err := runWithSlot(slot)
 	runEnd := a.clock()
-	if err != nil && isBrowserNoResultError(err.Error()) {
+	if err != nil && isBrowserNoResultError(err.Error()) && !a.MaxMemorySavings() {
 		nextSlot := a.rotateSlot(cred, baseSlot, slot)
 		if nextSlot != slot && a.health != nil {
 			a.health.markHealed(leaseKey, runEnd, HealthReasonNoResult)
@@ -833,8 +868,39 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		return &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	}
 	_ = json.Unmarshal([]byte(payload), &answer)
+	answer.Busy = answer.Busy || pageProtected(payload)
 	failed = false
 	return nil
+}
+
+// pageProtected says whether a script's answer shows a page that must stay open: an approval card, a sign-in or a
+// turn still running. recycleScript checks the same fields in the page, but only a read that would close the tab
+// carries it; without this a send, or the next read of the kept page, would clear busy and hand the page to the reaper.
+func pageProtected(payload string) bool {
+	var v map[string]any
+	if json.Unmarshal([]byte(payload), &v) != nil {
+		return false
+	}
+	for _, k := range []string{"card", "pendingAction", "needsApproval", "signedOut", "live"} {
+		switch x := v[k].(type) {
+		case nil:
+		case bool:
+			if x {
+				return true
+			}
+		case string:
+			if x != "" {
+				return true
+			}
+		case float64:
+			if x != 0 {
+				return true
+			}
+		default: // an object or a list, as in JavaScript
+			return true
+		}
+	}
+	return v["signedIn"] == false || v["status"] == "waiting"
 }
 
 // scriptValue is what a site script returned. Persona's browser.run (and LocalEgoDriver, which wraps scripts the
@@ -1181,7 +1247,7 @@ func (a *Adapter) IdleTabs(now time.Time) []provider.ResidentTab {
 			}
 		}
 		out = append(out, provider.ResidentTab{
-			Closer:     a,
+			Closer:     queuedTabCloser{a, s.token},
 			MachineID:  s.cred.MachineID,
 			Backend:    s.cred.Backend,
 			Key:        s.key,
@@ -1193,13 +1259,28 @@ func (a *Adapter) IdleTabs(now time.Time) []provider.ResidentTab {
 	return out
 }
 
+// The machine gate may delay work after IdleTabs returns. Validate its
+// snapshot under the same lock that grants exclusive access for the close.
+type queuedTabCloser struct {
+	*Adapter
+	token *byte
+}
+
+func (q queuedTabCloser) CloseIdleTab(ctx context.Context, key string) bool {
+	return q.closeIdleTab(ctx, key, q.token)
+}
+
 // CloseIdleTab closes key's browser task space if it is still idle and healthy, freeing its renderer process while
 // keeping cookies and localStorage intact in the browser profile (provider.IdleTabCloser).
 func (a *Adapter) CloseIdleTab(ctx context.Context, key string) bool {
+	return a.closeIdleTab(ctx, key, nil)
+}
+
+func (a *Adapter) closeIdleTab(ctx context.Context, key string, expected *byte) bool {
 	if a.driver == nil {
 		return false
 	}
-	cred, baseSlot, ok := a.tabs.beginIdleClose(key)
+	cred, baseSlot, ok := a.tabs.beginIdleClose(key, expected)
 	if !ok {
 		return false
 	}
@@ -1214,7 +1295,10 @@ func (a *Adapter) CloseIdleTab(ctx context.Context, key string) bool {
 		TimeoutMS: 10_000,
 	})
 	cancel()
-	closed := err == nil && strings.TrimSpace(res.Error) == ""
+	var receipt struct {
+		Closed bool `json:"tabClosed"`
+	}
+	closed := err == nil && strings.TrimSpace(res.Error) == "" && json.Unmarshal([]byte(scriptValue(res.Output)), &receipt) == nil && receipt.Closed
 	if closed && a.health != nil {
 		now := a.clock()
 		if degraded, reason := a.health.needsSelfHeal(key, now); degraded {
@@ -1224,6 +1308,21 @@ func (a *Adapter) CloseIdleTab(ctx context.Context, key string) bool {
 	}
 	a.tabs.endIdleClose(key, closed)
 	return closed
+}
+
+// CloseAfterCheckpoint may reclaim only the automation slot of this exact committed operation.
+func (a *Adapter) CloseAfterCheckpoint(ctx context.Context, credential string) {
+	if !resumesAfterSend(a.site) {
+		return
+	}
+	cred, err := ParseCredential(credential)
+	if err != nil {
+		return
+	}
+	_, key := a.slotLeaseKey(cred)
+	if a.tabs.releaseCheckpoint(key, provider.BrowserCheckpointFrom(ctx)) && a.MaxMemorySavings() {
+		a.CloseIdleTab(ctx, key)
+	}
 }
 
 // ForgetCredential drops per-account cached slot generations, auth-user index mappings, and idle tab metadata when an

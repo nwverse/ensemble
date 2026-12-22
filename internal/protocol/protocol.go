@@ -791,6 +791,8 @@ type BrowserIdentity struct {
 
 // Settings is club.settings.get's and set's answer.
 type Settings struct {
+	BrowserTabIdle  string          `json:"browser_tab_idle,omitempty"`
+	LifecycleLocked bool            `json:"lifecycle_locked,omitempty"`
 	BrowserIdentity BrowserIdentity `json:"browserIdentity"`
 	// Sync is the background sync policy in force (club's own addition, #102).
 	Sync *SyncSettings `json:"sync,omitempty"`
@@ -806,6 +808,7 @@ type SyncSettings struct {
 
 // SettingsParams are club.settings.set's: at least one of BrowserIdentity and Sync.
 type SettingsParams struct {
+	BrowserTabIdle  *string          `json:"browser_tab_idle,omitempty"`
 	BrowserIdentity *BrowserIdentity `json:"browser_identity"`
 	Sync            *SyncSettings    `json:"sync,omitempty"`
 }

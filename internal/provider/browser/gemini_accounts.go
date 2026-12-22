@@ -464,8 +464,9 @@ try {
   }
 } finally {
   if (typeof task !== "undefined" && task && typeof task.finish === "function") {
-    await task.finish({ keep: [] }).catch(() => {});
-  }
+    const ack = await task.finish({ keep: [] });
+    if (ack === false || ack?.tabClosed === false || ack?.ok === false) throw new Error("close unconfirmed");
+  } else { throw new Error("close unsupported"); }
 }
 if (!accounts.length) return { error: "auth" };
 return { accounts };

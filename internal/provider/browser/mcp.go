@@ -358,11 +358,17 @@ try {
   })();
 } finally {
   if (__hasTemp) {
-    await qp.close().catch(() => {});
+    await qp.close();
     out.tabUntouched = true;
+  } else if (out.signedIn === false || out.error || out.busy) {
+    out.busy = true;
   } else if (typeof task !== "undefined" && task && typeof task.finish === "function") {
-    try { await task.finish({ keep: [] }); out.tabRecycled = true; } catch (e) {}
-  }
+    try {
+      const ack = await task.finish({ keep: [] });
+      if (ack === false || ack?.tabClosed === false || ack?.ok === false) out.tabCloseFailed = true;
+      else out.tabRecycled = true;
+    } catch (e) { out.tabCloseFailed = true; }
+  } else { out.tabCloseFailed = true; }
 }
 out.mainTab = !__hasTemp;
 return out;
