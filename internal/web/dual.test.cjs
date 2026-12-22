@@ -17,6 +17,18 @@ function bundle() {
     .replace(/<link rel="stylesheet" href="(assets\/[\w.]+)" \/>/g, (_,file) => '<style>' + files.get(file) + '</style>');
 }
 
+test('privileged page ships only guest assets and confirmed writes', () => {
+  const {files,manifest} = require('./companion/build.cjs')();
+  assert.doesNotMatch(files.get('index.html'), /assets\/(standalone|desktop)\.js/);
+  assert.doesNotMatch(files.get('assets/inbox.js'), /https?:\/\/|\/v1\/|\bfetch\s*\(/);
+  for (const name of manifest.allowed_actions) assert.equal(manifest.action_metadata[name].confirm,true);
+  for (const file of manifest.files) {
+    const bytes = Buffer.from(files.get(file.path));
+    assert.equal(bytes.length,file.bytes);
+    assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),file.sha256);
+  }
+});
+
 async function harness(t) {
   const dir = mkdtempSync(tmpdir() + '/dual-');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM});

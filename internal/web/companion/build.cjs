@@ -7,7 +7,7 @@ const {createHash} = require('node:crypto');
 function snapshot() {
   const source = name => fs.readFileSync(path.join(__dirname,'../assets',name),'utf8');
   const entry = source('index.html')
-    .replace(/  <script src="assets\/desktop.js"><\/script>\n/,'')
+    .replace(/  <script src="assets\/(standalone|desktop)\.js"><\/script>\n/g,'')
     .replace(/  <script src="assets\/(timeline|cursor|app).js"><\/script>\n/g,'')
     .replace('</body>','  <script type="module" src="assets/inbox.js"></script>\n</body>');
   // All three scripts share one lexical scope. The host installs its own guest.

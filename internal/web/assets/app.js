@@ -300,11 +300,7 @@
       }
     }
     const epoch = generation;
-    const resp = await fetch(`/v1/spaces/${encodeURIComponent(state.space)}/rpc`, {
-      method: 'POST',
-      headers: Object.assign(headers(), extraHeaders || {}),
-      body: JSON.stringify({ method, params: params || {} })
-    });
+    const resp = await standalone.rpc(state.space, Object.assign(headers(), extraHeaders || {}), method, params);
     const data = await resp.json().catch(() => ({}));
     if (epoch !== generation) throw Error(t('denied'));
     if (resp.status === 401 || (data.error && data.error.code === 'local_key_required')) {
@@ -329,12 +325,18 @@
   function tileURL(provider) {
     if (companion) {
       const initial = String(provider || '?').replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase();
-      return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" rx="10" fill="#2454ba"/><text x="20" y="26" font-size="16" text-anchor="middle" fill="white">' + initial + '</text></svg>');
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = 40;
+      const ctx = tile.getContext('2d');
+      ctx.fillStyle = '#2454ba';
+      ctx.fillRect(0, 0, 40, 40);
+      ctx.fillStyle = 'white';
+      ctx.font = '16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(initial, 20, 26);
+      return tile.toDataURL();
     }
-    if ((provider === 'echo' || provider === 'muse2api') && state.lang === 'zh') {
-      return `/v1/tiles/${encodeURIComponent(provider)}.zh.png`;
-    }
-    return `/v1/tiles/${encodeURIComponent(provider)}.png`;
+    return standalone.tile(provider, state.lang);
   }
 
   function accountName(acct) {
@@ -1331,9 +1333,7 @@
 
   async function connectEventStream() {
     try {
-      const resp = await fetch(`/v1/spaces/${encodeURIComponent(state.space)}/events`, {
-        headers: headers()
-      });
+      const resp = await standalone.events(state.space, headers());
       if (!resp.ok || !resp.body) throw new Error(t('offline'));
       document.getElementById('sse-indicator').classList.add('online');
       renderI18nStatic();
@@ -1438,7 +1438,7 @@
     };
     document.addEventListener('error', event => {
       const img = event.target;
-      if (img instanceof HTMLImageElement && img.src.includes('/v1/tiles/')) {
+      if (img instanceof HTMLImageElement && !companion && standalone.isTile(img)) {
         const fallback = document.createElement('span');
         fallback.className = 'fallback';
         fallback.textContent = decodeURIComponent(img.src.split('/').pop()).slice(0,1).toUpperCase();
@@ -1606,7 +1606,7 @@
         await refreshAll();
         return;
       }
-      const metaResp = await fetch('/v1/web/meta');
+      const metaResp = await standalone.meta();
       if (!metaResp.ok) throw new Error(t("offline"));
       if (metaResp.ok) {
         const meta = await metaResp.json();
