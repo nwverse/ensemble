@@ -28,6 +28,8 @@ const (
 type Adapter struct {
 	client      *http.Client
 	environment atomic.Pointer[selection]
+	// Compare metadata before POST. Cursor still resolves the environment by name.
+	beforeCreate func(provider.StartTarget, string) error
 }
 
 func New(client *http.Client, environment string) *Adapter {
@@ -58,6 +60,14 @@ func (a *Adapter) SetTarget(name, platform string) {
 	} // compatible with pre-platform settings
 	a.environment.Store(&selection{strings.TrimSpace(name), platform})
 }
+
+// ForTask returns a request-local adapter. It never reconfigures other accounts.
+func (a *Adapter) ForTask(name, platform string, beforeCreate func(provider.StartTarget, string) error) *Adapter {
+	task := &Adapter{client: a.client, beforeCreate: beforeCreate}
+	task.SetTarget(name, platform)
+	return task
+}
+
 func (a *Adapter) Target() (string, string) {
 	v := a.environment.Load()
 	return v.name, v.platform
@@ -330,8 +340,13 @@ func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string
 	if err != nil {
 		return provider.RemoteSession{}, provider.SendResult{}, err
 	}
-	env := target.Name
 	id := "bc-" + uuid.NewString()
+	if a.beforeCreate != nil {
+		if err := a.beforeCreate(target, id); err != nil {
+			return provider.RemoteSession{}, provider.SendResult{}, err
+		}
+	}
+	env := target.Name
 	body := map[string]any{"agentId": id, "prompt": map[string]string{"text": text},
 		"env": map[string]string{"type": "cloud", "name": env}, "autoCreatePR": false, "workOnCurrentBranch": false}
 	if o.Title != "" {
@@ -377,4 +392,11 @@ func (a *Adapter) Interrupt(ctx context.Context, key string, s provider.SessionR
 		return writeError(r)
 	}
 	return nil
+}
+
+// ConfirmAgent only reads the exact client-assigned ID. A missing or malformed
+// response never proves absence, completion or a particular guest build.
+func (a *Adapter) ConfirmAgent(ctx context.Context, key, id string) bool {
+	found, err := a.agent(ctx, key, id)
+	return err == nil && runID(field(found, "latestRunId"))
 }

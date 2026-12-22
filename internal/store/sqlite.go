@@ -1224,3 +1224,20 @@ func (s *SQLite) Import(ctx context.Context, rows Import) error {
 		return nil
 	})
 }
+
+// CompareSetting atomically claims a single setting revision across connections.
+// An empty expected value requires a missing row.
+func (s *SQLite) CompareSetting(ctx context.Context, key, old, next string) (bool, error) {
+	var result sql.Result
+	var err error
+	if old == "" {
+		result, err = s.db.ExecContext(ctx, "INSERT INTO club_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", key, next)
+	} else {
+		result, err = s.db.ExecContext(ctx, "UPDATE club_settings SET value=? WHERE key=? AND value=?", next, key, old)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}

@@ -3,9 +3,18 @@
 
   const I18N = {
     zh: {
+      cursorReceipt:'只读复查上次启动', cursorList:'列出已保存环境', savedEnv:'已有 Cursor 环境的完整名称', targetOS:'目标系统', checkBuild:'只读检查系统和构建',
+      cursorConsent:'启动可能计费。我已核对所选账号、环境和可用套餐额度，确认启动一次。',
+      group: '新建群聊', create: '创建', groupName: '群聊名称', back: '‹ 会话列表', all: '全部账号',
+      explain: '选 2–32 个可写会话。仅显示群内提案和回执，确认后仍需手动发送给单个成员。',
+      propose: '提案', approve: '确认', revoke: '撤销', send: '发送', groupTitle: '群聊', reload: '刷新', denied: '无法访问会话，请重新打开或检查授权。',
+      target: '选择一个回复对象', empty: '没有会话', blank: '暂无消息', unknown: '未知', synced: '已同步',
+      offline: '加载失败，请重试', retry: '重新连接', reset: '额度重置', elapsed: '已过', stale: '读数过期',
+      history: '近 30 天趋势暂无数据', preview: '拖入账号或会话预览授权', scope: '此会话 · 6 小时 · 最多 10 轮 · 允许后台执行',
+      follow: '需要先在账号页启用跟随模式',
       brandSub: '个人 Agent 统一对话中枢',
       tabHub: '统一对话',
-      tabFleet: '账号、额度与门禁',
+      tabFleet: '账号与额度',
       btnSyncAll: '同步全部',
       memoryTitle:'浏览器标签页空闲策略', memoryAuto:'默认（极致省内存）', memoryMax:'极致省内存', memoryHelp:'全局管理 Ensemble 自建网页。可恢复任务在回执保存后关页，轮询读完即关。保留手开、登录、审批、生成中和不能安全恢复的页面。实时画面、语音、终端和远程桌面不受影响。', memoryLock:'由主机配置管理', memoryError:'无法确认设置，请刷新', memorySaved:'已保存',
       btnNewTask: '新建任务',
@@ -68,9 +77,18 @@
       }
     },
     en: {
+      cursorReceipt:'Recheck last launch (read only)', cursorList:'List saved environments', savedEnv:'Exact saved Cursor environment name', targetOS:'Target OS', checkBuild:'Check OS and build (read only)',
+      cursorConsent:'Starting may incur charges. I verified this account, environment and included quota. Start once.',
+      group: 'New group', create: 'Create', groupName: 'Group name', back: '‹ Conversations', all: 'All accounts',
+      explain: 'Choose 2–32 writable chats. Only proposals and receipts appear here. Approve, then send to one recipient.',
+      propose: 'Propose', approve: 'Approve', revoke: 'Revoke', send: 'Send', groupTitle: 'Group', reload: 'Refresh', denied: 'Access unavailable. Reopen the page or check authorization.',
+      target: 'Choose one recipient', empty: 'No conversations', blank: 'No messages yet', unknown: 'Unknown', synced: 'Synced',
+      offline: 'Unable to load', retry: 'Reconnect', reset: 'Quota resets', elapsed: 'Past', stale: 'Stale reading',
+      history: '30-day trends unavailable', preview: 'Drop an account or chat to review access', scope: 'This chat · 6 hours · up to 10 turns · background allowed',
+      follow: 'Enable Follow on the account first',
       brandSub: 'Unified Personal Agent Hub',
-      tabHub: 'Conversations',
-      tabFleet: 'Fleet, Quota & Gates',
+      tabHub: 'Chats',
+      tabFleet: 'Accounts & quota',
       btnSyncAll: 'Sync All',
       memoryTitle:'Browser tab policy', memoryAuto:'Default (Extreme Memory Saver)', memoryMax:'Extreme Memory Saver', memoryHelp:'Applies to all Ensemble-owned tabs. Resumable tasks close after the receipt is saved. Polls close after reading. Manual tabs, sign-in, approvals, active generation and non-resumable work stay open. Live screen, voice, terminals and remote desktops are excluded.', memoryLock:'Managed by host', memoryError:'Cannot verify settings. Refresh to retry.', memorySaved:'Saved',
       btnNewTask: 'New Task',
@@ -134,14 +152,17 @@
     }
   };
 
-  const desktop = createTaskDesktop();
+  // Persona installs the guest before any bundle script. Never probe a standalone endpoint from a frame.
+  const companion = window.self !== window.top || 'persona' in window || location.protocol === 'about:';
+  const guest = companion ? window.persona : null;
+  const desktop = companion ? {sync() {}, close() {}} : createTaskDesktop();
   const state = {
     lang: new URLSearchParams(window.location.search).get('lang') === 'en' ? 'en' : 'zh',
     view: new URLSearchParams(window.location.search).get('view') === 'fleet' ? 'fleet' : 'hub',
     space: 'default',
     demo: false,
     version: '',
-    token: sessionStorage.getItem('ensemble_token') || '',
+    token: companion ? '' : sessionStorage.getItem('ensemble_token') || '',
     // localKey: the tokenless Hub needs the local key of serve's startup URL (#128); it lives in an HttpOnly cookie.
     localKey: false,
     accounts: [],
@@ -159,6 +180,89 @@
     searchHits: null,
     pendingClientId: null
   };
+
+  const byId = id => document.getElementById(id);
+  const adapter = createTimelineAdapter(rpc);
+  const groups = createRoomAdapter(rpc);
+  let rooms = [];
+  let generation = 0;
+  let unsubscribe;
+  let locked = false;
+  let candidates = [];
+  let searchTimer = null;
+
+  const cursorTask = createCursorTask({byId,state,rpc,refreshAll,companion});
+
+  function clearOwner() {
+    cursorTask.reset();
+    generation++;
+    clearTimeout(searchTimer);
+    candidates = [];
+    refreshId++;
+    rooms = [];
+    resetSelection(null);
+    Object.assign(state, {sessions: [], accounts: [], providers: [], selectedAccount: null,
+      searchHits: null, searchQuery: '', optionsBySession: {}, liveBySession: {}, leasesByAccount: {}});
+    byId('group-picker').close();
+    for (const el of document.querySelectorAll('input,textarea')) el.value = '';
+    byId('modal-inspector').classList.add('hidden');
+    byId('modal-start').classList.add('hidden');
+    for (const id of ['members','inspector-body','recipient','decision-bar','composer-target-pill','composer-alert',
+      'composer-model-select','start-account-select','start-model-select']) byId(id).replaceChildren();
+    renderAll();
+  }
+
+  function lockGuest() {
+    if (locked) return;
+    locked = true;
+    unsubscribe?.();
+    clearOwner();
+    byId('view-hub').classList.add('hidden');
+    byId('view-fleet').classList.add('hidden');
+    byId('app').hidden = true;
+    byId('app').classList.add('hidden');
+    const notice = document.createElement('p');
+    notice.id = 'access-denied';
+    notice.textContent = t('denied');
+    document.body.append(notice);
+  }
+  let room = null;
+  let recipient = '';
+  let revision = 0;
+  let refreshId = 0;
+  let selection = 0;
+  let sending = false;
+
+  function members(group) {
+    return group.threads.map(ref => state.sessions.find(s =>
+      s.sessionKey === ref.sessionKey && s.accountId === ref.accountId && s.provider === ref.provider
+    )).filter(Boolean);
+  }
+
+  function label(thread) {
+    return accountName(state.accounts.find(a => a.accountId === thread.accountId)) + ' · ' + thread.title;
+  }
+
+  function targetThread() {
+    return room ? members(room).find(s => s.sessionKey === recipient)
+      : state.sessions.find(s => s.sessionKey === state.selectedSessionKey);
+  }
+
+  function resetSelection(key, group = null) {
+    selection++;
+    revision++;
+    state.selectedSessionKey = key;
+    state.messages = [];
+    state.pendingClientId = null;
+    state.selectedModel = '';
+    room = group;
+    recipient = '';
+    sending = false;
+    byId('composer-input').value = '';
+    byId('composer-alert').classList.add('hidden');
+    byId('message-stream').replaceChildren();
+    desktop.sync(state);
+  }
 
   function t(key) {
     return I18N[state.lang][key] || key;
@@ -185,14 +289,25 @@
   }
 
   async function rpc(method, params, extraHeaders) {
-    const resp = await fetch(`/v1/spaces/${encodeURIComponent(state.space)}/rpc`, {
-      method: 'POST',
-      headers: Object.assign(headers(), extraHeaders || {}),
-      body: JSON.stringify({ method, params: params || {} })
-    });
+    if (companion) {
+      if (!guest || locked) throw Error(t('denied'));
+      const epoch = generation;
+      try {
+        const result = await personaRPC(guest, method, params || {});
+        if (epoch !== generation) throw Error(t('denied'));
+        return result;
+      } catch (error) {
+        if (epoch === generation) lockGuest();
+        throw error;
+      }
+    }
+    const epoch = generation;
+    const resp = await standalone.rpc(state.space, Object.assign(headers(), extraHeaders || {}), method, params);
     const data = await resp.json().catch(() => ({}));
+    if (epoch !== generation) throw Error(t('denied'));
     if (resp.status === 401 || (data.error && data.error.code === 'local_key_required')) {
       state.localKey = state.localKey || resp.status !== 401;
+      clearOwner();
       showAuthModal();
       const err = new Error((data.error && data.error.message) || 'Unauthorized');
       err.code = 'unauthorized';
@@ -201,6 +316,7 @@
     if (!resp.ok || data.error) {
       if (resp.status === 403) desktop.close();
       const err = new Error((data.error && data.error.message) || `HTTP ${resp.status}`);
+      err.httpStatus = resp.status;
       err.code = data.error && data.error.code;
       err.reason = data.error && data.error.reason;
       throw err;
@@ -209,10 +325,20 @@
   }
 
   function tileURL(provider) {
-    if ((provider === 'echo' || provider === 'muse2api') && state.lang === 'zh') {
-      return `/v1/tiles/${encodeURIComponent(provider)}.zh.png`;
+    if (companion) {
+      const initial = String(provider || '?').replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase();
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = 40;
+      const ctx = tile.getContext('2d');
+      ctx.fillStyle = '#2454ba';
+      ctx.fillRect(0, 0, 40, 40);
+      ctx.fillStyle = 'white';
+      ctx.font = '16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(initial, 20, 26);
+      return tile.toDataURL();
     }
-    return `/v1/tiles/${encodeURIComponent(provider)}.png`;
+    return standalone.tile(provider, state.lang);
   }
 
   function accountName(acct) {
@@ -312,53 +438,90 @@
 
   function activeLeaseForSession(sessionKey, accountId) {
     const list = state.leasesByAccount[accountId] || [];
-    return list.find((l) => l.sessionKey === sessionKey && l.status === 'active') || null;
+    return list.find((l) => l.sessionKey === sessionKey && l.status === 'active' && l.expiresAt > Date.now()) || null;
   }
 
   async function refreshAll() {
+    const id = ++refreshId;
     const [statusRes, sessRes] = await Promise.all([
       rpc('agentsrc.status'),
       rpc('agentsrc.sessions')
     ]);
+    if (id !== refreshId) return;
+    byId('recovery').classList.add('hidden');
+    const accounts = new Set((statusRes.accounts || []).map(a => a.accountId));
+    const sessions = (sessRes.sessions || []).filter(s => accounts.has(s.accountId));
+    let nextRooms;
+    try {
+      nextRooms = await groups.list(sessions);
+      if (id !== refreshId) return;
+      byId('new-group').disabled = false;
+    } catch (err) {
+      if (companion || err.code === 'unauthorized' || id !== refreshId) throw err;
+      // Group RPCs require admin scope. Preserve direct chats for read/write tokens.
+      byId('new-group').disabled = true;
+      nextRooms = [];
+      if (err.httpStatus !== 403) showRecovery();
+    }
+    if (id !== refreshId) return;
+    const previous = targetThread();
+    const priorKey = state.selectedSessionKey;
     state.accounts = statusRes.accounts || [];
     state.providers = statusRes.providers || [];
-    state.sessions = sessRes.sessions || [];
+    state.sessions = sessions;
+    rooms = nextRooms;
+    for (const group of rooms) group.title = group.name || (t('groupTitle') + ' · ' + group.group_id.slice(0,8));
+    if (room) {
+      const current = rooms.find(g => g.group_id === room.group_id);
+      if (current) room = current;
+    }
+    if ((room && !rooms.includes(room)) || (priorKey && (!targetThread() || (previous && previous.accountId !== targetThread().accountId)))) {
+      resetSelection(null);
+    }
+    if (!room && !state.selectedSessionKey) {
+      resetSelection(state.sessions.find(s => !state.selectedAccount || state.selectedAccount === s.accountId)?.sessionKey || null);
+    }
     desktop.sync(state);
+    renderAll();
+    const liveMap = Object.create(null);
+    const leases = Object.create(null);
 
     // Fetch live states and active follow leases in parallel.
-    await Promise.all([
+    if (!companion) await Promise.all([
       ...state.sessions.map(async (s) => {
         try {
           const live = await rpc('club.live', { session_key: s.sessionKey });
-          state.liveBySession[s.sessionKey] = live;
+          liveMap[s.sessionKey] = live;
         } catch (_) {}
       }),
       ...state.accounts.map(async (a) => {
         try {
           const lr = await rpc('club.leases.list', { account_id: a.accountId, active_only: true });
-          state.leasesByAccount[a.accountId] = lr.leases || [];
+          leases[a.accountId] = (lr.leases || []).filter(l => l.status === 'active' && l.expiresAt > Date.now());
         } catch (_) {}
       })
     ]);
 
-    if (!state.selectedSessionKey && state.sessions.length > 0) {
-      state.selectedSessionKey = state.sessions[0].sessionKey;
-    } else if (state.selectedSessionKey && !state.sessions.some((s) => s.sessionKey === state.selectedSessionKey)) {
-      state.selectedSessionKey = state.sessions[0] ? state.sessions[0].sessionKey : null;
-    }
-
-    if (state.selectedSessionKey) {
-      await loadMessages(state.selectedSessionKey, false);
-    }
+    if (id !== refreshId) return;
+    state.liveBySession = liveMap;
+    state.leasesByAccount = leases;
+    if (room || state.selectedSessionKey) await loadMessages(state.selectedSessionKey, false);
     renderAll();
   }
 
   async function loadMessages(sessionKey, markReadIfUnread) {
-    // X-Ensemble-View: open — the owner is looking at this session, so the club refreshes it in the background.
-    const page = await rpc('agentsrc.messages', { session_key: sessionKey, limit: 60 }, { 'X-Ensemble-View': 'open' });
-    if (state.selectedSessionKey !== sessionKey) return;
-    state.messages = page.messages || [];
-
+    const id = ++revision;
+    const threads = [targetThread()].filter(Boolean);
+    try {
+      const entries = room ? await groups.entries(room) : await readTimeline(adapter, threads);
+      if (id !== revision) return;
+      state.messages = entries;
+      if (byId('sse-indicator').classList.contains('online')) byId('recovery').classList.add('hidden');
+    } catch (error) {
+      if (id === revision) showRecovery();
+      return;
+    }
+    if (room) return;
     const lastMsg = state.messages[state.messages.length - 1];
     if (lastMsg && lastMsg.role === 'assistant') {
       const txt = (lastMsg.blocks || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
@@ -368,7 +531,7 @@
     }
 
     const sess = state.sessions.find((s) => s.sessionKey === sessionKey);
-    if (sess && markReadIfUnread && sess.unreadCount > 0) {
+    if (!companion && sess && markReadIfUnread && sess.unreadCount > 0) {
       try {
         await rpc('agentsrc.mark_read', { session_key: sessionKey });
         sess.unreadCount = 0;
@@ -402,7 +565,8 @@
     document.getElementById('btn-lang').textContent = state.lang === 'zh' ? 'EN' : '中文';
     document.getElementById('search-input').placeholder = t('searchPlaceholder');
     document.getElementById('composer-input').placeholder = t('composerPlaceholder');
-    document.getElementById('sse-label').textContent = state.demo ? t('sseDemo') : t('sseConnected');
+    byId('sse-label').textContent = companion ? 'Persona' : state.demo ? t('sseDemo') :
+      byId('sse-indicator').classList.contains('online') ? t('sseConnected') : '…';
   }
 
   function renderViewTabs() {
@@ -433,7 +597,7 @@
     resetBtn.classList.toggle('hidden', !state.selectedAccount);
 
     const container = document.getElementById('account-list');
-    container.innerHTML = state.accounts.map((a) => {
+    const markup = state.accounts.map((a) => {
       const unread = state.sessions
         .filter((s) => s.accountId === a.accountId)
         .reduce((sum, s) => sum + (s.unreadCount || 0), 0);
@@ -467,7 +631,7 @@
       }
 
       return `
-        <div class="acct-card ${activeCls}" data-account-id="${escapeHTML(a.accountId)}">
+        <div draggable="true" tabindex="0" role="button" class="acct-card ${activeCls}" data-account-id="${escapeHTML(a.accountId)}">
           <div class="acct-top">
             <div class="avatar-wrap">
               <img class="avatar-img" src="${escapeHTML(tileURL(a.provider))}" alt="${escapeHTML(a.provider)}" />
@@ -489,18 +653,23 @@
       `;
     }).join('');
 
+    // A live refresh must not detach the drag source or steal keyboard focus.
+    if (container.lastMarkup === markup) return;
+    container.lastMarkup = markup;
+    container.innerHTML = markup;
     container.querySelectorAll('.acct-card').forEach((card) => {
+      card.ondragstart = event => event.dataTransfer.setData('application/x-ensemble-account', card.dataset.accountId);
+      card.onkeydown = activate;
       card.addEventListener('click', () => {
         const id = card.getAttribute('data-account-id');
-        state.selectedAccount = state.selectedAccount === id ? null : id;
-        const visible = filteredSessions();
-        if (visible.length > 0 && !visible.some((s) => s.sessionKey === state.selectedSessionKey)) {
-          selectSession(visible[0].sessionKey, false);
-        } else {
-          renderAll();
-        }
+        pickAccount(state.selectedAccount === id ? null : id);
       });
     });
+  }
+  function pickAccount(id) {
+    state.selectedAccount = id;
+    byId('view-hub').classList.remove('reading');
+    selectSession(filteredSessions()[0]?.sessionKey || null, false);
   }
 
   function filteredSessions() {
@@ -525,6 +694,21 @@
   }
 
   function renderSessionPane() {
+    const picker = byId('account-picker');
+    picker.setAttribute('aria-label', t('agentsHeader'));
+    picker.innerHTML = '<option value="">' + t('all') + '</option>' + state.accounts.map(a =>
+      '<option value="' + escapeHTML(a.accountId) + '">' + escapeHTML(accountName(a)) + '</option>').join('');
+    picker.value = state.selectedAccount || '';
+    byId('rooms').replaceChildren();
+    if (!state.selectedAccount && !state.searchHits && state.sessionFilter === 'all') {
+      for (const group of rooms) {
+        const button = document.createElement('button');
+        button.className = 'sess-item' + (room === group ? ' active' : '');
+        button.textContent = '◫  ' + group.title + ' · ' + group.threads.length;
+        button.onclick = () => selectSession(null, true, group);
+        byId('rooms').append(button);
+      }
+    }
     const base = state.selectedAccount
       ? state.sessions.filter((s) => s.accountId === state.selectedAccount)
       : state.sessions;
@@ -552,7 +736,7 @@
     const acctMap = Object.fromEntries(state.accounts.map((a) => [a.accountId, a]));
     const container = document.getElementById('session-list');
 
-    container.innerHTML = list.map((s) => {
+    const markup = list.map((s) => {
       const acct = acctMap[s.accountId];
       const needs = sessionNeedsYou(s);
       const running = sessionRunning(s);
@@ -561,7 +745,7 @@
       const kindCls = s.kind === 'task' ? 'task' : '';
 
       return `
-        <article class="sess-item ${activeCls}" data-session-key="${escapeHTML(s.sessionKey)}">
+        <article draggable="true" tabindex="0" role="button" class="sess-item ${activeCls}" data-session-key="${escapeHTML(s.sessionKey)}">
           <div class="sess-meta-top">
             <span class="sess-agent-badge">
               <img src="${escapeHTML(tileURL(s.provider))}" alt="" />
@@ -583,28 +767,38 @@
         </article>
       `;
     }).join('');
-
+    if (list.length && container.lastMarkup === markup) return;
+    container.lastMarkup = markup;
+    container.innerHTML = markup;
+    if (!list.length) container.textContent = t('empty');
     container.querySelectorAll('.sess-item').forEach((el) => {
-      el.addEventListener('click', () => {
-        selectSession(el.getAttribute('data-session-key'), true);
-      });
+      el.ondragstart = event => event.dataTransfer.setData('application/x-ensemble-chat', el.dataset.sessionKey);
+      el.onclick = () => selectSession(el.dataset.sessionKey, true);
+      el.onkeydown = activate;
     });
   }
 
-  async function selectSession(sessionKey, markRead) {
-    state.selectedSessionKey = sessionKey;
-    desktop.sync(state);
-    state.pendingClientId = null;
-    document.getElementById('composer-alert').classList.add('hidden');
-    await loadMessages(sessionKey, markRead);
+  function activate(event) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.currentTarget.click();
+    }
+  }
+
+  async function selectSession(sessionKey, markRead, group = null) {
+    resetSelection(sessionKey, group);
+    if (markRead) byId('view-hub').classList.add('reading');
+    renderAll();
+    if (sessionKey || group) await loadMessages(sessionKey, markRead && !group);
     renderAll();
   }
 
   function renderStage() {
-    const sess = state.sessions.find((s) => s.sessionKey === state.selectedSessionKey);
+    const sess = room || targetThread();
     const emptyEl = document.getElementById('stage-empty');
     const activeEl = document.getElementById('stage-active');
     if (!sess) {
+      byId("stage-header").replaceChildren();
       desktop.sync(state);
       emptyEl.classList.remove('hidden');
       activeEl.classList.add('hidden');
@@ -613,60 +807,82 @@
     emptyEl.classList.add('hidden');
     activeEl.classList.remove('hidden');
 
-    const acct = state.accounts.find((a) => a.accountId === sess.accountId);
-    const live = state.liveBySession[sess.sessionKey] || {};
-    const lease = activeLeaseForSession(sess.sessionKey, sess.accountId);
-    const q = (acct && acct.quota) || sess.quota;
+    const target = targetThread();
+    const acct = state.accounts.find(a => a.accountId === target?.accountId);
+    const live = room ? {} : state.liveBySession[sess.sessionKey] || {};
+    const lease = room ? null : activeLeaseForSession(sess.sessionKey, sess.accountId);
+    const q = (acct && acct.quota) || target?.quota;
     const qState = (q && q.state) || 'ok';
     const qLabel = q
       ? (qState === 'exhausted'
-        ? `Quota 0% · ${resetIn(q.resetsAt)}`
-        : `Quota ${q.percent != null ? q.percent + '%' : q.state}`)
+        ? `Quota · ${resetIn(q.resetsAt)}`
+        : `Quota ${q.percent != null ? q.percent + '%' : q.state || t('unknown')}`)
       : '';
     const ctrl = (acct && acct.assistantControl) || 'off';
-
-    document.getElementById('stage-header').innerHTML = `
-      <div class="stage-head-left">
-        <div class="stage-title-line">
-          <span class="kind-tag ${sess.kind === 'task' ? 'task' : ''}">${escapeHTML(sess.kind || 'main')}</span>
-          <h2>${escapeHTML(sess.title)}</h2>
+    const picker = byId('recipient');
+    picker.classList.toggle('hidden', !room);
+    byId('composer-target-pill').classList.toggle('hidden', !!room);
+    if (room) {
+      const threads = members(room);
+      byId('stage-header').innerHTML = `
+        <div class="stage-head-left"><div class="stage-title-line"><span class="kind-tag">◫ ${threads.length}</span>
+        <h2>${escapeHTML(room.title)}</h2></div>
+        <div class="participants">${threads.map((s,i) => (i+1) + '. ' + escapeHTML(label(s))).join(' · ')}</div></div>`;
+      picker.setAttribute('aria-label', t('target'));
+      picker.innerHTML = '<option value="">' + t('target') + '</option>' + threads.map((s,i) =>
+        `<option value="${escapeHTML(s.sessionKey)}" ${s.canSend ? '' : 'disabled'}>${i+1}. ${escapeHTML(label(s))}</option>`).join('');
+      picker.value = recipient;
+    } else {
+      document.getElementById('stage-header').innerHTML = `
+        <div class="stage-head-left">
+          <div class="stage-title-line">
+            <span class="kind-tag ${sess.kind === 'task' ? 'task' : ''}">${escapeHTML(sess.kind || 'main')}</span>
+            <h2>${escapeHTML(sess.title)}</h2>
+          </div>
+          <div class="stage-sub-pills">
+            <span class="stage-chip">
+              <img src="${escapeHTML(tileURL(sess.provider))}" alt="" />
+              ${escapeHTML(accountName(acct))}
+            </span>
+            ${qLabel ? `<span class="stage-chip ${escapeHTML(qState)}">${escapeHTML(qLabel)}</span>` : ''}
+            <span class="stage-chip">${escapeHTML(t('controlLabel'))}: ${escapeHTML(t('controlNames')[ctrl] || ctrl)}</span>
+            ${lease ? `<span class="stage-chip lease">FollowLease · ${lease.remainingTurns}/${lease.maxTurns} (${escapeHTML(resetIn(lease.expiresAt))})</span>` : ''}
+          </div>
         </div>
-        <div class="stage-sub-pills">
-          <span class="stage-chip">
-            <img src="${escapeHTML(tileURL(sess.provider))}" alt="" />
-            ${escapeHTML(accountName(acct))}
-          </span>
-          ${qLabel ? `<span class="stage-chip ${escapeHTML(qState)}">${escapeHTML(qLabel)}</span>` : ''}
-          <span class="stage-chip">${escapeHTML(t('controlLabel'))}: ${escapeHTML(t('controlNames')[ctrl] || ctrl)}</span>
-          ${lease ? `<span class="stage-chip lease">FollowLease · ${lease.remainingTurns}/${lease.maxTurns} (${escapeHTML(resetIn(lease.expiresAt))})</span>` : ''}
+        <div class="stage-head-actions">
+          <button id="btn-stage-sync" class="btn btn-secondary" type="button">${escapeHTML(t('btnSyncOne'))}</button>
+          <button id="btn-stage-inspect" class="btn btn-secondary" type="button">${escapeHTML(t('btnInspectGate'))}</button>
         </div>
-      </div>
-      <div class="stage-head-actions">
-        <button id="btn-stage-sync" class="btn btn-secondary" type="button">${escapeHTML(t('btnSyncOne'))}</button>
-        <button id="btn-stage-inspect" class="btn btn-secondary" type="button">${escapeHTML(t('btnInspectGate'))}</button>
-      </div>
-    `;
+      `;
 
-    desktop.sync(state, accountName(acct), document.querySelector('#stage-header .stage-head-actions'));
-    document.getElementById('btn-stage-sync').addEventListener('click', async () => {
-      if (!acct) return;
-      try {
-        await rpc('club.accounts.sync', { account_id: acct.accountId });
-        await refreshAll();
-      } catch (_) {}
-    });
-    document.getElementById('btn-stage-inspect').addEventListener('click', () => {
-      openInspectorModal(acct, sess, live, lease);
-    });
+      desktop.sync(state, accountName(acct), document.querySelector('#stage-header .stage-head-actions'));
+      document.getElementById('btn-stage-sync').addEventListener('click', async () => {
+        if (!acct) return;
+        try {
+          await rpc('club.accounts.sync', { account_id: acct.accountId });
+          await refreshAll();
+        } catch (_) {}
+      });
+      document.getElementById('btn-stage-inspect').addEventListener('click', () => {
+        openInspectorModal(acct, sess, live, lease);
+      });
+    }
+    byId('btn-send').disabled = sending || !target?.canSend || !acct;
+    byId('composer-input').disabled = sending || !target?.canSend || !acct;
+    picker.disabled = sending;
 
     // Render messages
     const stream = document.getElementById('message-stream');
-    const msgHTML = state.messages.map((m) => {
+    byId('btn-send').querySelector('span').textContent = room ? t('propose') : t('btnSend');
+    const msgHTML = state.messages.map((m, index) => {
       const isUser = m.role === 'user';
-      const author = isUser ? t('youAuthor') : accountName(acct);
+      const sender = isUser ? t('youAuthor') : m.role === 'assistant'
+        ? accountName(state.accounts.find(a => a.accountId === m.thread.accountId)) : m.role;
+      const member = room ? room.threads.findIndex(s => s.sessionKey === m.thread.sessionKey) + 1 : 0;
+      const author = room ? sender + (isUser ? ' → ' : ' · ') + member + '. ' + (isUser ? label(m.thread) : m.thread.title) : sender;
       const avatarInner = isUser
         ? 'YOU'
-        : `<img src="${escapeHTML(tileURL(sess.provider))}" alt="" />`;
+        : `<img src="${escapeHTML(tileURL(m.thread.provider))}" alt="" />`;
 
       const blocksHTML = (m.blocks || []).map((b) => {
         if (b.type === 'tool-call') {
@@ -684,16 +900,22 @@
         return `<div class="msg-text">${formatInlineCode(b.text || '')}</div>`;
       }).join('');
 
-      const localStatus = m.local ? ` · Outbox: ${escapeHTML(m.local.status)}` : '';
+      const task = m.task;
+      const actionable = task && isUser && ['approved','pending_approval'].includes(task.status);
+      const actions = actionable ? [task.status === 'approved' ? 'send' : 'approve', 'revoke'] : [];
+      const controls = actionable ? `<div class="task-actions"><span>${stamp(task.expires_at)}</span>
+        ${actions.map(action => `<button type="button" class="btn btn-secondary" data-task="${index}" data-action="${action}">${t(action)}</button>`).join('')}</div>` : '';
+      const localStatus = ' · ' + escapeHTML(m.local?.status || t('synced'));
       return `
         <div class="msg-row ${isUser ? 'user' : 'assistant'}">
           <div class="msg-avatar">${avatarInner}</div>
           <div class="msg-card">
             <div class="msg-meta">
               <span class="msg-author">${escapeHTML(author)}</span>
-              <span>${escapeHTML(relTime(m.createTimeMs))}${localStatus}</span>
+              <span>${task ? escapeHTML(task.status) : escapeHTML(relTime(m.createTimeMs)) + localStatus}</span>
             </div>
-            ${blocksHTML}
+            ${task ? `<div class="msg-text">${escapeHTML(m.blocks[0].text)}</div>` : blocksHTML}
+            ${controls}
           </div>
         </div>
       `;
@@ -703,11 +925,32 @@
       ? `<div class="live-banner"><span class="pulse-dot"></span>${escapeHTML(accountName(acct))} · ${escapeHTML(live.composing ? t('composingBadge') : t('runningBadge'))}</div>`
       : '';
 
-    stream.innerHTML = msgHTML + liveBanner;
-    stream.scrollTop = stream.scrollHeight;
+    const follow = !stream.childElementCount || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 40;
+    stream.innerHTML = msgHTML + liveBanner || '<p class="muted-note">' + t('blank') + '</p>';
+    for (const button of stream.querySelectorAll('[data-task]')) {
+      const {task} = state.messages[Number(button.dataset.task)];
+      const current = selection;
+      button.disabled = sending;
+      button.onclick = async () => {
+        if (sending || current !== selection || !button.isConnected) return;
+        for (const control of stream.querySelectorAll('[data-task]')) control.disabled = true;
+        sending = true;
+        try {
+          await groups.act(task, button.dataset.action);
+        } catch (_) {
+          if (!locked && current === selection) showRecovery();
+        } finally {
+          if (!locked && current === selection) {
+            sending = false;
+            await refreshAll().catch(showRecovery);
+          }
+        }
+      };
+    }
+    if (follow) stream.scrollTop = stream.scrollHeight;
 
     // Needs You Decision Bar
-    const opts = state.optionsBySession[sess.sessionKey] || [];
+    const opts = room ? [] : state.optionsBySession[sess.sessionKey] || [];
     const decisionBar = document.getElementById('decision-bar');
     if (opts.length >= 2 && sess.canSend) {
       decisionBar.classList.remove('hidden');
@@ -733,10 +976,10 @@
     document.getElementById('composer-target-pill').textContent = `${accountName(acct)} · ${sess.title}`;
     const modelWrap = document.getElementById('model-picker-wrap');
     const modelSelect = document.getElementById('composer-model-select');
-    const models = (acct && acct.availableModels) || [];
+    const models = (!room && acct && acct.availableModels) || [];
     if (models.length > 0) {
       modelWrap.classList.remove('hidden');
-      const current = state.selectedModel || sess.model || acct.defaultModel || acct.currentModel || models[0].name;
+      const current = state.selectedModel || target?.model || acct.defaultModel || acct.currentModel || models[0].name;
       modelSelect.innerHTML = models.map((m) => `
         <option value="${escapeHTML(m.name)}" ${m.name === current ? 'selected' : ''} ${m.disabled ? 'disabled' : ''}>
           ${escapeHTML(m.name)}
@@ -747,13 +990,38 @@
     }
 
     const alertBox = document.getElementById('composer-alert');
+    if (alertBox.textContent === t('quotaExhaustedGuard')) alertBox.classList.add('hidden');
     if (qState === 'exhausted') {
       alertBox.textContent = t('quotaExhaustedGuard');
       alertBox.classList.remove('hidden');
     }
   }
 
+  function stamp(ms) {
+    return ms > 0 ? new Date(ms).toLocaleString(document.documentElement.lang, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
+    }) : t('unknown');
+  }
+
   function renderFleetView() {
+    const now = Date.now();
+    const week = 7 * 86400000;
+    const rows = state.accounts.flatMap(a => {
+      const q = a.quota;
+      return (q?.buckets?.length ? q.buckets : [q || {}]).map(b => {
+        const time = b.resetsAt;
+        const offset = 100 * (time - now) / week;
+        const marker = offset >= 0 && offset <= 100 ? '<i style="left:' + offset + '%"></i>' : '';
+        return `<div class="window">
+          <span>${escapeHTML(a.provider)} · ${escapeHTML(accountName(a))}</span>
+          <span>${escapeHTML(b.window || b.label || b.kind || t('unknown'))} · ${escapeHTML(b.state || t('unknown'))}</span>
+          <div class="axis">${marker}</div>
+          <span>${time > 0 && time < now ? t('elapsed') + ' · ' : ''}${stamp(time)}
+            ${q?.stale ? t('stale') : ''}</span></div>`;
+      });
+    });
+    byId('health').innerHTML = '<strong>' + t('reset') + ' · ' + stamp(now) + ' → ' + stamp(now + week) +
+      '</strong>' + rows.join('') + '<small>' + t('history') + '</small>';
     const activeLeases = Object.values(state.leasesByAccount).reduce((sum, arr) => sum + arr.length, 0);
     const lowOrExhausted = state.accounts.filter((a) => a.quota && (a.quota.state === 'low' || a.quota.state === 'exhausted')).length;
 
@@ -779,25 +1047,26 @@
 
       const bucketsHTML = buckets.length > 0
         ? `<div class="bucket-list">${buckets.map((b) => {
-          const pct = typeof b.percent === 'number' ? b.percent : 0;
-          const st = b.state || 'ok';
+          const pct = Number.isFinite(b.percent) ? b.percent : null;
+          const st = b.state || 'unknown';
           let leftCount = null;
           if (b.limit != null && b.used != null) {
             leftCount = Math.max(0, Math.round(b.limit - b.used));
           } else if (b.limit != null && b.remaining != null) {
             leftCount = b.remaining <= 1 && b.limit > 1 ? Math.round(b.remaining * b.limit) : Math.round(b.remaining);
           }
-          const usedInfo = (b.limit != null && leftCount != null)
-            ? `${leftCount}/${b.limit} (${pct}%)`
-            : `${pct}%`;
+          const usedInfo = [
+            leftCount !== null ? leftCount + '/' + b.limit : b.remaining,
+            pct !== null ? pct + '%' : null
+          ].filter(v => v != null).join(' · ') || t('unknown');
           return `
             <div class="bucket-row">
               <div class="bucket-labels">
                 <span><strong>${escapeHTML(b.window || b.kind)}</strong> · ${escapeHTML(resetIn(b.resetsAt))}</span>
                 <span>${escapeHTML(usedInfo)}</span>
               </div>
-              <div class="bucket-bar">
-                <div class="bucket-fill ${escapeHTML(st)}" style="width: ${Math.max(pct, st === 'exhausted' ? 100 : 3)}%"></div>
+              <div class="bucket-bar" ${pct === null ? "hidden" : ""}>
+                <div class="bucket-fill ${escapeHTML(st)}" style="width: ${Math.min(100, Math.max(0, pct))}%"></div>
               </div>
             </div>
           `;
@@ -824,6 +1093,7 @@
             </div>
             <button class="btn btn-secondary btn-open-acct" data-acct="${escapeHTML(a.accountId)}" type="button">${escapeHTML(t('openSessionsBtn'))}</button>
           </div>
+          <div class="fleet-card-sub">${escapeHTML(a.status || t('unknown'))} · ${stamp(a.lastSyncedAt)} · ${t('reset')} / ${stamp(a.quota?.checkedAt)}</div>
           ${models ? `<div class="fleet-card-sub">Models: <strong>${escapeHTML(models)}</strong></div>` : ''}
           ${bucketsHTML}
           ${leaseHTML}
@@ -843,9 +1113,7 @@
       btn.addEventListener('click', () => {
         state.selectedAccount = btn.getAttribute('data-acct');
         state.view = 'hub';
-        const first = state.sessions.find((s) => s.accountId === state.selectedAccount);
-        if (first) selectSession(first.sessionKey, false);
-        else renderAll();
+        pickAccount(state.selectedAccount);
       });
     });
 
@@ -885,8 +1153,9 @@
   }
 
   async function sendMessage(overrideText) {
-    const sess = state.sessions.find((s) => s.sessionKey === state.selectedSessionKey);
-    if (!sess) return;
+    const sess = targetThread();
+    if (!sess?.canSend || sending || byId('btn-send').disabled) return;
+    const id = selection;
     const input = document.getElementById('composer-input');
     const text = (overrideText != null ? overrideText : input.value).trim();
     if (!text) return;
@@ -901,20 +1170,26 @@
     const alertBox = document.getElementById('composer-alert');
     alertBox.classList.add('hidden');
 
+    sending = true;
+    renderStage();
     try {
-      await rpc('agentsrc.send', {
-        session_key: sess.sessionKey,
-        client_id: state.pendingClientId,
-        text,
-        model: model || undefined
-      });
+      if (room) await groups.propose(room, sess, text, state.pendingClientId);
+      else await adapter.send(sess, text, state.pendingClientId, model);
+      if (selection !== id) return;
+      if (room) recipient = '';
       state.pendingClientId = null;
       if (overrideText == null) input.value = '';
       state.liveBySession[sess.sessionKey] = { supported: true, running: false, composing: false, waitingForUser: false };
-      await refreshAll();
+      await refreshAll().catch(showRecovery);
     } catch (err) {
+      if (selection !== id) return;
       alertBox.textContent = err.reason === 'QUOTA_EXHAUSTED' ? t('quotaExhaustedGuard') : err.message;
       alertBox.classList.remove('hidden');
+    } finally {
+      if (selection === id) {
+        sending = false;
+        renderStage();
+      }
     }
   }
 
@@ -925,14 +1200,16 @@
     const modelSelect = document.getElementById('start-model-select');
     document.getElementById('start-error').classList.add('hidden');
 
-    const startable = state.accounts.filter((a) => a.provider !== 'groq');
+    const startable = state.accounts.filter((a) => companion ? a.provider === 'cursor_cloud' : a.provider !== 'groq');
     acctSelect.innerHTML = startable.map((a) => `
       <option value="${escapeHTML(a.accountId)}" ${a.accountId === state.selectedAccount ? 'selected' : ''}>
         ${escapeHTML(accountName(a))} (${escapeHTML(providerConnection(a.provider))})
       </option>
     `).join('');
 
+    cursorTask.options();
     const syncModels = () => {
+      cursorTask.reset();
       const acct = state.accounts.find((a) => a.accountId === acctSelect.value);
       const models = (acct && acct.availableModels) || [];
       if (models.length > 0) {
@@ -947,12 +1224,37 @@
     modal.classList.remove('hidden');
   }
 
+  function reviewAccess(accountId) {
+    const list = state.sessions.filter(s => !accountId || s.accountId === accountId);
+    const body = byId('inspector-body');
+    body.replaceChildren();
+    if (!list.length) body.textContent = t('empty');
+    for (const thread of list) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-secondary';
+      button.textContent = label(thread);
+      button.onclick = () => {
+        const s = state.sessions.find(item => item.sessionKey === thread.sessionKey && item.accountId === thread.accountId);
+        if (s) openInspectorModal(state.accounts.find(a => a.accountId === s.accountId), s,
+          state.liveBySession[s.sessionKey] || {}, activeLeaseForSession(s.sessionKey, s.accountId));
+      };
+      body.append(button);
+    }
+    byId('modal-inspector').classList.remove('hidden');
+    (body.firstElementChild || byId('modal-inspector-close')).focus();
+  }
+
   function openInspectorModal(acct, sess, live, lease) {
     const modal = document.getElementById('modal-inspector');
     const body = document.getElementById('inspector-body');
+    const canGrant = acct?.assistantControl === 'follow';
     const isBrowser = ['gemini_tasks', 'claude_duet', 'dots', 'muse'].includes(sess.provider);
 
     body.innerHTML = `
+      <strong>${escapeHTML(label(sess))}</strong>
+      <p>${lease ? escapeHTML(stamp(lease.expiresAt)) : escapeHTML(t('scope'))}</p>
+      ${!canGrant && !lease ? escapeHTML(t('follow')) : ''}
       <div class="inspector-grid">
         <div class="inspector-box">
           <h4>${state.lang === 'zh' ? '连接与防风控通道' : 'Channel & Browser Gate'}</h4>
@@ -974,17 +1276,23 @@
         </div>
       </div>
       <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:6px;">
+        <button id="cancel-access" type="button" class="btn btn-secondary">${escapeHTML(t('btnCancel'))}</button>
         ${lease
           ? `<button id="btn-revoke-lease" class="btn btn-secondary" type="button">${escapeHTML(t('revokeLeaseBtn'))}</button>`
-          : `<button id="btn-grant-lease" class="btn btn-primary" type="button">${escapeHTML(t('grantLeaseBtn'))}</button>`}
+          : `<button id="btn-grant-lease" ${canGrant ? "" : "disabled"} class="btn btn-primary" type="button">${escapeHTML(t('grantLeaseBtn'))}</button>`}
       </div>
     `;
 
+    byId('cancel-access').onclick = () => modal.classList.add('hidden');
     const grantBtn = document.getElementById('btn-grant-lease');
     if (grantBtn) {
       grantBtn.addEventListener('click', async () => {
         try {
-          await rpc('club.accounts.update', { account_id: acct.accountId, assistant_control: 'follow' });
+          const current = state.accounts.find(a => a.accountId === acct.accountId);
+          if (current?.assistantControl !== 'follow' ||
+              !state.sessions.some(s => s.sessionKey === sess.sessionKey && s.accountId === acct.accountId)) {
+            throw new Error(t('follow'));
+          }
           await rpc('club.leases.grant', {
             account_id: acct.accountId,
             session_key: sess.sessionKey,
@@ -1012,6 +1320,7 @@
       });
     }
     modal.classList.remove('hidden');
+    byId('modal-inspector-close').focus();
   }
 
   function showAuthModal() {
@@ -1026,11 +1335,10 @@
 
   async function connectEventStream() {
     try {
-      const resp = await fetch(`/v1/spaces/${encodeURIComponent(state.space)}/events`, {
-        headers: headers()
-      });
-      if (!resp.ok || !resp.body) return;
+      const resp = await standalone.events(state.space, headers());
+      if (!resp.ok || !resp.body) throw new Error(t('offline'));
       document.getElementById('sse-indicator').classList.add('online');
+      renderI18nStatic();
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
@@ -1043,16 +1351,102 @@
           const chunk = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
           if (chunk.includes('event: agentsrc.updated')) {
-            await refreshAll().catch(() => {});
+            await refreshAll().catch(showRecovery);
           }
         }
       }
     } catch (_) {
-      document.getElementById('sse-indicator').classList.remove('online');
+      // A dropped connection and EOF share the same retry path.
+    } finally {
+      byId('sse-indicator').classList.remove('online');
+      byId('sse-label').textContent = t('offline');
+      showRecovery();
     }
   }
 
+  function showRecovery() {
+    if (!locked) byId('recovery').classList.remove('hidden');
+  }
+
   function bindEvents() {
+    byId('reload-groups').onclick = () => refreshAll().catch(showRecovery);
+    byId('retry').onclick = async () => {
+      if (!byId('sse-indicator').classList.contains('online')) {
+        window.location.reload();
+        return;
+      }
+      await refreshAll().catch(showRecovery);
+    };
+    byId('back-list').onclick = () => byId('view-hub').classList.remove('reading');
+    byId('account-picker').onchange = event => pickAccount(event.target.value || null);
+    byId('composer-model-select').onchange = event => {
+      state.selectedModel = event.target.value;
+      state.pendingClientId = null;
+    };
+    byId('composer-input').oninput = () => { state.pendingClientId = null; };
+    byId('recipient').onchange = event => {
+      recipient = event.target.value;
+      state.pendingClientId = null;
+      state.selectedModel = '';
+      byId('composer-input').value = '';
+      byId('composer-alert').classList.add('hidden');
+      renderStage();
+    };
+    const dialog = byId('group-picker');
+
+    const checked = () => Array.from(dialog.querySelectorAll('input:checked'), el => candidates[Number(el.value)]);
+    dialog.oninput = () => {
+      const n = checked().length;
+      byId('create-room').disabled = n < 2 || n > 32;
+    };
+    byId('new-group').onclick = () => {
+      byId('group-name').value = '';
+      candidates = state.sessions.filter(s => s.canSend && (!state.selectedAccount || state.selectedAccount === s.accountId));
+      byId('members').innerHTML = candidates.map((s,i) =>
+        `<label><input type="checkbox" value="${i}"> ${escapeHTML(label(s))}</label>`).join('') || t('empty');
+      dialog.oninput();
+      dialog.showModal();
+    };
+    dialog.querySelector('[value=cancel]').onclick = () => dialog.close();
+    dialog.onsubmit = event => event.preventDefault();
+    byId('create-room').onclick = async event => {
+      event.preventDefault();
+      const threads = checked();
+      if (threads.length < 2 || threads.length > 32) return;
+      const epoch = generation;
+      dialog.close();
+      try {
+        const created = await groups.create(uuid(), threads, byId('group-name').value.trim());
+        if (epoch !== generation) return;
+        state.selectedAccount = null;
+        state.sessionFilter = 'all';
+        byId('search-clear').click();
+        await refreshAll();
+        const group = rooms.find(g => g.group_id === created.group_id);
+        if (epoch === generation && group) await selectSession(null, true, group);
+      } catch (_) { showRecovery(); }
+    };
+    const drop = byId('preview');
+    drop.onclick = () => reviewAccess(state.selectedAccount);
+    drop.ondragover = event => event.preventDefault();
+    drop.ondrop = event => {
+      event.preventDefault();
+      const account = event.dataTransfer.getData('application/x-ensemble-account');
+      if (account && state.accounts.some(a => a.accountId === account)) return reviewAccess(account);
+      const key = event.dataTransfer.getData('application/x-ensemble-chat');
+      const s = filteredSessions().find(s => s.sessionKey === key);
+      if (s) openInspectorModal(state.accounts.find(a => a.accountId === s.accountId), s,
+        state.liveBySession[key] || {}, activeLeaseForSession(key, s.accountId));
+    };
+    document.addEventListener('error', event => {
+      const img = event.target;
+      if (img instanceof HTMLImageElement && !companion && standalone.isTile(img)) {
+        const fallback = document.createElement('span');
+        fallback.className = 'fallback';
+        fallback.textContent = decodeURIComponent(img.src.split('/').pop()).slice(0,1).toUpperCase();
+        img.replaceWith(fallback);
+      }
+    }, true);
     document.getElementById('tab-hub').addEventListener('click', () => {
       state.view = 'hub';
       renderAll();
@@ -1078,7 +1472,7 @@
 
     const searchInput = document.getElementById('search-input');
     const clearBtn = document.getElementById('search-clear');
-    let searchTimer = null;
+
     searchInput.addEventListener('input', () => {
       clearTimeout(searchTimer);
       const q = searchInput.value.trim();
@@ -1092,12 +1486,14 @@
         }
         try {
           const res = await rpc('agentsrc.search', { q });
+          if (searchInput.value.trim() !== q) return;
           state.searchHits = res.hits || [];
           renderSessionPane();
         } catch (_) {}
       }, 180);
     });
     clearBtn.addEventListener('click', () => {
+      clearTimeout(searchTimer);
       searchInput.value = '';
       clearBtn.classList.add('hidden');
       state.searchQuery = '';
@@ -1112,7 +1508,7 @@
 
     document.getElementById('btn-send').addEventListener('click', () => sendMessage(null));
     document.getElementById('composer-input').addEventListener('keydown', (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      if (!companion && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         sendMessage(null);
       }
@@ -1120,13 +1516,17 @@
 
     document.getElementById('btn-new-task').addEventListener('click', openNewTaskModal);
     document.getElementById('modal-start-close').addEventListener('click', () => {
+      cursorTask.reset();
       document.getElementById('modal-start').classList.add('hidden');
     });
     document.getElementById('modal-start-cancel').addEventListener('click', () => {
+      cursorTask.reset();
       document.getElementById('modal-start').classList.add('hidden');
     });
     document.getElementById('modal-start-submit').addEventListener('click', async () => {
+      if (byId('modal-start-submit').disabled) return;
       const accountId = document.getElementById('start-account-select').value;
+      if (!state.accounts.some(a => a.accountId === accountId)) return;
       const title = document.getElementById('start-title-input').value.trim();
       const text = document.getElementById('start-text-input').value.trim();
       const modelField = document.getElementById('start-model-field');
@@ -1140,18 +1540,23 @@
         return;
       }
       try {
-        const created = await rpc('club.sessions.start', {
+        const params = {
           account_id: accountId,
           title: title || undefined,
           text,
           model: model || undefined
-        });
+        };
+        const created = cursorTask.active() ? await cursorTask.start(params) :
+          companion ? null : await rpc('club.sessions.start', params);
+        if (!created) return;
+        cursorTask.reset();
         document.getElementById('modal-start').classList.add('hidden');
         document.getElementById('start-title-input').value = '';
         document.getElementById('start-text-input').value = '';
         state.view = 'hub';
         state.selectedAccount = null;
-        state.selectedSessionKey = created.sessionKey;
+        resetSelection(created.sessionKey);
+        byId('view-hub').classList.add('reading');
         desktop.sync(state);
         await refreshAll();
       } catch (err) {
@@ -1173,6 +1578,7 @@
         window.location.assign('/?' + qs.toString());
         return;
       }
+      clearOwner();
       state.token = tok;
       sessionStorage.setItem('ensemble_token', tok);
       try {
@@ -1214,7 +1620,19 @@
     bindEvents();
     renderI18nStatic();
     try {
-      const metaResp = await fetch('/v1/web/meta');
+      if (companion) {
+        if (!guest?.data?.query || !guest?.actions?.invoke) return lockGuest();
+        document.body.classList.add('companion');
+        byId('version-label').textContent = 'Persona';
+        unsubscribe = guest.events?.subscribe('ui.invalidate', () => {
+          clearOwner();
+          refreshAll().catch(lockGuest);
+        });
+        await refreshAll();
+        return;
+      }
+      const metaResp = await standalone.meta();
+      if (!metaResp.ok) throw new Error(t("offline"));
       if (metaResp.ok) {
         const meta = await metaResp.json();
         state.space = meta.space || 'default';
@@ -1224,6 +1642,7 @@
           document.getElementById('version-label').textContent = 'v' + state.version.replace(/^v/, '');
         }
         document.getElementById('demo-badge').classList.toggle('hidden', !state.demo);
+        byId("mobile-demo").classList.toggle("hidden", !state.demo);
         state.localKey = Boolean(meta.localKeyRequired);
         if (state.localKey && !meta.localKeyOK) {
           showAuthModal();
@@ -1240,6 +1659,7 @@
         const q = qs.get('session').toLowerCase();
         const found = state.sessions.find((s) => s.sessionKey.toLowerCase().includes(q) || (s.title || '').toLowerCase().includes(q));
         if (found) {
+          byId('view-hub').classList.add('reading');
           await selectSession(found.sessionKey, false);
         }
       }
@@ -1255,7 +1675,7 @@
         }
       }
       connectEventStream();
-    } catch (_) {}
+    } catch (_) { showRecovery(); }
   }
 
   init();

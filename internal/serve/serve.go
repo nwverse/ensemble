@@ -34,6 +34,7 @@ import (
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/web"
+	"github.com/nwverse/ensemble/internal/web/cursorflow"
 )
 
 // maxBody is the largest request body taken.
@@ -57,7 +58,8 @@ type Options struct {
 
 // Server answers club's protocol over HTTP (and optionally serves the standalone Web Hub).
 type Server struct {
-	club *core.Club
+	cursor *cursorflow.Flow
+	club   *core.Club
 	// tokens, when set, are required on every protocol request; nil trusts unix socket callers (and loopback Web UI when web is true).
 	tokens    *Tokens
 	web       bool
@@ -82,6 +84,9 @@ func NewWithOptions(club *core.Club, opts Options) *Server {
 		demo:      opts.Demo,
 		space:     cmp.Or(strings.TrimSpace(opts.Space), core.DefaultSpace),
 		heartbeat: 25 * time.Second,
+	}
+	if s.web && !s.demo {
+		s.cursor = cursorflow.New(club, s.space, func(context.Context, string, json.RawMessage) error { return nil }) // admin checked on each RPC
 	}
 	if s.tokens == nil && s.web {
 		s.localKey = newLocalKey(cmp.Or(strings.TrimSpace(opts.LocalKey), NewLocalKey()))
@@ -208,7 +213,22 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 		// readers (the assistant runtime's ServeClient) never send the header, so their scans open no browser tab.
 		ctx = core.WithUserFacing(ctx)
 	}
-	res, err := s.club.Call(ctx, r.PathValue("space"), req.Method, req.Params)
+	if _, group := core.GroupMethod(req.Method); group && r.PathValue("space") != s.space {
+		writeJSON(w, http.StatusForbidden, rpcResponse{Error: &protocol.Error{Code: "forbidden", Message: "group outside the configured owner space"}})
+		return
+	}
+	var res any
+	var err error
+	if strings.HasPrefix(req.Method, "club.cursor.") {
+		if s.cursor == nil || r.PathValue("space") != s.space || r.Header.Get(webCSRFHeader) != "1" || (r.TLS == nil && !(isDirectLoopback(r) && isLoopbackHost(r.Host))) {
+			writeJSON(w, http.StatusForbidden, rpcResponse{Error: protocol.Unsupported("Cursor Web requires the configured secure owner space")})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		res, err = s.cursor.Call(ctx, req.Method, req.Params)
+	} else {
+		res, err = s.club.Call(ctx, r.PathValue("space"), req.Method, req.Params)
+	}
 	if err != nil {
 		var pe *protocol.Error
 		if !errors.As(err, &pe) {

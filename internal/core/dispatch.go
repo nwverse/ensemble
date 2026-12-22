@@ -21,6 +21,13 @@ func (c *Club) Call(ctx context.Context, space, method string, params json.RawMe
 	if ns != protocol.AgentSourceNamespace && ns != protocol.ClubNamespace {
 		return nil, protocol.Unsupported("unknown method " + method)
 	}
+	if _, ok := GroupMethod(method); ok {
+		s, err := c.Space(ctx, space)
+		if err != nil {
+			return nil, err
+		}
+		return s.groupCall(ctx, method, params)
+	}
 	if ns == protocol.ClubNamespace && !slices.Contains(clubMethods, method) {
 		return nil, protocol.Unsupported("unknown method " + method)
 	}
