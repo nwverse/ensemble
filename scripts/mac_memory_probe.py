@@ -31,7 +31,7 @@ def output(*cmd):
 
 
 def processes(owners):
-    # rusage_info_v2 starts with a UUID and 8 uint64 fields through start time.
+    # rusage_info_v2 starts with a UUID and 9 uint64 fields through start time.
     lib = ct.CDLL('/usr/lib/libproc.dylib')
     for line in output('/bin/ps', '-axo', 'pid=,comm=').splitlines():
         pid, command = line.strip().split(None, 1)
@@ -48,12 +48,12 @@ def processes(owners):
         if lib.proc_pid_rusage(int(pid), 2, ct.byref(data)):
             yield dict(pid=int(pid), group=group, unavailable=True)
             continue
-        key = f'{pid}:{data[9]}'
+        key = f'{pid}:{data[10]}'
         label = owners.get(key)
         if group == 'renderer-unknown' and label in (
                 'persona', 'ensemble', 'shared', 'provider', 'other'):
             group = 'renderer-' + label
-        yield dict(key=key, group=group, physical_bytes=data[8])
+        yield dict(key=key, group=group, physical_bytes=data[9])
 
 
 def disk_cache(directory):
