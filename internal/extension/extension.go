@@ -311,7 +311,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			}
 			return map[string]any{"connectors": m.Contributes.Connectors}, nil
 		},
-		UI: map[string]ext.Page{HomeUI: page, HomeCardUI: page, AccountsUI: page, InboxItemUI: in.itemPage()},
+		UI: map[string]ext.Page{
+			inboxID: inboxPage(club, &hubPtr),
+			HomeUI:  page, HomeCardUI: page, AccountsUI: page, InboxItemUI: in.itemPage()},
 		Namespaces: map[string]ext.Handler{
 			// The interactive WebShell (terminal_sessions, webshell_pty.go): the hub calls it only for a session the
 			// owner confirmed on a full device.

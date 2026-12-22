@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/nwverse/ensemble/internal/protocol"
@@ -23,6 +24,7 @@ type GroupMember struct {
 }
 type Group struct {
 	ID      string        `json:"group_id"`
+	Name    string        `json:"name,omitempty"`
 	Members []GroupMember `json:"members"`
 	Tasks   []string      `json:"task_ids"`
 }
@@ -77,6 +79,7 @@ func (s *Space) groupCall(ctx context.Context, method string, raw json.RawMessag
 	op := strings.TrimPrefix(method, groupPrefix)
 	var p struct {
 		Group       string        `json:"group_id"`
+		Name        string        `json:"name,omitempty"`
 		Members     []GroupMember `json:"members"`
 		ID          string        `json:"task_id"`
 		Recipient   GroupMember   `json:"recipient"`
@@ -113,6 +116,10 @@ func (s *Space) groupCall(ctx context.Context, method string, raw json.RawMessag
 	missing := protocol.NotFound("group or task unavailable")
 	conflict := protocol.Conflict("group or task changed")
 	if op == "create" {
+		if strings.IndexFunc(p.Name, unicode.IsControl) >= 0 || len([]rune(p.Name)) > 80 {
+			return nil, badInput("expected group name up to 80 printable characters")
+		}
+		p.Name = strings.TrimSpace(p.Name)
 		if len(p.Members) < 2 || len(p.Members) > 32 {
 			return nil, badInput("expected 2 to 32 members")
 		}
@@ -124,12 +131,12 @@ func (s *Space) groupCall(ctx context.Context, method string, raw json.RawMessag
 			seen[m.Session] = true
 		}
 		if i >= 0 {
-			if !slices.Equal(p.Members, groups[i].Members) {
+			if groups[i].Name != p.Name || !slices.Equal(p.Members, groups[i].Members) {
 				return nil, conflict
 			}
 			return groups[i], nil
 		}
-		g := Group{ID: p.Group, Members: p.Members, Tasks: []string{}}
+		g := Group{ID: p.Group, Name: p.Name, Members: p.Members, Tasks: []string{}}
 		return g, s.groupSave(ctx, groupIndex, append(groups, g))
 	}
 	if i < 0 {

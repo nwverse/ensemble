@@ -35,10 +35,19 @@ module.exports = snapshot;
 if (require.main===module) {
   const dest = process.argv[2];
   if (!dest) throw Error('Provide a new staging directory');
-  fs.mkdirSync(dest);
+  const packaging = process.argv[3] === '--package';
+  if (!packaging) fs.mkdirSync(dest);
   const page=path.join(dest,'web/privileged/ensemble-inbox');
   fs.mkdirSync(path.join(page,'assets'),{recursive:true});
   const {files,manifest}=snapshot();
   for (const [file,body] of files) fs.writeFileSync(path.join(page,file),body,{flag:'wx'});
-  fs.writeFileSync(path.join(dest,'web_bundle.json'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx'});
+  if (packaging) {
+    const spec = JSON.parse(fs.readFileSync(path.join(dest,'persona-extension.json'),'utf8'));
+    const ui = spec.contributes.ui;
+    if (ui.some(item=>item.id==='ensemble-inbox')) throw Error('Duplicate inbox');
+    ui.push({id:'ensemble-inbox',placement:'nav_page',title:'Ensemble',fallback_ui:'home',web_bundle:manifest});
+    for (const file of ['persona-extension.json','persona-plugin.json']) {
+      fs.writeFileSync(path.join(dest,file),JSON.stringify(spec,null,2)+'\n');
+    }
+  } else fs.writeFileSync(path.join(dest,'web_bundle.json'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx'});
 }

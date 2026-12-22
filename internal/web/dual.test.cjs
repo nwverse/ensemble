@@ -94,7 +94,7 @@ async function harness(t) {
   return {mount,calls,errors,host,restart:async()=>{await host.stop();host=await start();return host;}};
 }
 
-test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:150000}, async t => {
+for (const size of [320,390,1440]) test('same inbox with isolated SQLite stores and a live SDK bundle at '+size, {timeout:150000}, async t => {
   const h=await harness(t);
   const {mount,calls,errors}=h;
   let host=h.host;
@@ -103,10 +103,13 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
     assert.equal(await root.locator('#rooms button').count(),0);
     const main = root.locator('.sess-item[data-session-key]').filter({hasText:'main'}).first();
     await main.click();
-    await el('#composer-input').fill('Private direct chat');
+    await el('#composer-input').fill('Private direct chat '+content);
     await el('#btn-send').click();
     await el('.msg-row.assistant').waitFor();
+    if (await el('#back-list').isVisible()) await el('#back-list').click();
     await el('#new-group').click();
+    assert(await el('#group-picker').evaluate(d=>d.scrollWidth<=d.clientWidth && d.getBoundingClientRect().right<=innerWidth));
+    await el('#group-name').fill('Team <'+content+'>');
     const boxes=root.locator('#members input');
     assert.equal(await boxes.count(),2);
     await boxes.nth(0).check();
@@ -138,7 +141,13 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
   }
   async function check(owner,width,content,excluded) {
     const {page,el,root}=await mount(owner,width);
+    assert((await el('#rooms button').innerText()).includes('Team <'+content+'>'));
+    await root.locator('.sess-item[data-session-key]').filter({hasText:'main'}).first().click();
+    await root.getByText('Private direct chat '+content,{exact:true}).first().waitFor();
+    assert(!(await el('#message-stream').innerText()).includes(excluded));
+    if (await el('#back-list').isVisible()) await el('#back-list').click();
     await el('#rooms button').click();
+    assert(await el('body').evaluate(b=>b.scrollWidth<=window.innerWidth));
     await el('.msg-row.assistant').waitFor();
     const history=await el('#message-stream').innerText();
     assert(history.includes(content) && !history.includes(excluded));
@@ -146,8 +155,8 @@ test('same inbox with isolated SQLite stores and a live SDK bundle', {timeout:15
     assert(history.includes('revoked'));
     return {page,el};
   }
-  await exercise(null,1440,'Local only');
-  await exercise('one',1440,'Host only');
+  await exercise(null,size,'Local only');
+  await exercise('one',size,'Host only');
   const {data:owned}=await host.call({owner:'one',kind:'query',name:'club.groups.list',params:{}});
   assert.equal(owned.length,1);
   const foreign = await host.call({owner:'two',kind:'query',name:'club.groups.status',params:{

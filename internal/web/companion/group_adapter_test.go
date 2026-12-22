@@ -1,4 +1,4 @@
-package extension
+package companion
 
 import (
 	"context"
@@ -52,7 +52,10 @@ func TestGroupBundleOwnerIsolation(t *testing.T) {
 		}
 		return task
 	}
-	action("create", args{"group_id": group, "members": members}, true)
+	action("create", args{"group_id": group, "members": members, "name": "bad\nname"}, false)
+	action("create", args{"group_id": group, "members": members, "name": " Team "}, true)
+	action("create", args{"group_id": group, "members": members, "name": "Team"}, true)
+	action("create", args{"group_id": group, "members": members, "name": "Other"}, false)
 	task := action("propose", args{"group_id": group, "task_id": id, "recipient": members[1], "text": "synthetic"}, true)
 	key := args{"group_id": group, "task_id": id, "fingerprint": task.Fingerprint}
 	action("approve", key, true)

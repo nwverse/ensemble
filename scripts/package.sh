@@ -22,12 +22,16 @@ out=dist/$id
 rm -rf "$out" "dist/$id-$version.tar.gz" "dist/$id-$version.tar.gz.sha256" "dist/$id.tar.gz" "dist/$id.tar.gz.sha256"
 mkdir -p "$out/bin"
 cp persona-extension.json "$out/persona-extension.json"
-cp persona-extension.json "$out/persona-plugin.json"
+node internal/web/companion/build.cjs "$out" --package
+# Embed exactly the manifest shipped in the archive, without editing the checkout.
+overlay=$(mktemp)
+trap 'rm -f "$overlay"' EXIT
+python3 -I -c 'import json,sys,os; print(json.dumps({"Replace":{os.path.abspath("persona-extension.json"):os.path.abspath(sys.argv[1])}}))' "$out/persona-extension.json" > "$overlay"
 
 python3 -I -c 'import json,sys;[print(k, v) for k, v in json.load(open(sys.argv[1]))["runtime"]["command"].items()]' persona-extension.json |
 while read -r plat path; do
   echo "build $plat -> $path"
-  CGO_ENABLED=0 GOOS=${plat%-*} GOARCH=${plat#*-} "$GO" build -trimpath -buildvcs=false -ldflags "$ldflags" \
+  CGO_ENABLED=0 GOOS=${plat%-*} GOARCH=${plat#*-} "$GO" build -overlay "$overlay" -trimpath -buildvcs=false -ldflags "$ldflags" \
     -o "$out/$path" ./cmd/personal-agent-club
 done
 

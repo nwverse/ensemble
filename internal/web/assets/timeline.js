@@ -35,7 +35,7 @@ async function readTimeline(adapter, threads) {
 }
 
 /** @typedef {{account_id:string,session_key:string}} Destination */
-/** @typedef {{group_id:string,members:Destination[],task_ids:string[]}} Room */
+/** @typedef {{group_id:string,name?:string,members:Destination[],task_ids:string[]}} Room */
 /** @typedef {{group_id:string,task_id:string,recipient:Destination,text:string,status:string,expires_at:number,fingerprint:string,result?:string}} Proposal */
 
 /** @param {(method:string,params:object)=>Promise<any>} rpc */
@@ -57,8 +57,8 @@ function createRoomAdapter(rpc) {
       return groups.map(group => resolve(group, sessions)).filter(Boolean).reverse();
     },
     /** @param {string} group_id @param {Thread[]} threads */
-    async create(group_id, threads) {
-      const group = await rpc('club.groups.create', {group_id, members:threads.map(destination)});
+    async create(group_id, threads, name='') {
+      const group = await rpc('club.groups.create', {group_id, name, members:threads.map(destination)});
       if (group.group_id !== group_id || group.members.length !== threads.length || !resolve(group, threads)) {
         throw Error('Unexpected group');
       }

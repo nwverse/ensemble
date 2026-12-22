@@ -466,7 +466,7 @@
     state.providers = statusRes.providers || [];
     state.sessions = sessions;
     rooms = nextRooms;
-    for (const group of rooms) group.title = t('groupTitle') + ' · ' + group.group_id.slice(0,8);
+    for (const group of rooms) group.title = group.name || (t('groupTitle') + ' · ' + group.group_id.slice(0,8));
     if (room) {
       const current = rooms.find(g => g.group_id === room.group_id);
       if (current) room = current;
@@ -1398,7 +1398,8 @@
       byId('create-room').disabled = n < 2 || n > 32;
     };
     byId('new-group').onclick = () => {
-      candidates = state.sessions.filter(s => s.canSend);
+      byId('group-name').value = '';
+      candidates = state.sessions.filter(s => s.canSend && (!state.selectedAccount || state.selectedAccount === s.accountId));
       byId('members').innerHTML = candidates.map((s,i) =>
         `<label><input type="checkbox" value="${i}"> ${escapeHTML(label(s))}</label>`).join('') || t('empty');
       dialog.oninput();
@@ -1413,7 +1414,7 @@
       const epoch = generation;
       dialog.close();
       try {
-        const created = await groups.create(uuid(), threads);
+        const created = await groups.create(uuid(), threads, byId('group-name').value.trim());
         if (epoch !== generation) return;
         state.selectedAccount = null;
         state.sessionFilter = 'all';

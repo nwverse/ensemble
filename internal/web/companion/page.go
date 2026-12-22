@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 
 	"github.com/nwverse/ensemble/internal/core"
-	"github.com/nwverse/ensemble/internal/extension"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/web/cursorflow"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -19,7 +18,7 @@ import (
 // unless the caller can see the full collection in that owner's default space.
 func Page(club *core.Club, authorize func(context.Context, string, json.RawMessage) error) ext.Page {
 	cursor := cursorflow.New(club, core.DefaultSpace, authorize)
-	groups := extension.GroupBundle(club, authorize)
+	groups := GroupBundle(club, authorize)
 	single := func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 		if authorize == nil {
 			return nil, protocol.Unsupported("owner authorization required")
