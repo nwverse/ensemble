@@ -1365,17 +1365,23 @@ func assistantSection(l lang, acct protocol.Account, control core.Control, confi
 		Items: items}
 }
 
+// autoRiskText is what the owner agrees to by turning on ControlAuto: the risk and the guards that stay. The account
+// page's second step and the two cards of a Persona conversation (entry_settings.go) say the same.
+func autoRiskText(l lang) string {
+	return l.t("风险与安全护栏说明：开启后，只有 Persona 里也明确允许自动确认，助手在这个账号里发消息、新开对话或打断时才不再每次问你。Persona 没允许时，你当面操作仍会手机确认；后台、定时或其他无人值守的写入会被拒绝。以下护栏全程生效：额度用完或对方限流时自动拦截、上一条消息未确认送达时暂停连发、单对话高频突发自动限流，且挂载或授权仓库仍每次强制手机确认，账号配对与权限管理仅限你自己操作。",
+		"Risk & safety guards: once on, the assistant skips the per-write phone question only if Persona also explicitly allows automatic confirmation. Without that setting, an attended action still asks on the phone; background, scheduled, or other unattended writes are refused. Guards stay active: sends pause when out of allowance or when a previous send is unconfirmed, per-chat burst limits prevent loops, repository mounts always require phone confirmation, and account management stays owner-only.")
+}
+
 // autoConfirmItems renders the explicit secondary confirmation card and buttons before saving ControlAuto.
 func autoConfirmItems(l lang) []wire.Component {
 	return []wire.Component{
 		{
-			Type:  "row",
-			Key:   "confirm-auto-card",
-			Icon:  "warning",
-			Title: l.t("确认开启「直接放行」？", "Turn on Auto (direct bypass)?"),
-			Subtitle: l.t("风险与安全护栏说明：开启后，只有 Persona 里也明确允许自动确认，助手在这个账号里发消息、新开对话或打断时才不再每次问你。Persona 没允许时，你当面操作仍会手机确认；后台、定时或其他无人值守的写入会被拒绝。以下护栏全程生效：额度用完或对方限流时自动拦截、上一条消息未确认送达时暂停连发、单对话高频突发自动限流，且挂载或授权仓库仍每次强制手机确认，账号配对与权限管理仅限你自己操作。",
-				"Risk & safety guards: once on, the assistant skips the per-write phone question only if Persona also explicitly allows automatic confirmation. Without that setting, an attended action still asks on the phone; background, scheduled, or other unattended writes are refused. Guards stay active: sends pause when out of allowance or when a previous send is unconfirmed, per-chat burst limits prevent loops, repository mounts always require phone confirmation, and account management stays owner-only."),
-			Badge: &wire.Badge{Text: l.t("需二次确认", "Confirm required"), Tone: wire.ToneCaution},
+			Type:     "row",
+			Key:      "confirm-auto-card",
+			Icon:     "warning",
+			Title:    l.t("确认开启「直接放行」？", "Turn on Auto (direct bypass)?"),
+			Subtitle: autoRiskText(l),
+			Badge:    &wire.Badge{Text: l.t("需二次确认", "Confirm required"), Tone: wire.ToneCaution},
 		},
 		{
 			Type:  "button",
