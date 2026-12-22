@@ -474,6 +474,7 @@ func (b *OrcaBackend) closeKey(ctx context.Context, key string) error {
 		return nil
 	}
 	var errs []error
+	var remaining []string
 	pages := []string{st.pageID}
 	for id := range st.extra {
 		pages = append(pages, id)
@@ -485,6 +486,27 @@ func (b *OrcaBackend) closeKey(ctx context.Context, key string) error {
 		if err := b.Client.Call(ctx, "browser.tabClose", map[string]any{"page": id}, nil); err != nil &&
 			!IsOrcaCode(err, "browser_tab_not_found") {
 			errs = append(errs, err)
+			remaining = append(remaining, id)
+		}
+	}
+	if len(remaining) != 0 {
+		// Keep the remote IDs that did not close, so a retry cannot mistake a leaked tab for an absent slot.
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		cur := b.slots[key]
+		if cur == nil {
+			st.pageID = remaining[0]
+			clear(st.extra)
+			cur = st
+			b.slots[key] = cur
+		}
+		if cur.extra == nil {
+			cur.extra = map[string]bool{}
+		}
+		for _, id := range remaining {
+			if id != cur.pageID {
+				cur.extra[id] = true
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -528,10 +550,13 @@ func (s *orcaSession) Finish(ctx context.Context, keep bool) error {
 	if keep {
 		return nil
 	}
+	if err := s.b.closeKey(ctx, s.key); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
-	return s.b.closeKey(ctx, s.key)
+	return nil
 }
 
 func (s *orcaSession) IsClosed() bool {
@@ -698,7 +723,7 @@ func (p *OrcaPage) BringToFront(ctx context.Context) error {
 // Close closes the tab.
 func (p *OrcaPage) Close(ctx context.Context) error {
 	err := p.call(ctx, "browser.tabClose", map[string]any{}, nil)
-	if p.onClose != nil {
+	if (err == nil || IsOrcaCode(err, "browser_tab_not_found")) && p.onClose != nil {
 		p.onClose()
 	}
 	if IsOrcaCode(err, "browser_tab_not_found") {

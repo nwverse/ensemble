@@ -22,6 +22,7 @@ var DefaultFollowUps = []time.Duration{4 * time.Second, 15 * time.Second, 45 * t
 
 // Options configure a Club.
 type Options struct {
+	StandaloneLifecycle bool
 	// Version is the program's version, reported by club.info.
 	Version string
 	// Registry holds the provider adapters (required).
@@ -78,6 +79,8 @@ const DefaultPollInterval = 60 * time.Second
 
 // Club is one club: its spaces and their events.
 type Club struct {
+	lifecycleMu  sync.Mutex
+	lifecycle    string
 	opts         Options
 	events       broker
 	browserGates *browserGates
@@ -192,6 +195,17 @@ func (c *Club) Space(ctx context.Context, name string) (*Space, error) {
 	if err != nil {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("open space %s: %w", name, err)
+	}
+	if name == DefaultSpace && c.opts.StandaloneLifecycle {
+		raw, _, e := st.Setting(ctx, lifecycleSetting)
+		if e != nil {
+			c.mu.Unlock()
+			return nil, e
+		}
+		if e = c.ApplyBrowserLifecycle(raw); e != nil {
+			c.mu.Unlock()
+			return nil, e
+		}
 	}
 	s := newSpace(name, c, st, v)
 	c.spaces[name] = s

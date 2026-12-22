@@ -177,8 +177,10 @@ if (typeof taskSpaces !== "undefined" && taskSpaces && typeof taskSpaces.useOrCr
   task = {
     finish: async (opts) => {
       const keep = opts && Array.isArray(opts.keep) ? opts.keep.length > 0 : Boolean(opts && opts.keep);
+      const result = await taskSpaces.complete(__slot, { keep });
+      if (result === false || result?.tabClosed === false || result?.ok === false) throw new Error("close unconfirmed");
       __closed = !keep;
-      await taskSpaces.complete(__slot, { keep });
+      return result;
     },
     __isClosed: () => __closed,
   };
@@ -188,8 +190,10 @@ if (typeof taskSpaces !== "undefined" && taskSpaces && typeof taskSpaces.useOrCr
   let __closed = false;
   task = {
     finish: async (opts) => {
+      const result = await __legacy.finish(opts || { keep: [] });
+      if (result === false || result?.tabClosed === false || result?.ok === false) throw new Error("close unconfirmed");
       __closed = !(opts && Array.isArray(opts.keep) && opts.keep.length > 0);
-      await __legacy.finish(opts || { keep: [] });
+      return result;
     },
     __isClosed: () => __closed,
   };
@@ -203,7 +207,7 @@ try {
 if (!task.__isClosed()) {
   try { __r.url = await __pacPage.url(); __r.title = await __pacPage.title(); } catch (e) {}
   if (%s) {
-    await task.finish({ keep: [] }).catch(() => {});
+    await task.finish({ keep: [] }).catch(() => { __r.error = "close unconfirmed"; });
   }
 }
 console.log(%q + JSON.stringify(__r));

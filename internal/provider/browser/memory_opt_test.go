@@ -83,8 +83,17 @@ func TestIdleTabReclamationAndGuards(t *testing.T) {
 		t.Fatalf("failed human-check tab exposed in IdleTabs: %+v", got)
 	}
 
-	// 5. Next healthy read clears reload/userOpen; after 90s idle CloseIdleTab closes the slot cleanly.
+	// 5. A healthy read clears reload, but not a user-owned Live Screen pin.
 	failErr = ""
+	if _, err := a.Verify(ctx, cred); err != nil {
+		t.Fatalf("Verify recovered owner: %v", err)
+	}
+	if got := a.IdleTabs(now.Add(2 * time.Minute)); len(got) != 0 {
+		t.Fatalf("owner tab offered after recovery: %+v", got)
+	}
+	// An independent, automation-owned slot remains eligible for routine expiration.
+	ownerCred := cred
+	cred = EncodeCredential(Credential{MachineID: "mac-automation", Backend: "ego"})
 	if _, err := a.Verify(ctx, cred); err != nil {
 		t.Fatalf("Verify recovered: %v", err)
 	}
@@ -102,6 +111,7 @@ func TestIdleTabReclamationAndGuards(t *testing.T) {
 
 	// 6. ForgetCredential prunes adapter metadata cleanly.
 	a.ForgetCredential(cred)
+	a.ForgetCredential(ownerCred)
 	a.authUserMu.Lock()
 	auLen := len(a.authUsers)
 	a.authUserMu.Unlock()

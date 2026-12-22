@@ -577,6 +577,13 @@ func TestOrcaDriverRunsSiteScriptsAndClosesIdleTabsInGo(t *testing.T) {
 	if acct.Alias != "Title of https://example.test/app" || acct.ExternalAccountID != "test_site:"+OrcaMachineID {
 		t.Fatalf("account = %+v", acct)
 	}
+	if f.tabCount() != 0 {
+		t.Fatal("extreme mode left an Orca tab open")
+	}
+	a.SetTabIdle(30 * time.Second)
+	if _, err = a.Verify(ctx, cred); err != nil {
+		t.Fatal(err)
+	}
 	if f.tabCount() != 1 {
 		t.Fatalf("tabs = %d", f.tabCount())
 	}

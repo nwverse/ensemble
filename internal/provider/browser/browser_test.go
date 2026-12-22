@@ -46,7 +46,7 @@ func TestGenericSiteVerifyListReadSend(t *testing.T) {
 		name: "ego",
 		answer: func(req RunRequest) (RunResult, error) {
 			switch {
-			case strings.Contains(req.Script, "signedOut"):
+			case strings.Contains(req.Script, "signedOut") && !strings.Contains(req.Script, "messages: msgs"):
 				return RunResult{Backend: "ego", Output: "[notice] ok\n" + `{"url":"https://agent.example/","title":"Agent","signedOut":false,"composer":true}`}, nil
 			case strings.Contains(req.Script, "messages: msgs"):
 				return RunResult{Backend: "ego", Output: `{"messages":[{"id":"m1","role":"user","text":"ping"},{"id":"m2","role":"assistant","text":"pong"}]}`}, nil
@@ -490,6 +490,7 @@ func TestDriverErrorClassificationAndCleanGeminiAlias(t *testing.T) {
 }
 
 func TestSlotAutoRotatesOnWedgedEgoBrowserNoResult(t *testing.T) {
+	t.Setenv(EnvTabIdle, "30s") // warm reuse mode
 	ctx := context.Background()
 	auth1 := 1
 	cred := EncodeCredential(Credential{MachineID: "mac-1", Backend: "ego", AccountEmail: "rowan@example.com", AuthUser: &auth1})

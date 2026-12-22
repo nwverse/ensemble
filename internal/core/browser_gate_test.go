@@ -600,3 +600,46 @@ func TestSQLiteJoinTimeoutBrowserBusyAndBackgroundPreservesHumanCheck(t *testing
 		t.Fatalf("background BROWSER_BUSY overwrote HUMAN_CHECK: %+v (%v)", got, err)
 	}
 }
+
+func TestGeminiMaxSavingsSameAccountGapDoesNotBlockForeground(t *testing.T) {
+	ctx := context.Background()
+	g := newBrowserGates(time.Hour, time.Now)
+	release, err := g.acquireOp(ctx, "mac", "gem", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	g.mu.Lock()
+	m := g.machineLocked("mac")
+	if g.staggerRemainingLocked(m, "gem", false) != 0 || g.staggerRemainingLocked(m, "gem", true) <= 0 {
+		g.mu.Unlock()
+		t.Fatal("same-account gap must affect only extreme mode")
+	}
+	g.mu.Unlock()
+	done := make(chan error, 1)
+	bg, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		release, err := g.acquireBGSync(bg, "mac", "gem", true)
+		if release != nil {
+			release()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("same-account background reopened without a gap: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	fg, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	release, err = g.acquireOp(fg, "mac", "gem", true)
+	if err != nil {
+		t.Fatalf("foreground blocked behind background reopen budget: %v", err)
+	}
+	release()
+	cancel()
+	if err := <-done; err != context.Canceled {
+		t.Fatalf("background cleanup: %v", err)
+	}
+}

@@ -87,8 +87,8 @@ type Config struct {
 	// GeminiAppHelper is the absolute path of the Gemini.app accessibility helper (gemini_app, macOS only); the
 	// environment's PERSONAL_AGENT_CLUB_GEMINI_APP, when set, wins (geminiAppFromSettings).
 	GeminiAppHelper string `json:"gemini_app_helper"`
-	// BrowserTabIdle is how long a browser tab may sit unused before it is closed: "0s" right after each read, "30s"
-	// (the default), "90s" the warm reuse of before. PERSONAL_AGENT_CLUB_TAB_IDLE, when set, wins.
+	// BrowserTabIdle is "auto" by default (global extreme memory saver).
+	// An explicit 0s / 30s / 90s keeps the existing policy override; PERSONAL_AGENT_CLUB_TAB_IDLE wins.
 	BrowserTabIdle string `json:"browser_tab_idle"`
 }
 
@@ -101,18 +101,8 @@ func (c Config) syncPolicy(club *core.Club) {
 	}
 	club.SetBrowserPollInterval(d)
 	club.SetLazySessionSync(c.LazySessionSync == nil || *c.LazySessionSync)
-	if _, env := browser.TabIdleFromEnv(); env {
-		return
-	}
-	idle, err := browser.ParseTabIdle(c.BrowserTabIdle)
-	if err != nil {
+	if err := club.ApplyBrowserLifecycle(c.BrowserTabIdle); err != nil {
 		slog.Warn("browser_tab_idle ignored", "err", err)
-		idle = browser.DefaultTabIdle
-	}
-	for _, ad := range club.Registry().Adapters() {
-		if b, ok := ad.(interface{ SetTabIdle(time.Duration) }); ok {
-			b.SetTabIdle(idle)
-		}
 	}
 }
 

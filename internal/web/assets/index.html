@@ -148,6 +148,16 @@
       <div class="fleet-container">
         <section class="fleet-hero-banner" id="fleet-summary-banner"></section>
         <section id="health"></section>
+        <section class="memory-policy">
+          <label for="browser-idle" data-i18n="memoryTitle">浏览器标签页空闲策略</label>
+          <select id="browser-idle" disabled>
+            <option value="auto" data-i18n="memoryAuto">默认（极致省内存）</option>
+            <option value="0s" data-i18n="memoryMax">极致省内存</option>
+            <option value="30s">30 s</option><option value="90s">90 s</option>
+          </select>
+          <span id="memory-status" role="status"></span>
+          <p data-i18n="memoryHelp"></p>
+        </section>
         <section class="fleet-cards-grid" id="fleet-cards-grid"></section>
       </div>
     </main>

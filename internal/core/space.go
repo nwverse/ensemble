@@ -52,6 +52,7 @@ type Space struct {
 	modelsMu       sync.Mutex
 	syncing        map[string]*flight[struct{}]
 	bgSyncing      map[string]bool
+	pollFailures   map[string]pollFailure
 	refreshing     map[string]*flight[string]
 	historySends   map[string]*historySend
 	fetchedAt      map[string]int64
@@ -699,12 +700,27 @@ func (s *Space) dispatchWithModel(ctx context.Context, row store.Outbox, sess st
 		}
 		return row
 	}
+	ctx = provider.WithBrowserCheckpoint(ctx)
 	status, code := s.attempt(ctx, claimed, sess, model)
 	if err := s.store.SettleOutbox(ctx, claimed.ClientID, status, code, s.now()); err != nil {
 		s.log().Warn("settle outbox failed", "space", s.name, "err", err)
+	} else if status == protocol.LocalSent && strings.TrimSpace(sess.ExternalID) != "" && sess.SessionKey == claimed.SessionKey {
+		s.closeBrowserAfterCheckpoint(ctx, adapter, sess.AccountID)
 	}
 	claimed.Status, claimed.LastError = status, code
 	return claimed
+}
+
+func (s *Space) closeBrowserAfterCheckpoint(ctx context.Context, adapter provider.Adapter, account string) {
+	b, ok := adapter.(interface{ CloseAfterCheckpoint(context.Context, string) })
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if cred, found, err := s.vault.Get(ctx, account); found && err == nil {
+		_ = s.withBrowserOp(ctx, adapter, cred, account, true, func() error { b.CloseAfterCheckpoint(ctx, cred); return nil })
+	}
 }
 
 // attempt is one send at the provider: sent, unconfirmed or failed, and an error code.
@@ -878,7 +894,24 @@ func storeMessages(key string, in []provider.RemoteMessage, firstSeenMs int64) [
 // followUp reads the session again at the follow-up delays, to pick up the agent's answer.
 func (s *Space) followUp(sess store.Session) {
 	for _, d := range s.club.opts.FollowUps {
-		s.club.after(d, func() { s.sync(s.club.ctx, sess.AccountID, sess.SessionKey) })
+		if sess.Provider != "gemini_tasks" && sess.Provider != "gemini_agent" {
+			s.club.after(d, func() { s.sync(s.club.ctx, sess.AccountID, sess.SessionKey) })
+			continue
+		}
+		delay := d
+		// Deterministic, bounded spread avoids a burst of Gemini tab opens without changing short test/operator timers.
+		if d >= 4*time.Second {
+			var key uint32 = 2166136261
+			for i := range len(sess.SessionKey) {
+				key = (key ^ uint32(sess.SessionKey[i])) * 16777619
+			}
+			delay += time.Duration(key%751) * time.Millisecond
+		}
+		s.club.after(delay, func() {
+			ctx, cancel := context.WithTimeout(s.club.ctx, 60*time.Second)
+			defer cancel()
+			s.sync(ctx, sess.AccountID, sess.SessionKey)
+		})
 	}
 }
 

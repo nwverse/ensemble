@@ -107,7 +107,7 @@ func removeGateWaiter(list *[]*gateWaiter, target *gateWaiter) bool {
 // acquireBGSync claims the per-machine background-sync turn for accountID, waiting for any earlier background sync on
 // the same computer and observing the configured stagger interval when switching to a different account. Stagger sleep
 // happens outside the op gate so user-initiated interactive actions are never delayed by background stagger waits.
-func (bg *browserGates) acquireBGSync(ctx context.Context, key, accountID string) (func(), error) {
+func (bg *browserGates) acquireBGSync(ctx context.Context, key, accountID string, sameAccount bool) (func(), error) {
 	if bg == nil || key == "" {
 		return func() {}, nil
 	}
@@ -136,10 +136,10 @@ func (bg *browserGates) acquireBGSync(ctx context.Context, key, accountID string
 		}
 	}
 
-	// Enforce minimum cross-account stagger gap (outside opGate so high-priority user ops can still enter immediately).
+	// Extreme memory saver also spaces same-account reopens. This wait does not hold the foreground operation gate.
 	for bg.stagger > 0 {
 		bg.mu.Lock()
-		wait := bg.staggerRemainingLocked(m, accountID)
+		wait := bg.staggerRemainingLocked(m, accountID, sameAccount)
 		bg.mu.Unlock()
 		if wait <= 0 {
 			break
@@ -174,11 +174,11 @@ func (bg *browserGates) releaseBGSync(key string) {
 	bg.mu.Unlock()
 }
 
-func (bg *browserGates) staggerRemainingLocked(m *browserMachineGate, accountID string) time.Duration {
+func (bg *browserGates) staggerRemainingLocked(m *browserMachineGate, accountID string, sameAccount bool) time.Duration {
 	if bg.stagger <= 0 || m.lastEnd.IsZero() {
 		return 0
 	}
-	if accountID != "" && m.lastAccount == accountID {
+	if !sameAccount && accountID != "" && m.lastAccount == accountID {
 		return 0
 	}
 	elapsed := bg.now().Sub(m.lastEnd)

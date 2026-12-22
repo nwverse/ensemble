@@ -265,13 +265,13 @@ func (s *Space) sync(ctx context.Context, id, only string) {
 
 func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, high bool) (bool, error) {
 	key := id + "|" + only
-	browserAcct, machineKey := s.browserAccountMachine(ctx, id)
+	browserAcct, machineKey, maxSavings := s.browserAccountMachine(ctx, id)
 	if !high && machineKey != "" {
 		// Deduplicate background syncs and acquire the per-machine background turn + stagger BEFORE registering
 		// s.syncing[key], so an interactive RecheckAccount/SyncAccount never gets trapped joining a sleeping
 		// background stagger wait (preventing priority inversion).
 		s.mu.Lock()
-		if s.bgSyncing[key] {
+		if s.bgSyncing[key] || (maxSavings && s.pollFailures[id].until > s.now()) {
 			s.mu.Unlock()
 			return true, nil
 		}
@@ -282,7 +282,7 @@ func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, hi
 			delete(s.bgSyncing, key)
 			s.mu.Unlock()
 		}()
-		releaseBG, err := s.club.browserGates.acquireBGSync(ctx, machineKey, id)
+		releaseBG, err := s.club.browserGates.acquireBGSync(ctx, machineKey, id, maxSavings)
 		if err != nil {
 			return false, nil
 		}
@@ -319,28 +319,29 @@ func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, hi
 }
 
 func (s *Space) isBrowserAccount(ctx context.Context, id string) bool {
-	ok, _ := s.browserAccountMachine(ctx, id)
+	ok, _, _ := s.browserAccountMachine(ctx, id)
 	return ok
 }
 
 // browserAccountMachine reports whether id is a browser-backed account and its per-machine browser gate key, using a
 // short WithoutCancel read context so an already-expired caller ctx never breaks classification on SQLite.
-func (s *Space) browserAccountMachine(ctx context.Context, id string) (bool, string) {
+func (s *Space) browserAccountMachine(ctx context.Context, id string) (bool, string, bool) {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	acct, ok, err := s.store.Account(readCtx, id)
 	if err != nil || !ok {
-		return false, ""
+		return false, "", false
 	}
 	adapter, ok := s.club.opts.Registry.Get(acct.Provider)
 	if !ok || adapter.Connection() != protocol.ConnectionBrowser {
-		return false, ""
+		return false, "", false
 	}
 	cred, found, err := s.vault.Get(readCtx, id)
 	if err != nil || !found {
-		return true, ""
+		return true, "", false
 	}
-	return true, browserMachineKey(adapter, cred)
+	mode, _ := adapter.(interface{ MaxMemorySavings() bool })
+	return true, browserMachineKey(adapter, cred), mode != nil && mode.MaxMemorySavings()
 }
 
 // syncable says whether the account may still be written by a sync (it was not paused or unpaired meanwhile).
@@ -589,6 +590,9 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 	}()
 	if se, ok := perr.(storeError); ok {
 		return se.err
+	}
+	if mode, ok := adapter.(interface{ MaxMemorySavings() bool }); ok && mode.MaxMemorySavings() {
+		s.recordPoll(id, perr)
 	}
 	if perr != nil {
 		s.observe(id, perr)

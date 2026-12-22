@@ -74,7 +74,7 @@ button:disabled { opacity:.48; cursor:default }
 .task-actions { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px }
 .task-actions span { color:var(--text-muted) }
 .task-actions [data-action=send] { color:white; background:var(--accent) }
-.companion :is(#btn-sync-all,#preview,#btn-stage-sync,#btn-stage-inspect,.control-row,.composer-hint) { display:none }
+.companion :is(.memory-policy,#btn-sync-all,#preview,#btn-stage-sync,#btn-stage-inspect,.control-row,.composer-hint) { display:none }
 
 #modal-start .modal-card { display:flex; flex-direction:column; max-height:92dvh; min-width:0 }
 #modal-start .modal-body { overflow:auto; min-height:0 }

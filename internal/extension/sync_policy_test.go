@@ -114,7 +114,7 @@ func TestConfigSyncPolicy(t *testing.T) {
 	if !ok {
 		t.Fatal("browser providers not registered")
 	}
-	if p := gem.(*browser.Adapter).TabRecycle(); p.Idle != 30*time.Second || p.CloseAfterRead || p.MaxResident != 1 {
+	if p := gem.(*browser.Adapter).TabRecycle(); p.Idle != 0 || !p.CloseAfterRead || p.MaxResident != 1 {
 		t.Fatalf("default tab policy = %+v", p)
 	}
 
@@ -170,10 +170,13 @@ func TestManifestOffersSyncSettings(t *testing.T) {
 		t.Fatalf("lazy_session_sync = %+v", lazy)
 	}
 	idle, ok := props["browser_tab_idle"]
-	if !ok || idle.Default != "30s" {
+	if !ok || idle.Default != "auto" {
 		t.Fatalf("browser_tab_idle = %+v", idle)
 	}
 	for _, o := range idle.OneOf {
+		if o.Const == "auto" {
+			continue
+		}
 		if _, err := browser.ParseTabIdle(o.Const); err != nil {
 			t.Fatal(err)
 		}
@@ -189,5 +192,26 @@ func TestPairedAccountsWithoutGateway(t *testing.T) {
 	w.setDir(t.TempDir())
 	if p.paired(context.Background(), "acct") {
 		t.Fatal("paired with no gateway database")
+	}
+}
+
+func TestGlobalCompanionLifecycle(t *testing.T) {
+	t.Setenv(browser.EnvTabIdle, "")
+	first := newInboxEnv(t, `{"demo_echo":true}`)
+	second := newInboxEnv(t, `{"demo_echo":true,"browser_tab_idle":"90s"}`)
+	for _, name := range []string{"muse", "claude_duet", "gemini_tasks", "gemini_agent", "aistudio", "dots", "chatgpt_work", "chatgpt_chat", "chatgpt_codex", "claude_chat", "claude_work", "claude_code"} {
+		a, ok := first.club.Registry().Get(name)
+		b, found := second.club.Registry().Get(name)
+		if !ok || !found {
+			t.Errorf("missing %s", name)
+			continue
+		}
+		if !a.(*browser.Adapter).MaxMemorySavings() || b.(*browser.Adapter).TabRecycle().Idle != 90*time.Second {
+			t.Errorf("host config leaked for %s", name)
+		}
+	}
+	mode := "0s"
+	if _, err := second.space.SetSettings(context.Background(), protocol.SettingsParams{BrowserTabIdle: &mode}); err == nil {
+		t.Fatal("standalone setting overwrote companion")
 	}
 }

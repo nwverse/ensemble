@@ -176,6 +176,7 @@ const fetchSim = async (path) => {
   if (u.pathname === "/api/account") return res(200, { uuid: "acct-1", display_name: "Ada" });
   return res(404, {});
 };
+const task = { finish: async () => ({tabClosed: true}) };
 const page = {
   evaluate: async (...av) => {
     const [fn, arg] = av;
@@ -198,7 +199,7 @@ const page = {
 };
 const AF = Object.getPrototypeOf(async function () {}).constructor;
 let out;
-try { out = await new AF("task", "page", "taskSpace", "\"use strict\";\n" + script)({}, page, null); } catch (e) { out = { thrown: String(e && e.stack || e) }; }
+try { out = await new AF("task", "page", "taskSpace", "\"use strict\";\n" + script)(task, page, null); } catch (e) { out = { thrown: String(e && e.stack || e) }; }
 console.log(JSON.stringify({ out, log, composer: P.composer, composer2: P.composer2, url: P.url, picked: S.picked }));
 `
 

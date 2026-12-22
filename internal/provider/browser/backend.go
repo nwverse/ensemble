@@ -567,10 +567,13 @@ func (b *scriptBridge) dispatch(ctx context.Context, op string, a bridgeArgs) (j
 		if a.Page == "" || a.Page == "main" {
 			return nil, errors.New("the slot's main page closes with task.finish")
 		}
+		if err := p.Close(ctx); err != nil {
+			return nil, err
+		}
 		b.mu.Lock()
 		delete(b.pages, a.Page)
 		b.mu.Unlock()
-		return nil, p.Close(ctx)
+		return nil, nil
 	}
 	return nil, fmt.Errorf("unknown page operation %q", op)
 }
