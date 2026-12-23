@@ -134,7 +134,7 @@ func cloudProblem(l lang, err error) string {
 	return l.t("读取失败，请确认账号可用并核实任务权限。", "Read failed. Check the account and task permissions.")
 }
 
-func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st pageState, report *provider.CloudReport) *wire.View {
+func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *pageState, report *provider.CloudReport) *wire.View {
 	v := &wire.View{Title: l.t("云电脑", "Cloud computer")}
 	unavailable := func() *wire.View {
 		return &wire.View{Title: v.Title, Sections: []wire.Section{{Items: []wire.Component{{Type: "text", Text: l.t("账号或任务不可用，请返回账号页检查。", "Account or task unavailable. Check the account page.")}}}}}
@@ -174,7 +174,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 				continue
 			}
 			if len(sec.Items) == cloudPageSize {
-				next := st
+				next := *st
 				next.CloudOffset = skipped + cloudPageSize
 				next.Note, next.NoteTone = "", ""
 				sec.Items = append(sec.Items, wire.Component{Type: "button", Title: l.t("下一页", "Next page"), Action: &wire.Action{ID: "open", Push: &wire.Push{UI: ui(r), Title: v.Title, State: ext.EncodeState(next)}}})
@@ -231,7 +231,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 		}
 		if st.WatchMachine {
 			v.RefreshAfter = 30
-			v.Sections = []wire.Section{{Title: sec.Title, Items: []wire.Component{{Type: "text", Text: l.t("仅检查 Persona 连接。返回后停止刷新。", "Checking Persona only. Go back to stop refreshing.")}}}, a.taskMachine(ctx, l, acct, s, false), machineWatch(l, ui(r), st)}
+			v.Sections = []wire.Section{{Title: sec.Title, Items: []wire.Component{{Type: "text", Text: l.t("仅检查 Persona 连接。返回后停止刷新。", "Checking Persona only. Go back to stop refreshing.")}}}, a.taskMachine(ctx, l, acct, s, false, st), machineWatch(l, ui(r), *st)}
 			return v
 		}
 		allowActions := s.Provider == providerMuse || s.Provider == cursorcloud.Name
@@ -249,7 +249,7 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st p
 		if s.Provider == cursorcloud.Name {
 			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("同一 Agent 恢复后可能更换云机。请核对原机，已添加的电脑直接在「机器」页使用。", "The same agent may resume on a different computer. Verify the original guest. Use Machines for an existing registration.")}}})
 		}
-		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions), machineWatch(l, ui(r), st))
+		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions, nil), machineWatch(l, ui(r), *st))
 		if taskProvider(s.Provider) {
 			v.Sections = append(v.Sections, a.terminalEntrySection(ctx, l, ui(r), acct))
 		}
