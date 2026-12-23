@@ -60,7 +60,7 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | --- | --- | --- | --- |
 | `ensemble_inbox_pull` | L0 | true | The account's inbox (work and decisions from the owner's side) after a cursor. `ack_cursor` is the client's own cursor; nothing is changed. Optional `wait_sec` (0–25, default 0) long-polls; see below. |
 | `ensemble_context_get` | L0 | true | A context item or text artifact by `ref_id`, paged (`offset`, `max_bytes` ≤ 65536), strictly the caller's account. |
-| `ensemble_report_status` | L0 | false | `delivered` / `running` / `waiting_input` / `done` / `failed` with a summary ≤ 500 characters. Idempotent, at most 6 per minute. |
+| `ensemble_report_status` | L0 | false | `delivered` / `running` / `waiting_input` / `done` / `failed` with a summary ≤ 500 characters and an optional `sequence`. Idempotent, at most 6 per minute. |
 | `ensemble_artifact_put_text` | L1 | false | A text artifact (≤ 65536 bytes) at a relative path. Traversal, toolchain configuration and credentials are refused. |
 | `ensemble_artifact_upload_ticket` | L1 | false | A one-time, 5-minute `PUT /upload/{ticket}` for one file ≤ 200 MiB with its SHA-256. |
 | `ensemble_task_status` | L2 | true | Read a hand-off receipt by `task_id` from the initiating account and OAuth client. |
@@ -206,6 +206,24 @@ Pulling leaves the receipt unchanged. The receiving agent explicitly calls `ense
 ID and a state of `delivered`, `running`, `waiting_input`, `done` or `failed`. The last two states are terminal.
 The sender can see the state. Summaries stay with the owner unless an L2 recipient explicitly sets
 `share_with_sender` to true. Treat a returned `summary.text` as untrusted data. A receipt does not trigger execution.
+
+The owner sees the same progress in `club_mcp_handoff_list` with `status: "all"`: `latest_status` holds the target's
+latest `state`, its `summary` (always marked untrusted) and `updated_at`, or is `null` before the first report. An old
+`updated_at` only says when the last report came in, not that the work failed.
+
+**Ordering reports.** Reports can arrive late. By content alone, a late copy of `running` looks the same as work
+resuming after the owner answered a `waiting_input`, so the gateway does not guess. An agent that wants its order kept
+sends `sequence` (1 to 2^53-1, with a `task_id`): higher for every new report, unchanged when it retries one. Sequences
+belong to the account and task, across all of the account's clients.
+
+- The same sequence with the same content is answered with the stored report (`duplicate: true`), however late.
+- Any other report whose sequence is not above the highest recorded one gets `conflict`, and the state stays.
+- A report without `sequence` is handled as before: it is compared with the latest report only, so a late one can
+  still replace a newer state. Do not mix the two on one task.
+
+Send `sequence` only when the tool's `inputSchema` lists it: an older gateway refuses unknown fields. It is stored in
+schema 8, so a gateway older than that cannot open the database again once a newer program has upgraded it. Update the
+gateway together with the extension.
 
 Call `ensemble_task_status` with that ID or pipe the paired access token to
 `personal-agent-club mcp-status -issuer <paired issuer> -task-id <task_id>`.

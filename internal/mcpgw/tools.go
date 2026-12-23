@@ -33,6 +33,7 @@ const (
 	maxInboxWaitSec   = 25 // ensemble_inbox_pull's longest wait_sec: under common 30 s proxy and client timeouts
 	maxInboxWaiters   = 2  // waiting ensemble_inbox_pull calls per account at once
 	statusPerMinute   = 6
+	maxStatusSequence = 1<<53 - 1 // exact in every JSON client
 	maxTaskIDLen      = 128
 	maxRefIDLen       = 128
 	statusRateWindow  = time.Minute
@@ -115,8 +116,9 @@ func tools() []toolDef {
 		{Name: ToolReportStatus, Title: "Report status", Tier: TierL0, ReadOnly: false, Idempotent: true,
 			Description: "Report this agent's state on a task to the owner. For hand-offs L2 recipients may set share_with_sender=true to publish the summary to the sender. States: delivered, running, waiting_input, done or failed, with a short " +
 				"summary (<= 500 characters). Repeating the same report is answered with the earlier one; at most 6 new " +
-				"reports a minute.",
-			Schema: `{"type":"object","properties":{"task_id":{"type":"string","maxLength":128},"state":{"type":"string","enum":["delivered","running","waiting_input","done","failed"]},"summary":{"type":"string","maxLength":500},"share_with_sender":{"type":"boolean"}},"required":["state","summary"],"additionalProperties":false}`,
+				"reports a minute. Optional sequence orders reports on one task_id: raise it for every new report and keep " +
+				"it when retrying one, so a late copy cannot replace a newer state.",
+			Schema: `{"type":"object","properties":{"task_id":{"type":"string","maxLength":128},"state":{"type":"string","enum":["delivered","running","waiting_input","done","failed"]},"summary":{"type":"string","maxLength":500},"share_with_sender":{"type":"boolean"},"sequence":{"type":"integer","minimum":1,"maximum":9007199254740991}},"required":["state","summary"],"additionalProperties":false}`,
 			Run:    (*Gateway).reportStatus},
 	}
 }
@@ -420,12 +422,22 @@ func (g *Gateway) reportStatus(ctx context.Context, c caller, raw json.RawMessag
 		State   string `json:"state"`
 		Summary string `json:"summary"`
 		Share   bool   `json:"share_with_sender"`
+		Seq     *int64 `json:"sequence"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, err
 	}
 	if err := checkTaskID(a.TaskID); err != nil {
 		return nil, err
+	}
+	var seq int64
+	if a.Seq != nil {
+		if seq = *a.Seq; seq < 1 || seq > maxStatusSequence {
+			return nil, invalid("sequence must be 1-%d", int64(maxStatusSequence))
+		}
+		if a.TaskID == "" {
+			return nil, invalid("sequence requires a task_id")
+		}
 	}
 	if !validStates[a.State] {
 		return nil, invalid("state must be delivered, running, waiting_input, done or failed")
@@ -449,13 +461,18 @@ func (g *Gateway) reportStatus(ctx context.Context, c caller, raw json.RawMessag
 	}
 	sum := sha256.Sum256([]byte(material))
 	st := Status{AccountID: c.AccountID, ClientID: c.ClientID, TaskID: a.TaskID, State: a.State,
-		Summary: Wrap(c.source(ToolReportStatus, field), a.Summary, now)}
+		Summary: Wrap(c.source(ToolReportStatus, field), a.Summary, now), Sequence: seq}
 	id, dup, err := g.cfg.Store.reportStatus(ctx, st, hex.EncodeToString(sum[:]), statusPerMinute, statusRateWindow, now)
 	if errors.Is(err, ErrNotFound) {
 		return nil, &toolError{Code: toolErrNotFound, Message: "unknown task"}
 	}
 	if errors.Is(err, ErrHandoffChanged) {
 		return nil, &toolError{Code: toolErrConflict, Message: "task state already advanced"}
+	}
+	var stale *staleSequenceError
+	if errors.As(err, &stale) {
+		return nil, &toolError{Code: toolErrConflict, Message: fmt.Sprintf("a report with sequence %d is already recorded: "+
+			"drop this one if it is late, or send a new report with a higher sequence", stale.latest)}
 	}
 	if errors.Is(err, errRateLimited) {
 		return nil, &toolError{Code: toolErrRateLimit, Message: fmt.Sprintf("at most %d new status reports a minute", statusPerMinute), RetryAfter: 60}

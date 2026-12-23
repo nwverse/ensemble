@@ -252,6 +252,8 @@ var migrations = []string{
 		repo TEXT NOT NULL DEFAULT '',
 		count INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY (minute_bucket, account_id, tool, code, repo));`,
+	// 8: the reporter's own order for status reports (0: a report sent without a sequence).
+	`ALTER TABLE mcp_status ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // OpenExistingStore opens the gateway database at path only if it is there (ErrNotFound if not): Persona's extension
