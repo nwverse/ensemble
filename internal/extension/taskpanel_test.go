@@ -3,6 +3,7 @@ package extension
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,20 @@ type fakeTodos struct {
 	puts    []wire.TodoEventExternalRun
 	deletes int
 	v2Off   bool
+
+	putDown, deleteDown bool   // the hub answers those calls with a 502
+	onCreate, onPut     func() // run once, before the next such call is answered
+}
+
+// hook runs *fn once, outside f.mu: what happens elsewhere while a call is on its way.
+func (f *fakeTodos) hook(fn *func()) {
+	f.mu.Lock()
+	h := *fn
+	*fn = nil
+	f.mu.Unlock()
+	if h != nil {
+		h()
+	}
 }
 
 func newFakeTodos() *fakeTodos {
@@ -33,6 +48,7 @@ func newFakeTodos() *fakeTodos {
 }
 
 func (f *fakeTodos) CreateTodo(_ context.Context, req ext.CreateTodoRequest) (ext.Todo, error) {
+	f.hook(&f.onCreate)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, req)
@@ -42,18 +58,24 @@ func (f *fakeTodos) CreateTodo(_ context.Context, req ext.CreateTodoRequest) (ex
 }
 
 func (f *fakeTodos) PutTodoExternalRun(_ context.Context, id string, run wire.TodoEventExternalRun) (ext.TodoExternalRunResult, error) {
+	f.hook(&f.onPut)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.putDown {
+		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 502, Code: "bad_gateway"}
+	}
 	if f.v2Off {
 		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 409, Code: "todos_v2_required"}
 	}
 	cur, ok := f.todos[id]
 	switch {
 	case !ok:
-		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 404, Code: "todo_not_found"}
+		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 404, Code: "not_found"}
 	case f.closed[id]:
 		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 409, Code: "todo_closed"}
 	case cur != nil && cur.RunID != run.RunID:
+		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 409, Code: "external_run_linked"}
+	case f.boundElsewhere(id, run.RunID):
 		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 409, Code: "external_run_linked"}
 	case cur != nil && !run.UpdatedAt.After(cur.UpdatedAt):
 		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 409, Code: "external_run_stale"}
@@ -66,9 +88,34 @@ func (f *fakeTodos) PutTodoExternalRun(_ context.Context, id string, run wire.To
 	return ext.TodoExternalRunResult{Todo: ext.Todo{ID: id}, Changed: true}, nil
 }
 
+// boundElsewhere: a run belongs to one to-do, and a closed to-do keeps its run (the hub's unique index covers both).
+func (f *fakeTodos) boundElsewhere(id string, runID wire.TodoEventExternalRunID) bool {
+	for other, r := range f.todos {
+		if other != id && r != nil && r.RunID == runID {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeTodos) close(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed[id] = true
+}
+
+func (f *fakeTodos) set(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
 func (f *fakeTodos) DeleteTodoExternalRun(_ context.Context, id string) (ext.TodoExternalRunResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.deleteDown {
+		return ext.TodoExternalRunResult{}, &ext.HubHTTPError{StatusCode: 502, Code: "bad_gateway"}
+	}
 	f.todos[id] = nil
 	f.deletes++
 	return ext.TodoExternalRunResult{Todo: ext.Todo{ID: id}, Changed: true}, nil
@@ -211,13 +258,185 @@ func TestTaskPanelClosedTodoGetsANewOne(t *testing.T) {
 	fx.send(t, 1, "一", "")
 	fx.advance(panelQuiet + time.Second)
 	fx.look()
-	fx.hub.mu.Lock()
-	fx.hub.closed["todo_1"] = true
-	fx.hub.mu.Unlock()
+	fx.hub.close("todo_1")
 	fx.send(t, 2, "二", "")
 	if len(fx.hub.created) != 2 || fx.hub.run("todo_2").Status != runRunning {
 		t.Fatalf("closed to-do: created=%d run=%+v", len(fx.hub.created), fx.hub.run("todo_2"))
 	}
+}
+
+// finish lets the session go quiet, then looks at the runs a few times more.
+func (fx *panelFixture) finish() {
+	fx.advance(panelQuiet + time.Second)
+	for range 3 {
+		fx.look()
+		fx.advance(panelEvery)
+	}
+}
+
+func (fx *panelFixture) wantTodos(t *testing.T, n int) {
+	t.Helper()
+	if len(fx.hub.created) != n {
+		t.Fatalf("to-dos made: %d, want %d", len(fx.hub.created), n)
+	}
+}
+
+// The owner closes the to-do while the session still works: the run ends there, also after a restart. Only new work
+// makes the next to-do, one, with a run of its own.
+func TestTaskPanelClosedWhileWorkingStaysClosed(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.panel.setPath(filepath.Join(t.TempDir(), "task-panel.json"))
+	fx.send(t, 1, "一", "")
+	first := fx.hub.run("todo_1")
+	fx.hub.close("todo_1")
+	fx.finish()
+	fx.wantTodos(t, 1)
+
+	restarted := newTaskPanel(fx.club, nil, func() todoAPI { return fx.hub }, fx.panel.path)
+	restarted.now = fx.clock
+	fx.panel = restarted
+	fx.finish()
+	fx.wantTodos(t, 1)
+
+	fx.send(t, 2, "二", "")
+	fx.wantTodos(t, 2)
+	if r := fx.hub.run("todo_2"); r.Status != runRunning || r.RunID == first.RunID {
+		t.Fatalf("new work: %+v (first %+v)", r, first)
+	}
+	fx.finish()
+	fx.wantTodos(t, 2)
+	if r := fx.hub.run("todo_2"); r.Status != runDone {
+		t.Fatalf("new work done: %+v", r)
+	}
+}
+
+// Closed before the run was ever linked to it.
+func TestTaskPanelClosedBeforeLinkedStaysClosed(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.hub.putDown = true
+	fx.send(t, 1, "一", "")
+	fx.wantTodos(t, 1)
+	fx.hub.close("todo_1")
+	fx.hub.set(func() { fx.hub.putDown = false })
+	fx.finish()
+	fx.wantTodos(t, 1)
+}
+
+// The session's to-do was open when the next run came, but the earlier run could not be unlinked before it was closed.
+func TestTaskPanelClosedBeforeRelinkedStaysClosed(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.send(t, 1, "一", "")
+	fx.finish()
+	fx.hub.deleteDown = true
+	fx.send(t, 2, "二", "")
+	fx.hub.close("todo_1")
+	fx.hub.set(func() { fx.hub.deleteDown = false })
+	fx.finish()
+	fx.wantTodos(t, 1)
+}
+
+// A to-do deleted on the hub is gone like a closed one.
+func TestTaskPanelDeletedTodo(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.send(t, 1, "一", "")
+	fx.hub.set(func() { delete(fx.hub.todos, "todo_1") })
+	fx.finish()
+	fx.wantTodos(t, 1)
+	fx.send(t, 2, "二", "")
+	fx.wantTodos(t, 2)
+	if r := fx.hub.run("todo_2"); r.Status != runRunning {
+		t.Fatalf("new work: %+v", r)
+	}
+}
+
+// New work for a run still going, its to-do closed just before: one new to-do, and the run links to it.
+func TestTaskPanelNewWorkAfterCloseLinksOneTodo(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.send(t, 1, "一", "")
+	first := fx.hub.run("todo_1")
+	fx.hub.close("todo_1")
+	fx.send(t, 2, "二", "")
+	fx.wantTodos(t, 2)
+	if r := fx.hub.run("todo_2"); r.Status != runRunning || r.RunID == first.RunID {
+		t.Fatalf("new work: %+v", r)
+	}
+	fx.finish()
+	fx.wantTodos(t, 2)
+	if r := fx.hub.run("todo_2"); r.Status != runDone || !strings.Contains(r.Summary, "二") {
+		t.Fatalf("new work done: %+v", r)
+	}
+}
+
+// More work that reads the same on the panel was still taken by the open to-do: closing it later is final.
+func TestTaskPanelMoreWorkThenClosedStaysClosed(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.send(t, 1, "丢了 "+echo.MarkLost, "")
+	fx.send(t, 2, "又丢了 "+echo.MarkLost, "")
+	fx.hub.close("todo_1")
+	fx.advance(panelStartTimeout + time.Minute)
+	fx.finish()
+	fx.wantTodos(t, 1)
+}
+
+// New work handed over while the report of the old one is on its way is not lost with it.
+func TestTaskPanelNewWorkDuringReport(t *testing.T) {
+	for _, closed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("closed=%v", closed), func(t *testing.T) {
+			fx := newPanelFixture(t)
+			fx.send(t, 1, "一", "")
+			first := fx.hub.run("todo_1")
+			todo, n := "todo_1", 1
+			if closed {
+				fx.hub.close("todo_1")
+				todo, n = "todo_2", 2
+			}
+			fx.advance(panelQuiet + time.Second)
+			fx.hub.onPut = func() {
+				id := "00000000-0000-4000-8000-000000000002"
+				if _, err := fx.space.Send(context.Background(), protocol.SendParams{SessionKey: fx.main, ClientID: id, Text: "二"}); err != nil {
+					t.Error(err)
+				}
+				fx.panel.dispatch(context.Background(), fx.main, id, "", "二")
+			}
+			fx.look()
+			fx.look()
+			fx.wantTodos(t, n)
+			if r := fx.hub.run(todo); r.Status != runRunning || r.RunID == first.RunID {
+				t.Fatalf("new work: %+v", r)
+			}
+			fx.finish()
+			fx.wantTodos(t, n)
+			if r := fx.hub.run(todo); r.Status != runDone || !strings.Contains(r.Summary, "二") {
+				t.Fatalf("new work done: %+v", r)
+			}
+		})
+	}
+}
+
+// The runs are looked at while a dispatch is still making its to-do: one is made, not two.
+func TestTaskPanelLookWhileTodoIsMade(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.hub.onCreate = fx.look
+	fx.send(t, 1, "一", "")
+	fx.wantTodos(t, 1)
+	if r := fx.hub.run("todo_1"); r.Status != runRunning {
+		t.Fatalf("run: %+v", r)
+	}
+}
+
+// What earlier versions left behind: a remade to-do whose run is still held by the closed one. It links with a run of
+// its own, and closing it is final.
+func TestTaskPanelLinksARemadeTodo(t *testing.T) {
+	fx := newPanelFixture(t)
+	fx.send(t, 1, "一", "")
+	fx.hub.close("todo_1")
+	fx.hub.todos["todo_left"] = nil
+	fx.panel.runs[fx.main].TodoID = "todo_left"
+	fx.finish()
+	if r := fx.hub.run("todo_left"); r.Status != runDone {
+		t.Fatalf("remade to-do: %+v", r)
+	}
+	fx.wantTodos(t, 1)
 }
 
 func TestTaskPanelTurnsOffWithoutTodosV2(t *testing.T) {
