@@ -73,6 +73,8 @@ type Space struct {
 	audits            []AuditEntry
 
 	unread unreadClears // guarded by mu
+
+	writeGrants map[string]uint64 // times each account's assistant control was set to off or read; guarded by mu
 }
 
 func newSpace(name string, c *Club, st store.Store, v vault.Vault) *Space {

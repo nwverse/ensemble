@@ -97,8 +97,14 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 	}
 	prevControl, _ := ParseControl(a.AssistantControl)
 	now := s.now()
+	if p.AssistantControl != nil && (nextControl == ControlOff || nextControl == ControlRead) {
+		s.endWriteGrant(a.AccountID)
+	}
 	if err := s.store.UpdateAccount(ctx, a.AccountID, patch, now); err != nil {
 		return protocol.Account{}, err
+	}
+	if p.AssistantControl != nil && (nextControl == ControlOff || nextControl == ControlRead) {
+		s.endWriteGrant(a.AccountID) // again: a reader may have paired the new generation with the old level
 	}
 	if p.AssistantControl != nil {
 		revoked := 0
@@ -147,6 +153,23 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 	}
 	s.notify(nil)
 	return s.Account(ctx, a.AccountID)
+}
+
+func (s *Space) endWriteGrant(accountID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writeGrants == nil {
+		s.writeGrants = map[string]uint64{}
+	}
+	s.writeGrants[accountID]++
+}
+
+// WriteGrantGeneration changes whenever the account's assistant control is set to off or read, and stays changed when
+// writing is allowed again. It is kept for this run only. Read it before the account's control level.
+func (s *Space) WriteGrantGeneration(accountID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeGrants[accountID]
 }
 
 // ReplaceCredential is club.accounts.replace_credential: a new credential for the same remote account (a credential
