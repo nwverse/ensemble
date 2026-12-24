@@ -49,6 +49,7 @@ type Space struct {
 	asyncSyncQueue []string
 	asyncSyncBusy  bool
 	sshMu          sync.Mutex
+	taskMachineMu  sync.Mutex
 	modelsMu       sync.Mutex
 	syncing        map[string]*flight[struct{}]
 	bgSyncing      map[string]bool
@@ -1411,6 +1412,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
+	_, _ = s.ClearTaskMachines(ctx, p.AccountID)
 	s.clearAccountModels(ctx, p.AccountID)
 	var cancels []context.CancelFunc
 	s.mu.Lock()

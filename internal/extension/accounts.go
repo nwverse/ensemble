@@ -173,6 +173,9 @@ type pageState struct {
 	WatchSeen    string `json:"watch_seen,omitempty"`
 	WatchSinceMs int64  `json:"watch_since,omitempty"`
 	WatchGapMs   int64  `json:"watch_gap,omitempty"`
+	WatchID      string `json:"watch_id,omitempty"` // the machine the fields above are about
+	// BindMachine is the existing computer the owner looked up and has not bound yet (machine_binding.go).
+	BindMachine  string `json:"bind_machine,omitempty"`
 	CloudSession string `json:"cloud_session,omitempty"`
 	CloudOffset  int    `json:"cloud_offset,omitempty"`
 	Page         string `json:"p,omitempty"`
@@ -2365,6 +2368,8 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return refuse(l.t("请重新选择任务", "Select a task again"))
 		}
 		return &wire.ActionResult{View: a.view(ctx, r, st)}, nil
+	case actMachineFind, actMachineBind, actMachineUnbind, actMachineUnbindAll, actMachineBindCancel:
+		return a.machineBindingAction(ctx, r, l, st)
 	case actTakeover, actWake:
 		return refuse(l.t("旧配对入口已关闭，请在云电脑页核实原机器。", "Legacy pairing is disabled. Check the original machine in Cloud computer."))
 	case actTermSaveSSH, actTermClearSSH, actTermProbe, actTermStage, actTermPreset, actTermExec, actTermCancel, actTermChatStage, actTermChatSend,

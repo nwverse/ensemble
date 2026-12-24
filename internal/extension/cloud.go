@@ -151,6 +151,9 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 	v.Title = profile.title
 	intro := wire.Section{Items: []wire.Component{{Type: "text", Text: profile.help}}, Footer: l.t("账号上次同步", "Last account sync") + " · " + cloudTime(acct.LastSyncedAt)}
 	v.Sections = []wire.Section{intro}
+	if st.CloudSession == "" {
+		v.Sections = append(v.Sections, unbindAllSection(ctx, l, space, acct.AccountID)...)
+	}
 	if acct.Status != protocol.AccountActive {
 		v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("账号已暂停或授权不可用。请先回账号页恢复或重新登录。", "Account paused or unavailable. Resume or sign in on the account page.")}}})
 		return v
@@ -249,7 +252,11 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 		if s.Provider == cursorcloud.Name {
 			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("同一 Agent 恢复后可能更换云机。请核对原机，已添加的电脑直接在「机器」页使用。", "The same agent may resume on a different computer. Verify the original guest. Use Machines for an existing registration.")}}})
 		}
-		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions, nil), machineWatch(l, ui(r), *st))
+		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions, nil))
+		if allowActions {
+			v.Sections = append(v.Sections, a.bindMachineSection(ctx, l, acct, s, st.BindMachine)...)
+		}
+		v.Sections = append(v.Sections, machineWatch(l, ui(r), *st))
 		if taskProvider(s.Provider) {
 			v.Sections = append(v.Sections, a.terminalEntrySection(ctx, l, ui(r), acct))
 		}
