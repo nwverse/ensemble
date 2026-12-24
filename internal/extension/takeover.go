@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
@@ -61,7 +62,8 @@ func taskMachineID(acct protocol.Account, s store.Session) string {
 	return fmt.Sprintf("link-%s-%x", label, sum[:12])
 }
 
-func (a *accounts) taskMachine(ctx context.Context, l lang, acct protocol.Account, s store.Session, allowActions bool) wire.Section {
+// taskMachine draws what the hub knows of a task's computer. watch is the watch page's state, nil elsewhere.
+func (a *accounts) taskMachine(ctx context.Context, l lang, acct protocol.Account, s store.Session, allowActions bool, watch *pageState) wire.Section {
 	sec := wire.Section{Title: l.t("通过 Persona Link 加入机器列表", "Join Machines with Persona Link"),
 		Footer: l.t("编号只用于匹配。请在供应商原任务中核对机器和访问许可。已有配对请复用，切勿在聊天中粘贴配对信息。", "The ID matches records only. Verify the machine and permission in the original task. Reuse existing pairings. Keep pairing details out of chat.")}
 	mid := taskMachineID(acct, s)
@@ -71,6 +73,9 @@ func (a *accounts) taskMachine(ctx context.Context, l lang, acct protocol.Accoun
 	}
 	sec.Items = []wire.Component{{Type: "row", Title: l.t("任务对应的机器编号", "Machine ID for this session"), Value: mid}}
 	st, ok := a.machineState(ctx, mid)
+	if watch != nil && ok { // a failed read says nothing about the computer
+		watch.observeLink(st, time.Now())
+	}
 	var value, hint string
 	switch {
 	case !ok:
@@ -91,17 +96,23 @@ func (a *accounts) taskMachine(ctx context.Context, l lang, acct protocol.Accoun
 	case !st.Online || st.Error != "":
 		value = l.t("连接中断 · 待重连", "Disconnected · reconnect")
 		hint = l.t("通过供应商恢复原机器，在原机重连 Persona Link 后刷新。不要重复添加。", "Resume the original machine through the provider, reconnect Persona Link and refresh. Do not add it again.")
-	case !allowActions:
-		value = l.t("已接入 · 请核实原机", "Connected · verify the original machine")
-		hint = l.t("仅显示 Link 连接。请返回原任务核对供应商状态。", "Only the Link connection is shown. Check the provider in the original task.")
 	case !st.NodeOnline:
 		value = l.t("已接入 · 终端未就绪", "Connected · terminal unavailable")
 		hint = l.t("在「机器」页检查节点状态。", "Check the node in Machines.")
+	case !allowActions:
+		value = l.t("已接入 · 请核实原机", "Connected · verify the original machine")
+		hint = l.t("仅显示 Link 连接。请返回原任务核对供应商状态。", "Only the Link connection is shown. Check the provider in the original task.")
 	default:
 		value = l.t("已接入 · 在线", "Connected · online")
 		hint = l.t("请核对机器名称。打开原生终端需 Persona 确认，命令以该机用户权限运行。", "Check the machine name. The native terminal requires Persona confirmation and runs as the machine user.")
 	}
+	if watch != nil && watch.WatchSeen == watchRecheck {
+		hint = "" // the advice to pair, confirm or reconnect would contradict the row below, which says to stop
+	}
 	sec.Items = append(sec.Items, wire.Component{Type: "row", Title: "Persona", Value: value, Subtitle: hint})
+	if watch != nil {
+		sec.Items = append(sec.Items, linkHistory(l, *watch, ok && st.Online)...)
+	}
 	if allowActions && ok && !st.Exists {
 		sec.Items = append(sec.Items, wire.Component{Type: "button", Title: l.t("复制机器编号", "Copy machine ID"), Action: &wire.Action{ID: "copy_machine_id", Copy: &wire.CopyAction{Text: mid}}}, wire.Component{Type: "text", Text: l.t("仅在原机的 Persona Link 中私下配对。连上后由主人核对并确认「这是我的电脑」。没有许可时请使用原应用。", "Pair privately in Persona Link on the original computer. The owner must check and confirm it in Machines. Without permission, use the original app.")})
 	}

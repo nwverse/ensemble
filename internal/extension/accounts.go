@@ -169,6 +169,10 @@ const (
 type pageState struct {
 	CloudSource  string `json:"cloud_source,omitempty"`
 	WatchMachine bool   `json:"watch_machine,omitempty"`
+	// What the watch page saw of the link so far, and since when (link_recovery.go).
+	WatchSeen    string `json:"watch_seen,omitempty"`
+	WatchSinceMs int64  `json:"watch_since,omitempty"`
+	WatchGapMs   int64  `json:"watch_gap,omitempty"`
 	CloudSession string `json:"cloud_session,omitempty"`
 	CloudOffset  int    `json:"cloud_offset,omitempty"`
 	Page         string `json:"p,omitempty"`
@@ -303,7 +307,7 @@ func (a *accounts) view(ctx context.Context, r *ext.UIRequest, st pageState) *wi
 	case r.Contribution == HomeCardUI || r.Placement == wire.PlacementOverviewCard:
 		v = a.cardView(ctx, l)
 	case st.Page == pageCloud:
-		v = a.cloudView(ctx, r, l, st, nil)
+		v = a.cloudView(ctx, r, l, &st, nil)
 	case st.Page == pageAccount:
 		v = a.accountView(ctx, r, l, &st)
 	case st.Page == pageTerminal:
@@ -1984,7 +1988,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		if err != nil {
 			return refuse(cloudProblem(l, err))
 		}
-		v := a.cloudView(ctx, r, l, st, &report)
+		v := a.cloudView(ctx, r, l, &st, &report)
 		v.State = encodeBoundedState(st)
 		return &wire.ActionResult{View: v}, nil
 	case actCursorCheck:
