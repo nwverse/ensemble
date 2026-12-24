@@ -121,6 +121,7 @@ const (
 	actLeaseRevoke        = "lease_revoke"
 	actLeaseRevokeAll     = "lease_revoke_all"
 	actAssistantBackend   = "assistant_backend"
+	actAssistantConsent   = "assistant_consent"
 	actQuotaDisplay       = "quota_display"
 	actInbox              = "inbox"
 	actRename             = "rename"
@@ -183,6 +184,7 @@ type pageState struct {
 	Note         string `json:"n,omitempty"`
 	NoteTone     string `json:"t,omitempty"`
 	ConfirmAuto  bool   `json:"ca,omitempty"`
+	ConfirmMain  bool   `json:"cm,omitempty"` // 主助手 was chosen: what leaves the computer is shown, to agree to
 	// Chan and Repos are the 仓库 page's channel and repositories (repos_page.go), for 重新检测并挂载.
 	Chan  string `json:"c,omitempty"`
 	Repos string `json:"r,omitempty"`
@@ -1177,7 +1179,7 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		assistantSection(l, acct, control, st.ConfirmAuto),
 		a.followLeaseSection(ctx, space, l, acct, a.clock(r)),
 		a.inboxSection(l, acct),
-		a.mainAssistantSection(l, acct),
+		a.mainAssistantSection(l, acct, st.ConfirmMain),
 	)
 
 	pause := wire.Component{Type: "button", Title: l.t("暂停同步", "Pause"), Action: &wire.Action{ID: actPause,
@@ -1631,10 +1633,16 @@ func controlChoiceTitle(l lang, control core.Control) string {
 // mainAssistantSection is 主助手: the account itself answering as the main assistant. With the bridge switched off in
 // the settings the switch would do nothing, so the page says what to switch on instead (and still lets an account
 // that has it on turn it off).
-func (a *accounts) mainAssistantSection(l lang, acct protocol.Account) wire.Section {
+func (a *accounts) mainAssistantSection(l lang, acct protocol.Account, confirm bool) wire.Section {
 	sec := wire.Section{Title: l.t("主助手：让它直接当你的助手", "Main assistant: let it be your assistant"),
-		Footer: l.t("和上面的「助手指挥」不一样：助手指挥是让 Persona 助手去用这个账号；主助手是反过来，让这个账号自己来当你的助手——开启后，在 Persona 对话里可以选它来聊天、督办任务，由它来回答你。",
-			"Unlike Assistant control above (the Persona assistant using this account), this makes the account itself your assistant: once on, you can pick it in Persona's chats and it answers you and supervises tasks.")}
+		Footer: l.t("和上面的「助手指挥」不一样：助手指挥是让 Persona 助手去用这个账号；主助手是反过来，让这个账号自己来当你的助手——开启后，在 Persona 对话里可以选它来聊天，由它来回答你。它不会自动督办任务。",
+			"Unlike Assistant control above (the Persona assistant using this account), this makes the account itself your assistant: once on, you can pick it in Persona's chats and it answers you. It does not follow up on tasks by itself.")}
+	fit := a.assistantFit(acct.Provider)
+	if !fit.Usable {
+		sec.Items = []wire.Component{{Type: "text", Text: l.t("这个账号不能当主助手：它每次都会启动一个绑定仓库和环境的任务，不适合用来聊天。",
+			"This account cannot be a main assistant: each start runs a job bound to a repository and an environment, which does not suit a chat.")}}
+		return sec
+	}
 	if !a.runtimeEnabled() {
 		sec.Items = []wire.Component{{Type: "text", Text: l.t("现在用不了：先到 ", "Not available now: first switch on ") + settingsPath(l) +
 			l.t(" 里打开「"+settingRuntime+"」。", " → \""+settingRuntime+"\".")}}
@@ -1649,7 +1657,61 @@ func (a *accounts) mainAssistantSection(l lang, acct protocol.Account) wire.Sect
 	sec.Items = append(sec.Items, wire.Component{Type: "segmented", Name: fieldAssistantBackend,
 		Choices: []wire.Choice{{Value: "off", Title: l.t("关闭", "Off")}, {Value: "on", Title: l.t("开启", "On")}},
 		Value:   val, Action: &wire.Action{ID: actAssistantBackend}})
+	if confirm && !acct.AssistantBackend {
+		sec.Items = append(sec.Items, mainConsentItems(l, acct, fit)...)
+	}
+	sec.Items = append(sec.Items, wire.Component{Type: "text", Style: "secondary", Text: fitWords(l, fit)})
 	return sec
+}
+
+// A tool Persona discovers is off until its owner switches it on, so this is the other half of making it an assistant.
+const (
+	mainOnZh = "已设为主助手。第一次还要到 Persona 的「设置」里，在「发现的本机工具」打开它，然后就能在对话里选它"
+	mainOnEn = "Now a main assistant. The first time, also switch it on in Persona's Settings under discovered tools; then pick it in a chat"
+)
+
+func (a *accounts) assistantFit(prov string) provider.AssistantFit {
+	adapter, _ := a.club.Registry().Get(prov)
+	return provider.FitAssistant(adapter)
+}
+
+// mainConsentItems is what the owner agrees to before an account first becomes an assistant.
+func mainConsentItems(l lang, acct protocol.Account, fit provider.AssistantFit) []wire.Component {
+	who := accountTitle(l, acct)
+	ask := struct{ zh, en string }{"每次都先问你", "you are asked each time"}
+	if fit.NativeTools {
+		ask.zh, ask.en = "读取类的会直接执行，对外发送等操作按 Persona 的规则问你", "reading runs at once, and sending things out asks you as Persona's rules say"
+	}
+	return []wire.Component{
+		{Type: "row", Key: "main-consent", Icon: "warning", Title: l.t("内容会离开这台电脑", "Content will leave this computer"),
+			Badge: &wire.Badge{Text: l.t("需要你同意", "Needs your consent"), Tone: wire.ToneCaution}},
+		// Text, not the row's subtitle: a page cuts a long subtitle, and all of this has to be read before agreeing.
+		{Type: "text", Key: "main-consent-sent", Text: l.t("你在 Persona 里对「"+who+"」说的话，会连同 Persona 附带的背景（时间、待办概况、记忆目录等）发给这个服务，保存在你在那边的账号里。",
+			"What you say to "+who+" in Persona is sent to this service with the background Persona adds (time, a summary of your to-dos, the memory index and so on) and kept in your account there.")},
+		{Type: "text", Key: "main-consent-tools", Text: l.t("它的回复是外部内容，不会被当成你的授权。它要用 Persona 的工具时，"+ask.zh+"；工具的执行结果也会发给它。",
+			"Its replies are outside content and never count as your permission. When it wants a Persona tool, "+ask.en+"; the tool's result is sent to it too.")},
+		{Type: "button", Key: "main-consent-yes", Title: l.t("我明白，同意开启", "I understand, turn it on"), Action: &wire.Action{ID: actAssistantConsent}},
+	}
+}
+
+// fitWords says what an account cannot do as an assistant, from its provider's capabilities.
+func fitWords(l lang, fit provider.AssistantFit) string {
+	parts := []string{l.t("当主助手时：回复写完才一次显示，不能边写边看；不能看图；Persona 的规则随消息一起发，它不一定照做", "As an assistant: a reply shows once it is complete; no pictures; Persona's instructions go with the message and may not be followed")}
+	if fit.NativeTools {
+		parts = append(parts, l.t("能直接用 Persona 的工具，对外发送等操作仍按 Persona 的规则问你", "it can use Persona's tools, and sending things out still asks you as Persona's rules say"))
+	} else {
+		parts = append(parts, l.t("不能直接用工具，每次要用都先问你", "no tools of its own, so each use asks you first"))
+	}
+	if !fit.Interrupt {
+		parts = append(parts, l.t("按停止只是不再等，网页那边可能还在写", "Stop only stops waiting; the service may go on writing"))
+	}
+	if !fit.TurnSignal {
+		parts = append(parts, l.t("它不报告是否写完，安静几秒就算写完", "it does not say when it is done, so a few quiet seconds count as done"))
+	}
+	if !fit.NewChats {
+		parts = append(parts, l.t("只有一个聊天，几个 Persona 对话会共用它的上下文", "it has one chat, so several Persona conversations share its context"))
+	}
+	return strings.Join(parts, l.t("；", "; ")) + l.t("。", ".")
 }
 
 // quotaWords names an allowance the way people say it: "每天的次数 62%".
@@ -1930,7 +1992,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 	l := lang(r.Locale)
 	var st pageState
 	_ = r.DecodeState(&st)
-	st.Note, st.NoteTone, st.ConfirmAuto, st.Problem = "", "", false, ""
+	st.Note, st.NoteTone, st.ConfirmAuto, st.ConfirmMain, st.Problem = "", "", false, false, ""
 	done := func(note string) (*wire.ActionResult, error) {
 		st.Note, st.NoteTone = note, wire.TonePositive
 		return &wire.ActionResult{View: a.view(ctx, r, st), Toast: note}, nil
@@ -2180,13 +2242,36 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return refuse(l.t("现在开不了：先到 ", "Cannot be switched on: first switch on ") + settingsPath(l) +
 				l.t(" 里打开「"+settingRuntime+"」", " → \""+settingRuntime+"\""))
 		}
+		if acct, err := a.account(ctx, st.Account); on && err == nil {
+			space, err := a.club.Space(ctx, core.DefaultSpace)
+			switch {
+			case err != nil:
+				return failed(err, "")
+			case !a.assistantFit(acct.Provider).Usable:
+				return refuse(l.t("这个账号不能当主助手", "This account cannot be a main assistant"))
+			case !space.AssistantConsented(ctx, st.Account):
+				st.ConfirmMain = true
+				st.Note = l.t("还没开启：请先看下面的说明，同意后再开启", "Not on yet: read the note below and agree first")
+				st.NoteTone = wire.ToneCaution
+				return &wire.ActionResult{View: a.view(ctx, r, st), Toast: st.Note}, nil
+			}
+		}
 		if err := update(map[string]any{"assistant_backend": on}); err != nil {
 			return failed(err, "")
 		}
 		if on {
-			return done(l.t("已设为主助手：在 Persona 对话里选它，就能直接跟它聊", "Now a main assistant: pick it in Persona's chats to talk to it"))
+			return done(l.t(mainOnZh, mainOnEn))
 		}
 		return done(l.t("已不再当主助手：Persona 对话里不会再列出它", "No longer a main assistant: Persona's chats stop offering it"))
+	case actAssistantConsent:
+		if !a.runtimeEnabled() {
+			return refuse(l.t("现在开不了：先到 ", "Cannot be switched on: first switch on ") + settingsPath(l) +
+				l.t(" 里打开「"+settingRuntime+"」", " → \""+settingRuntime+"\""))
+		}
+		if err := update(map[string]any{"assistant_consent": true, "assistant_backend": true}); err != nil {
+			return failed(err, "")
+		}
+		return done(l.t(mainOnZh, mainOnEn))
 	case actInbox:
 		on := strings.TrimSpace(r.Values[fieldInbox]) == "on"
 		if err := update(map[string]any{"inbox": on}); err != nil {

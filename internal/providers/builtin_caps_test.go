@@ -162,3 +162,26 @@ func TestBuiltinLabels(t *testing.T) {
 		}
 	}
 }
+
+// Which built-in providers can be Persona's assistant, and what each cannot do then (docs/assistant-members.md has the
+// same table). It follows from the capabilities alone.
+func TestBuiltinsAsAssistant(t *testing.T) {
+	type F = provider.AssistantFit
+	web := F{Usable: true}
+	webNew := F{Usable: true, NewChats: true}
+	want := map[string]F{
+		"cue": web, "muse2api": web, "gemini_native": web, "muse": web, "claude_duet": web, "dots": web, "gemini_agent": web,
+		"claude_chat": webNew, "claude_work": webNew, "claude_code": webNew, "chatgpt_codex": webNew, "gemini_tasks": webNew,
+		"chatgpt_work": webNew, "chatgpt_chat": webNew, "aistudio": webNew,
+		"grok_bot":     {Usable: true, TurnSignal: true},
+		"echo":         {Usable: true, TurnSignal: true, NewChats: true},
+		"gemini_app":   {Usable: true, TurnSignal: true, Interrupt: true, NewChats: true},
+		"groq":         {Usable: true, NativeTools: true},
+		"cursor_cloud": {TurnSignal: true, Interrupt: true, NewChats: true},
+	}
+	for _, a := range builtins(t) {
+		if got := provider.FitAssistant(a); got != want[a.Name()] {
+			t.Errorf("%s: %+v, want %+v", a.Name(), got, want[a.Name()])
+		}
+	}
+}

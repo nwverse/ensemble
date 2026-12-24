@@ -161,6 +161,12 @@ func StripPersonaContext(s string) string {
 	return strings.TrimSpace(out)
 }
 
+// unwrapContext is a context without its <persona-context> tags. The node sends it wrapped; wrapped again, or cut
+// before its closing tag, it could not be told from the owner's words when the service shows the message back.
+func unwrapContext(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("<persona-context>", "", "</persona-context>", "").Replace(s))
+}
+
 // CapBootstrap keeps inline first-turn instructions <= maxBytes (default 8192 bytes) cleanly on rune boundaries.
 func CapBootstrap(s string, maxBytes int) string {
 	if maxBytes <= 0 {

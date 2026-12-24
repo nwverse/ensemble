@@ -1409,6 +1409,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 		}
 	}
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
+	_ = s.setAccountFlag(ctx, settingAssistantConsents, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
 	s.clearAccountModels(ctx, p.AccountID)

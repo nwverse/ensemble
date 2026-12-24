@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,10 +29,10 @@ func runRuntime(args []string, d deps) int {
 	space := fs.String("space", core.DefaultSpace, "club space name to bridge")
 	personaSock := fs.String("persona-socket", runtime.DefaultPersonaSocketPath(), "Persona runtime unix socket path (or $PERSONA_RUNTIME_SOCKET)")
 	runtimeID := fs.String("runtime-id", "personal-agent-club", "runtime ID advertised to Persona")
-	accountID := fs.String("account", "", "expose only this paired account ID as an assistant backend")
-	allAccounts := fs.Bool("all-accounts", false, "expose all non-paused accounts even if assistant_backend is not enabled")
+	accountID := fs.String("account", "", "expose only this paired account ID as an assistant backend, whatever its switch says: what is said to it goes to its service")
+	allAccounts := fs.Bool("all-accounts", false, "expose all non-paused accounts even if assistant_backend is not enabled: what is said to them goes to their services")
 	launcher := fs.String("launcher", "", "override the primary launcher name offered to Persona")
-	toolRelay := fs.Bool("tool-relay", true, "enable <persona-tool-call> relay for chat-only providers")
+	toolRelay := fs.Bool("tool-relay", true, "let chat-only providers ask for Persona tools with <persona-tool-call>; the owner confirms each call")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
@@ -119,7 +120,7 @@ func runRuntime(args []string, d deps) int {
 		client = sc
 	}
 
-	bridge := runtime.New(runtime.Options{
+	opts := runtime.Options{
 		Client:      client,
 		SocketPath:  *personaSock,
 		StatePath:   filepath.Join(*data, "runtime-state.json"),
@@ -130,7 +131,12 @@ func runRuntime(args []string, d deps) int {
 		AllAccounts: *allAccounts,
 		ToolRelay:   *toolRelay,
 		Log:         log,
-	})
+	}
+	// One account named on the command line has the runtime ID to itself; else each account gets a connection of its own.
+	var bridge interface{ Run(context.Context) error } = runtime.NewFleet(opts)
+	if opts.AccountID != "" || opts.Launcher != "" {
+		bridge = runtime.New(opts)
+	}
 	log.Info("bridging club runtime", "runtime", *runtimeID, "persona_socket", *personaSock, "space", *space, "standalone", *standalone)
 	if err := bridge.Run(ctx); err != nil {
 		fmt.Fprintln(d.stderr, "runtime:", err)

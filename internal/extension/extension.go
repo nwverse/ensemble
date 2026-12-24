@@ -272,7 +272,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 					if dataDir != "" {
 						statePath = filepath.Join(dataDir, "runtime-state.json")
 					}
-					bridge := runtime.New(runtime.Options{
+					bridge := runtime.NewFleet(runtime.Options{
 						Client:     runtime.NewDirectClient(club, core.DefaultSpace),
 						SocketPath: sock,
 						StatePath:  statePath,

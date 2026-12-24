@@ -24,6 +24,9 @@ type SessionBinding struct {
 	BootstrapSent bool      `json:"bootstrap_sent,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// Items and Working are filled for the file only: the transcript, and whether an answer was being waited for.
+	Items   []Item `json:"items,omitempty"`
+	Working bool   `json:"working,omitempty"`
 }
 
 type stateEnvelope struct {

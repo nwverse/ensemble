@@ -27,6 +27,7 @@ const (
 	grokBot                  = "grok_bot"
 	settingIdentity          = "browserIdentity"
 	settingAssistantBackends = "assistantBackendAccounts"
+	settingAssistantConsents = "assistantConsentAccounts"
 	settingInboxAccountsOff  = "inboxAccountsOff"
 	settingInboxSince        = "inboxSince"
 	settingAssistantSessions = "assistantActiveSessions"
@@ -126,6 +127,11 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 			Reason:    "control_changed_to_" + string(nextControl),
 			LeaseUsed: revoked,
 		})
+	}
+	if p.AssistantConsent != nil {
+		if err := s.setAccountFlag(ctx, settingAssistantConsents, a.AccountID, *p.AssistantConsent); err != nil {
+			return protocol.Account{}, err
+		}
 	}
 	if p.AssistantBackend != nil {
 		if err := s.setAssistantBackend(ctx, a.AccountID, *p.AssistantBackend); err != nil {
@@ -487,8 +493,8 @@ func (s *Space) putIdentity(ctx context.Context, in protocol.BrowserIdentity) er
 	return s.store.PutSetting(ctx, settingIdentity, string(b))
 }
 
-func (s *Space) assistantBackends(ctx context.Context) map[string]bool {
-	raw, ok, err := s.store.Setting(ctx, settingAssistantBackends)
+func (s *Space) accountFlags(ctx context.Context, setting string) map[string]bool {
+	raw, ok, err := s.store.Setting(ctx, setting)
 	if err != nil || !ok {
 		return map[string]bool{}
 	}
@@ -499,15 +505,52 @@ func (s *Space) assistantBackends(ctx context.Context) map[string]bool {
 	return m
 }
 
-func (s *Space) setAssistantBackend(ctx context.Context, accountID string, enabled bool) error {
-	m := s.assistantBackends(ctx)
-	if enabled {
+func (s *Space) setAccountFlag(ctx context.Context, setting, accountID string, on bool) error {
+	m := s.accountFlags(ctx, setting)
+	if on {
 		m[accountID] = true
 	} else {
 		delete(m, accountID)
 	}
 	b, _ := json.Marshal(m)
-	return s.store.PutSetting(ctx, settingAssistantBackends, string(b))
+	return s.store.PutSetting(ctx, setting, string(b))
+}
+
+// assistantBackends are the accounts that are assistants: switched on, and their owner agreed. One switched on before
+// the owner was asked is none until they do.
+func (s *Space) assistantBackends(ctx context.Context) map[string]bool {
+	on, agreed := s.accountFlags(ctx, settingAssistantBackends), s.accountFlags(ctx, settingAssistantConsents)
+	for id := range on {
+		if !agreed[id] {
+			delete(on, id)
+		}
+	}
+	return on
+}
+
+// AssistantConsented says whether the owner agreed to accountID being an assistant.
+func (s *Space) AssistantConsented(ctx context.Context, accountID string) bool {
+	return s.accountFlags(ctx, settingAssistantConsents)[accountID]
+}
+
+func (s *Space) setAssistantBackend(ctx context.Context, accountID string, enabled bool) error {
+	if enabled {
+		a, err := s.requireAccount(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		adapter, err := s.adapter(a.Provider)
+		if err != nil {
+			return err
+		}
+		if !provider.FitAssistant(adapter).Usable {
+			return protocol.Conflict("this provider runs jobs and cannot be an assistant").Because(protocol.ReasonAssistantUnfit)
+		}
+		if !s.AssistantConsented(ctx, accountID) {
+			return protocol.Conflict("the owner has not agreed to messages leaving this computer").Because(protocol.ReasonAssistantConsent)
+		}
+	}
+	return s.setAccountFlag(ctx, settingAssistantBackends, accountID, enabled)
 }
 
 // AssistantSessionKeys returns the set of club session keys currently backing a Persona main-assistant session so

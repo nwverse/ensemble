@@ -95,7 +95,7 @@ func TestRuntimeStandaloneHandshake(t *testing.T) {
 			"-data", data,
 			"-standalone",
 			"-demo-echo",
-			"-all-accounts",
+			"-account", "acct-1",
 			"-persona-socket", personaSock,
 		}, d)
 	}()

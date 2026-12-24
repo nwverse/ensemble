@@ -83,19 +83,23 @@ func (a *accounts) doneView(ctx context.Context, l lang, st pageState) *wire.Vie
 		Items:  askItems}
 	sections := []wire.Section{added, ask}
 
-	if a.runtimeEnabled() && a.canChat(ctx, space, acct) {
+	if a.runtimeEnabled() && a.assistantFit(acct.Provider).Usable && a.canChat(ctx, space, acct) {
 		val, now := "off", l.t("现在没有当主助手，不选就保持这样。", "It is not a main assistant now, and stays so if you leave it.")
 		if acct.AssistantBackend {
 			val, now = "on", l.t("现在是主助手。", "It is a main assistant now.")
 		}
-		sections = append(sections, wire.Section{Title: l.t("要不要让它直接当你的主助手？（可以不选）", "Make it your main assistant too? (optional)"),
+		main := wire.Section{Title: l.t("要不要让它直接当你的主助手？（可以不选）", "Make it your main assistant too? (optional)"),
 			Footer: now,
 			Items: []wire.Component{
 				{Type: "text", Style: "secondary", Text: l.t("和上面不一样：上面是让 Persona 助手去用这个账号；主助手是让这个账号自己来当你的助手，在 Persona 对话里选它，由它来回答你。",
 					"Unlike the question above (the Persona assistant using this account), this makes the account itself your assistant: pick it in Persona's chats and it answers you.")},
 				{Type: "segmented", Name: fieldAssistantBackend, Value: val, Action: &wire.Action{ID: actAssistantBackend},
 					Choices: []wire.Choice{{Value: "off", Title: l.t("关闭", "Off")}, {Value: "on", Title: l.t("开启", "On")}}},
-			}})
+			}}
+		if st.ConfirmMain && !acct.AssistantBackend {
+			main.Items = append(main.Items, mainConsentItems(l, acct, a.assistantFit(acct.Provider))...)
+		}
+		sections = append(sections, main)
 	}
 
 	finish.Items = append(finish.Items, wire.Component{Type: "button", Title: l.t("打开这个账号", "Open this account"),

@@ -363,6 +363,8 @@ func TestEveryPageHoldsToCheckView(t *testing.T) {
 			sts = append(sts,
 				pageState{Page: pageAccount, Account: id},
 				pageState{Page: pageAccount, Account: id, ConfirmAuto: true},
+				pageState{Page: pageAccount, Account: id, ConfirmMain: true},
+				pageState{Page: pageDone, Account: id, ConfirmMain: true},
 				pageState{Page: pageDone, Account: id, ConfirmAuto: true},
 				pageState{Page: pageTerminal, Account: id},
 				pageState{Page: pageRepos, Account: id},

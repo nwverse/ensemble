@@ -211,7 +211,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 
 ### 其他子命令
 
-- **`runtime`**：将已开启主助手开关的账号桥接至 Persona 的 `runtime.sock`，供 Persona 直接选作主对话后端（`personal-agent-club runtime -h`）。
+- **`runtime`**：将已开启主助手开关的账号桥接至 Persona 的 `runtime.sock`，供 Persona 直接选作主对话后端。每个账号一条连接，主人同意内容离开这台电脑后才生效；各类账号能做什么、做不到什么见 [docs/assistant-members.md](docs/assistant-members.md)（`personal-agent-club runtime -h`）。
 - **`import`**：将从飞书网关导出的 Agent Bridge 数据包（格式见 [docs/import-bundle.md](docs/import-bundle.md)）原样保留 ID 导入指定 Space，并在导入后执行只读验活（`-dry-run` 不写任何文件）。
 - **`accounts`**：直接以只读方式读取 SQLite 中的账号列表、会话/消息计数、助手控制等级与额度开关，不加锁、不打开凭据保险箱，可在 `serve` 运行期间安全并排调用（`personal-agent-club accounts [-json]`）。
 - **`always-allow`**：只读列出、以及一键撤销页内命令卡的会话「一直允许」租约（`personal-agent-club always-allow list [-all] [-json]`、`always-allow revoke -lease aal_… | -session KEY | -account ID | -everything`）。扩展或 `serve` 运行期间也可撤销，下一张卡起立即生效；授权只能在主人的手机确认卡上完成。

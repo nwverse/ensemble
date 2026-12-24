@@ -32,6 +32,9 @@ const (
 	sendDedupeTTL      = 10 * time.Minute
 	rewatchMaxPages    = 8
 	rewatchPageSize    = 500
+
+	maxRetainedSessionItems = 512
+	maxStoredItems          = 200 // of a conversation, kept over a restart
 )
 
 // Options configure the Persona assistant runtime bridge.
@@ -51,6 +54,11 @@ type Options struct {
 	MaxTurnWait  time.Duration
 	Now          func() time.Time
 	Log          *slog.Logger
+
+	// Set by Fleet. sharedStatePath is the file all accounts' conversations were in before each had a connection of
+	// its own; setSessions replaces the client's SetAssistantSessions.
+	sharedStatePath string
+	setSessions     func(ctx context.Context, keys []string)
 }
 
 type accountTarget struct {
@@ -79,6 +87,7 @@ type sessionState struct {
 	watched         bool
 	turnEpoch       uint64
 	turnCancel      context.CancelFunc
+	readOnly        bool // the turn runs in Persona's plan mode: no tools
 	pendingOutboxID string
 	sentIDs         map[string]sentRecord
 }
@@ -199,18 +208,38 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if bindings == nil && b.opts.sharedStatePath != "" {
+		if bindings, err = loadState(b.opts.sharedStatePath); err != nil {
+			return err
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, sb := range bindings {
-		if !ValidRuntimeSessionID(sb.SessionID) {
+		if !ValidRuntimeSessionID(sb.SessionID) || b.opts.AccountID != "" && sb.AccountID != b.opts.AccountID {
 			continue
 		}
-		b.sessions[sb.SessionID] = &sessionState{
+		s := &sessionState{
 			binding:  sb,
 			status:   "done",
+			items:    sb.Items,
 			itemByID: map[string]Item{},
 			sentIDs:  map[string]sentRecord{},
 		}
+		for _, it := range s.items {
+			s.itemByID[it.ID] = it
+			s.nextSeq = max(s.nextSeq, it.Seq)
+			if it.Role == "assistant" && it.Kind == "text" && strings.TrimSpace(it.Text) != "" {
+				s.lastText = prefix16Units(strings.TrimSpace(it.Text), 200)
+			}
+		}
+		s.rev = int64(s.nextSeq)
+		if sb.Working {
+			// The message went out and its answer was not seen: said, never sent again.
+			s.turnError, s.turnErrorKind = "等回复时 Ensemble 重启了。消息已经发出，回复可能在原网页里；没有自动重发。", "transient"
+		}
+		s.binding.Items, s.binding.Working = nil, false
+		b.sessions[sb.SessionID] = s
 	}
 	return nil
 }
@@ -218,7 +247,10 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 func (b *Bridge) persistStateLocked() {
 	bindings := make([]SessionBinding, 0, len(b.sessions))
 	for _, s := range b.sessions {
-		bindings = append(bindings, s.binding)
+		sb := s.binding
+		sb.Working = s.status == "working"
+		sb.Items = s.items[max(0, len(s.items)-maxStoredItems):]
+		bindings = append(bindings, sb)
 	}
 	path := b.opts.StatePath
 	// Best effort write; avoid blocking long while holding locks by copying slice first.
@@ -236,6 +268,10 @@ func (b *Bridge) syncAssistantSessionsBestEffort(ctx context.Context) {
 		}
 	}
 	b.mu.Unlock()
+	if b.opts.setSessions != nil {
+		b.opts.setSessions(ctx, keys)
+		return
+	}
 	_ = b.opts.Client.SetAssistantSessions(ctx, keys)
 }
 
@@ -692,7 +728,10 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		ClientMsgID             string `json:"client_msg_id"`
 		Assistant               bool   `json:"assistant"`
 		Context                 string `json:"context"`
+		Mode                    string `json:"mode"`
 		SupervisionInstructions string `json:"supervision_instructions"`
+
+		Images []json.RawMessage `json:"images"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, &RPCError{Code: "invalid_params", Message: "bad session.send params"}
@@ -704,6 +743,9 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		}
 	}
 
+	if len(p.Images) > 0 {
+		return nil, &RPCError{Code: "unsupported", Message: errNoImages.Error()}
+	}
 	cleanText := strings.TrimSpace(StripPersonaContext(p.Text))
 	if cleanText == "" {
 		return nil, &RPCError{Code: "invalid_params", Message: "session.send requires non-empty text"}
@@ -744,6 +786,15 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		}
 	}
 
+	// Without chats of its own per conversation, the service has one thread for all: two turns at once in it could not
+	// tell whose answer is whose.
+	for _, other := range b.sessions {
+		if other != s && other.status == "working" && s.binding.SessionKey != "" && other.binding.SessionKey == s.binding.SessionKey {
+			b.mu.Unlock()
+			return nil, &RPCError{Code: "busy", Message: "另一个对话正在等「" + s.binding.Title + "」回复。它只有一个聊天，等那边答完再发。"}
+		}
+	}
+
 	// Supersede any previous active turn on this session cleanly.
 	if s.turnCancel != nil {
 		s.turnCancel()
@@ -762,6 +813,7 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 	bootstrapSent := s.binding.BootstrapSent
 	s.turnError, s.turnErrorKind, s.turnErrorCode, s.turnErrorReset = "", "", "", nil
 	s.status = "working"
+	s.readOnly = p.Mode == "plan"
 	s.binding.UpdatedAt = now
 	var userItem Item
 	if !unseenRetry {
@@ -799,14 +851,16 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 
 	// Build outbound message with delta <persona-context> (capped on first turn) and compact tool catalog.
 	var prefixParts []string
-	if ctxText := strings.TrimSpace(p.Context); ctxText != "" {
+	if ctxText := unwrapContext(p.Context); ctxText != "" {
 		if !bootstrapSent {
 			ctxText = CapBootstrap(ctxText, defaultBootstrapB)
 		}
 		prefixParts = append(prefixParts, "<persona-context>\n"+ctxText+"\n</persona-context>")
 	}
-	if b.opts.ToolRelay && b.hubConnectedSnapshot() {
+	var offered []MCPTool
+	if b.opts.ToolRelay && p.Mode != "plan" && b.hubConnectedSnapshot() {
 		if mcpTools := b.fetchMCPTools(ctx, p.SessionID, p.Assistant); len(mcpTools) > 0 {
+			offered = mcpTools
 			if cat := FormatToolCatalog(mcpTools, maxToolRelayBytes); cat != "" {
 				prefixParts = append(prefixParts, cat)
 			}
@@ -840,7 +894,7 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		}
 	} else {
 		knownExtIDs = b.snapshotKnownMessages(ctx, backingKey)
-		seed := fmt.Sprintf("%s:%s:%d", p.SessionID, cmID, epoch)
+		seed := fmt.Sprintf("%s:%s:%s:%d", b.instance, p.SessionID, cmID, epoch)
 		if cmID != "" && !unseenRetry && uuidShapeRe.MatchString(cmID) {
 			outboxID = cmID
 		} else {
@@ -865,8 +919,13 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 	b.mu.Unlock()
 
 	if sendErr != nil {
-		b.finishTurnError(s, epoch, "", "", sendErr.Error(), nil)
-		return nil, &RPCError{Code: "send_failed", Message: sendErr.Error()}
+		raw := sendErr.Error()
+		if c := provider.CodeOf(sendErr); c != "" {
+			raw = c
+		}
+		kind, code, text := turnFailure(raw)
+		b.finishTurnError(s, epoch, kind, code, text, nil)
+		return nil, &RPCError{Code: "send_failed", Message: text}
 	}
 
 	localStatus := protocol.LocalSent
@@ -898,9 +957,13 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 	case protocol.LocalFailed:
 		tcancel()
 		kind, code, resetAt := b.classifySendFailure(ctx, acctID, localErr)
-		b.finishTurnError(s, epoch, kind, code, localErr, resetAt)
+		text := localErr
+		if kind != "usage_limit" {
+			kind, code, text = turnFailure(localErr)
+		}
+		b.finishTurnError(s, epoch, kind, code, text, resetAt)
 		b.emitUsageWindows(b.currentPeer())
-		return nil, &RPCError{Code: "send_failed", Message: localErr}
+		return nil, &RPCError{Code: "send_failed", Message: text}
 	}
 
 	b.mu.Lock()
@@ -915,7 +978,7 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 	go func() {
 		defer b.turnWG.Done()
 		defer tcancel()
-		b.runWatchTurn(tctx, s, epoch, backingKey, knownExtIDs, cleanText)
+		b.runWatchTurn(tctx, s, epoch, backingKey, knownExtIDs, cleanText, offered)
 	}()
 	return map[string]any{"ok": true}, nil
 }
@@ -953,7 +1016,7 @@ func (b *Bridge) snapshotKnownMessages(ctx context.Context, sessionKey string) m
 	return known
 }
 
-func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64, backingKey string, knownExtIDs map[string]bool, sentUserText string) {
+func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64, backingKey string, knownExtIDs map[string]bool, sentUserText string, offered []MCPTool) {
 	evCh, stopSub := b.opts.Client.Subscribe(ctx)
 	defer stopSub()
 
@@ -978,6 +1041,11 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 		}
 		if syncFirst {
 			_ = b.opts.Client.SyncAccount(ctx, s.binding.AccountID)
+			if raw := b.accountFailure(ctx, s.binding.AccountID); raw == provider.CodeAuthFailed || raw == provider.CodeHumanCheck {
+				kind, code, text := turnFailure(raw)
+				b.finishTurnError(s, epoch, kind, code, text, nil)
+				return true
+			}
 		}
 		page, err := b.opts.Client.Messages(ctx, protocol.MessagesParams{SessionKey: backingKey, Limit: 100})
 		hasActiveStatusBlock := false
@@ -1005,8 +1073,9 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 				}
 				if m.Role == protocol.RoleUser {
 					stripped := strings.TrimSpace(StripPersonaContext(text))
-					if stripped == lastUserEchoed {
-						// Avoid duplicating the user prompt we already appended locally.
+					if stripped == lastUserEchoed || strings.HasPrefix(stripped, "<persona-tool-result") ||
+						slices.ContainsFunc(s.items, func(it Item) bool { return it.Role == "user" && it.Kind == "text" && it.Text == stripped }) {
+						// Already shown: this turn's message, or an earlier turn's that was cut off before the service listed it.
 						continue
 					}
 					if stripped != "" {
@@ -1023,6 +1092,7 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 			}
 			b.mu.Unlock()
 			if len(emitted) > 0 {
+				idleSince = time.Time{}
 				b.pushNewItems(s.binding.SessionID, emitted)
 				b.pushSessions()
 			}
@@ -1049,7 +1119,11 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 				}
 			}
 		} else if sawAssistantReply && !hasActiveStatusBlock {
-			settled = true
+			// Nothing says whether the service is still writing, and it may answer in several messages.
+			if idleSince.IsZero() {
+				idleSince = now
+			}
+			settled = now.Sub(idleSince) >= max(b.opts.IdleDebounce, 3*b.opts.PollInterval)
 		}
 
 		if !settled {
@@ -1057,17 +1131,19 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 		}
 
 		if b.opts.ToolRelay && step < maxToolSteps && b.hubConnectedSnapshot() {
-			if name, rawArgs, ok := ParseToolCall(lastReplyText); ok {
+			if name, rawArgs, ok := relayedCall(lastReplyText, offered); ok {
 				step++
+				if !b.confirmTool(ctx, s, epoch, step, name, rawArgs) {
+					b.addNotice(s, epoch, "没有执行工具「"+name+"」：你没有同意，或没能问到你。它不会收到任何结果。")
+					b.finishTurnDone(s, epoch)
+					return true
+				}
 				res, callErr := b.executeRelayedTool(ctx, s, epoch, name, rawArgs)
 				if ctx.Err() != nil || b.sessionEpoch(s) != epoch {
 					return true
 				}
 				toolResp := formatToolRelayResult(name, res, callErr)
-				if sent, nextID := b.sendRelayFollowup(ctx, s, epoch, backingKey, toolResp, step); sent {
-					if nextID != "" {
-						_ = nextID
-					}
+				if sent, _ := b.sendRelayFollowup(ctx, s, epoch, backingKey, toolResp, step); sent {
 					lastUserEchoed = strings.TrimSpace(toolResp)
 					lastReplyText = ""
 					sawAssistantReply = false
@@ -1095,7 +1171,7 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 			return
 		case <-deadline.C:
 			if ctx.Err() == nil && b.sessionEpoch(s) == epoch {
-				b.finishTurnDone(s, epoch)
+				b.finishTurnError(s, epoch, "transient", "", "等了很久还没有回复，已经不再等。消息已经发出，回复可能在原网页里；没有自动重发。", nil)
 			}
 			return
 		case ev, ok := <-evCh:
@@ -1120,7 +1196,7 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 }
 
 func (b *Bridge) sendRelayFollowup(ctx context.Context, s *sessionState, epoch uint64, backingKey, toolResp string, step int) (bool, string) {
-	outboxID := DeterministicUUID(fmt.Sprintf("%s:relay:%d:%d", s.binding.SessionID, epoch, step))
+	outboxID := DeterministicUUID(fmt.Sprintf("%s:%s:relay:%d:%d", b.instance, s.binding.SessionID, epoch, step))
 	msg, err := b.opts.Client.Send(ctx, protocol.SendParams{
 		SessionKey: backingKey,
 		ClientID:   outboxID,
@@ -1209,9 +1285,11 @@ func (b *Bridge) runToolCallerTurn(ctx context.Context, s *sessionState, epoch u
 	var mcpTools []MCPTool
 	if b.hubConnectedSnapshot() {
 		b.mu.Lock()
-		sid, asst := s.binding.SessionID, s.binding.Assistant
+		sid, asst, readOnly := s.binding.SessionID, s.binding.Assistant, s.readOnly
 		b.mu.Unlock()
-		mcpTools = b.fetchMCPTools(ctx, sid, asst)
+		if !readOnly {
+			mcpTools = b.fetchMCPTools(ctx, sid, asst)
+		}
 	}
 	defs := make([]provider.ToolDef, 0, len(mcpTools))
 	for _, t := range mcpTools {
@@ -1276,7 +1354,11 @@ func (b *Bridge) runToolCallerTurn(ctx context.Context, s *sessionState, epoch u
 			if ctx.Err() != nil || b.sessionEpoch(s) != epoch {
 				return
 			}
-			toolRes, callErr := b.executeRelayedToolWithID(ctx, s, epoch, tc.ID, tc.Name, tc.Args)
+			var toolRes MCPCallResult
+			callErr := errors.New("this tool was not offered")
+			if slices.ContainsFunc(mcpTools, func(t MCPTool) bool { return t.Name == tc.Name }) {
+				toolRes, callErr = b.executeRelayedToolWithID(ctx, s, epoch, tc.ID, tc.Name, tc.Args)
+			}
 			if ctx.Err() != nil || b.sessionEpoch(s) != epoch {
 				return
 			}
@@ -1434,6 +1516,17 @@ func (b *Bridge) sessionEpoch(s *sessionState) uint64 {
 	return s.turnEpoch
 }
 
+func (b *Bridge) addNotice(s *sessionState, epoch uint64, text string) {
+	b.mu.Lock()
+	if s.turnEpoch != epoch {
+		b.mu.Unlock()
+		return
+	}
+	it := b.appendItemLocked(s, "assistant", "notice", text, "", "", "", nil, false)
+	b.mu.Unlock()
+	b.pushNewItems(s.binding.SessionID, []Item{it})
+}
+
 func (b *Bridge) finishTurnDone(s *sessionState, epoch uint64) {
 	b.mu.Lock()
 	if s.turnEpoch != epoch {
@@ -1483,7 +1576,6 @@ func (b *Bridge) appendItemLocked(s *sessionState, role, kind, text, clientMsgID
 		ToolInput:   toolInput,
 		IsError:     isError,
 	}
-	const maxRetainedSessionItems = 512
 	s.items = append(s.items, it)
 	s.itemByID[it.ID] = it
 	if len(s.items) > maxRetainedSessionItems {
