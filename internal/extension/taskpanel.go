@@ -36,7 +36,8 @@ import (
 //	已停止  cancelled the account stopped: allowance used up, signed out, computer offline, paused
 //	完成    done      it answered and went quiet
 //
-// A terminal run is final (the hub's contract); the next dispatch to the same session links a new run.
+// A terminal run is final (the hub's contract); the next dispatch to the same session links a new run. So is closing
+// the to-do: a run whose to-do was closed under it ends there, and only work handed over since makes a new to-do.
 
 // panelSource is the external-run source slug.
 const panelSource = "ensemble"
@@ -89,9 +90,30 @@ type panelRun struct {
 	LastChangeMs int64  `json:"last_change_ms,omitempty"`
 	// Linked: the run is on the to-do (a failed link is tried again).
 	Linked bool `json:"linked,omitempty"`
+	// NewWork: work was handed over that no open to-do is known to have taken yet. Finding the to-do closed then means
+	// a new one; without it the owner closed the run's own to-do.
+	NewWork bool `json:"new_work,omitempty"`
+	// Closed: the owner closed (or deleted) the to-do under the run, which is no longer followed.
+	Closed bool `json:"closed,omitempty"`
+
+	making bool // dispatch is making the to-do: not looked at until it has
 }
 
+// renew makes r a run the hub has not seen: a run id stays bound to the to-do it was first linked to, even closed.
+func (r *panelRun) renew(nowMs int64) {
+	id := panelRunID(r.SessionKey, nowMs)
+	if id == r.RunID {
+		id = panelRunID(r.SessionKey, nowMs+1)
+	}
+	r.RunID, r.Status, r.Summary, r.ReportedMs, r.Linked, r.Closed = id, "", "", 0, false, false
+}
+
+func panelRunID(sessionKey string, ms int64) string { return fmt.Sprintf("%s@%d", sessionKey, ms) }
+
 func (r *panelRun) terminal() bool {
+	if r.Closed {
+		return true
+	}
 	switch r.Status {
 	case runDone, runFailed, runCancelled:
 		return r.Linked
@@ -194,22 +216,28 @@ func (p *taskPanel) dispatch(ctx context.Context, sessionKey, clientID, todoID, 
 	case prev != nil && !prev.terminal() && (todoID == "" || todoID == prev.TodoID):
 		// More work for a run that is still going: the same run follows the new message.
 		prev.ClientID, prev.StartedMs, prev.LastChangeMs, prev.LastAnswer = clientID, now, now, ""
+		prev.NewWork = true
 		p.saveLocked()
 		p.mu.Unlock()
 		p.poke()
 		return
 	case todoID != "":
-		run.TodoID = todoID
+		run.TodoID, run.NewWork = todoID, true
 	case prev != nil:
-		run.TodoID = prev.TodoID // the session's to-do, while it is open (a closed one is replaced when linking)
+		// The session's to-do, while it is open (a closed one is replaced when linking).
+		run.TodoID, run.NewWork = prev.TodoID, true
 	}
-	run.RunID = fmt.Sprintf("%s@%d", sessionKey, now)
+	run.RunID = panelRunID(sessionKey, now)
+	run.making = run.TodoID == ""
 	p.runs[sessionKey] = run
 	p.saveLocked()
 	mine := *run // run belongs to the map (and its lock) from here
 	p.mu.Unlock()
 	if mine.TodoID == "" {
 		p.ensureTodo(ctx, &mine, text)
+		p.mu.Lock()
+		run.making = false
+		p.mu.Unlock()
 	}
 	p.poke()
 }
@@ -282,7 +310,7 @@ func (p *taskPanel) evaluateAll(ctx context.Context) {
 func (p *taskPanel) evaluate(ctx context.Context, space *core.Space, k string) {
 	p.mu.Lock()
 	r := p.runs[k]
-	if r == nil {
+	if r == nil || r.making {
 		p.mu.Unlock()
 		return
 	}
@@ -296,7 +324,7 @@ func (p *taskPanel) evaluate(ctx context.Context, space *core.Space, k string) {
 			return
 		}
 	}
-	if cur.Linked && status == cur.Status && summary == cur.Summary {
+	if cur.Linked && !cur.NewWork && status == cur.Status && summary == cur.Summary {
 		p.store(k, cur)
 		return
 	}
@@ -311,8 +339,13 @@ func (p *taskPanel) store(k string, r panelRun) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if cur := p.runs[k]; cur != nil && cur.RunID == r.RunID {
-		if cur.StartedMs != r.StartedMs { // the run took more work meanwhile: keep its new start
+		if cur.StartedMs != r.StartedMs || cur.ClientID != r.ClientID { // the run took more work meanwhile: keep its new start
 			r.ClientID, r.StartedMs, r.LastChangeMs, r.LastAnswer = cur.ClientID, cur.StartedMs, cur.LastChangeMs, cur.LastAnswer
+			r.NewWork = true
+			if r.terminal() { // it ended without that work, which goes on as a run of its own
+				r.renew(p.now().UnixMilli())
+				p.poke()
+			}
 		}
 		*cur = r
 	}
@@ -488,17 +521,35 @@ func (p *taskPanel) ensureTodo(ctx context.Context, r *panelRun, text string) {
 		p.log.Warn("task panel: to-do not made", "err", err)
 		return
 	}
-	r.TodoID = todo.ID
+	r.TodoID, r.NewWork = todo.ID, false
 	p.mu.Lock()
 	if cur := p.runs[r.SessionKey]; cur != nil && cur.RunID == r.RunID {
-		cur.TodoID = todo.ID
+		cur.TodoID, cur.NewWork = todo.ID, false
 		p.saveLocked()
 	}
 	p.mu.Unlock()
 }
 
+// renewRun gives r a new run id, on todoID ("" to have one made), here and in the kept runs. False when a newer
+// dispatch replaced the run meanwhile.
+func (p *taskPanel) renewRun(r *panelRun, todoID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur := p.runs[r.SessionKey]
+	if cur == nil || cur.RunID != r.RunID {
+		return false
+	}
+	now := p.now().UnixMilli()
+	r.renew(now)
+	cur.renew(now)
+	r.TodoID, cur.TodoID = todoID, todoID
+	p.saveLocked()
+	return true
+}
+
 // report links or updates the run on its to-do. A to-do with another run linked has it unlinked first (the
-// session's earlier run, ended); a closed to-do is replaced by a new one.
+// session's earlier run, ended). A closed to-do is replaced by a new one when there is new work for it; else the
+// owner closed it on this run, which ends there.
 func (p *taskPanel) report(ctx context.Context, r *panelRun, status, summary string) bool {
 	api := p.api()
 	if api == nil {
@@ -512,25 +563,46 @@ func (p *taskPanel) report(ctx context.Context, r *panelRun, status, summary str
 		Status: wire.TodoEventExternalRunStatus(status), Summary: clipRunes(summary, panelSummaryChars), UpdatedAt: at}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	unlinked := false
 	for attempt := 0; attempt < 3; attempt++ {
 		_, err := api.PutTodoExternalRun(cctx, r.TodoID, run)
 		if err == nil {
-			r.ReportedMs = at.UnixMilli()
+			r.ReportedMs, r.NewWork = at.UnixMilli(), false
 			return true
 		}
-		switch hubCode(err) {
+		code := hubCode(err)
+		switch code {
+		case "external_run_linked", "external_run_terminal", "external_run_stale":
+			r.NewWork = false // the to-do is open: the hub looks at that first
+		}
+		switch code {
 		case "external_run_linked":
+			if unlinked { // not this to-do's earlier run then: another to-do holds this run id
+				if !p.renewRun(r, r.TodoID) {
+					return false
+				}
+				run.RunID = wire.TodoEventExternalRunID(r.RunID)
+				continue
+			}
 			if _, derr := api.DeleteTodoExternalRun(cctx, r.TodoID); derr != nil {
 				p.log.Warn("task panel: old run not unlinked", "err", derr)
 				return false
 			}
+			unlinked = true
 			continue
-		case "todo_closed", "todo_not_found":
-			r.TodoID = ""
+		case "todo_closed", "todo_not_found", "not_found":
+			if !r.NewWork {
+				r.Closed, r.ReportedMs = true, at.UnixMilli()
+				return false
+			}
+			if !p.renewRun(r, "") {
+				return false
+			}
 			p.ensureTodo(ctx, r, "")
 			if r.TodoID == "" {
 				return false
 			}
+			run.RunID = wire.TodoEventExternalRunID(r.RunID)
 			continue
 		case "external_run_terminal":
 			return true // already final as told
