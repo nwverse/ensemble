@@ -96,7 +96,7 @@ func (a *accounts) bindMachineSection(ctx context.Context, l lang, acct protocol
 	if candidate == "" {
 		sec.Items = []wire.Component{
 			{Type: "field", Kind: wire.FieldKindText, Label: l.t("「机器」页中的机器编号", "Machine ID from Machines"), Name: fieldHubMachine},
-			{Type: "button", Title: l.t("查找这台机器", "Find this computer"), Action: &wire.Action{ID: actMachineFind}},
+			{Type: "button", Title: l.t("查找这台机器", "Find this computer"), Action: &wire.Action{ID: actMachineFind, Submit: true}},
 		}
 		return []wire.Section{sec}
 	}

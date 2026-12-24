@@ -88,6 +88,10 @@ func TestBindExistingMachine(t *testing.T) {
 			if data := cloudJSON(t, render(t, h, page)); !strings.Contains(data, "使用已有机器") || !strings.Contains(data, "copy_machine_id") {
 				t.Fatalf("no way to use an existing computer: %s", data)
 			}
+			// The apps send what is typed only with an action that submits the page's fields.
+			if a := buttonAction(render(t, h, page), actMachineFind); a == nil || !a.Submit {
+				t.Fatalf("the machine ID typed on the page never reaches the lookup: %+v", a)
+			}
 			for id, want := range map[string]string{"": "只填机器编号", "persona://link?code=secret-code": "只填机器编号", "missing": "没有这个编号", "waiting": "等待主人确认", "foreign": "无法核实", othersID: "属于另一个账号"} {
 				res := act(t, h, page, actMachineFind, map[string]string{fieldHubMachine: id})
 				data := cloudJSON(t, res)
@@ -195,4 +199,16 @@ func TestBindExistingMachine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// buttonAction is the action of the button on v that runs id, nil when there is none.
+func buttonAction(v *wire.View, id string) *wire.Action {
+	for _, sec := range v.Sections {
+		for _, c := range sec.Items {
+			if c.Type == "button" && c.Action != nil && c.Action.ID == id {
+				return c.Action
+			}
+		}
+	}
+	return nil
 }
