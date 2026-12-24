@@ -249,6 +249,7 @@ HTTP 接口（`serve`）：
 - `GET /v1/spaces/{space}/events`：Server-Sent Events 实时事件流（`event: agentsrc.updated`，`data: {"session_keys"?: [...]}`）
 - `GET /health`：`200 ok` 存活探针
 - 开启 `-web` / `-demo` 时：`GET /`、`GET /assets/*`、`GET /v1/web/meta` 与 `GET /v1/tiles/{name}` 提供内嵌 Web 工作台与品牌 PNG 图标；无令牌本地回环模式的 RPC/SSE 请求须携带回环 `Host`/`Origin`、`X-Ensemble-Web: 1` 请求头以及本地密钥（Cookie 或 `X-Ensemble-Local-Key`）；缺少密钥时返回 `403`（`local_key_required`），且 `/v1/web/meta` 不透露任何 club 信息。
+- 使用 `-companion-socket`（需同时使用 `-web` 与 `-tokens`）时：`POST /v1/web/companion` 可访问主人在 Persona 扩展里选定的账号，每次发信都须主人批准（[docs/companion-bridge.md](docs/companion-bridge.md)）。
 - 未配置 `-tokens` 时，Web 工作台只信任**直连**的回环连接：TCP 对端必须是回环 IP，且请求不得携带任何反向代理头（`X-Forwarded-*`、`Forwarded`、`X-Real-IP`、`Via`、`CF-*`、`Tailscale-*`、`True-Client-IP` 等）；否则页面、静态资源、meta 与 tiles 一律返回 `404`，RPC/SSE 返回 `403`。如需经 Tailscale Serve、cloudflared、nginx 等代理访问 Web 工作台，请以 `-tokens` 启动 `serve`。
 - **安全警告：** 代理头检测只能识别会添加此类请求头的代理。同机上不添加任何转发头的反代或端口转发——nginx 裸写 `proxy_pass http://127.0.0.1:PORT;`、Go `httputil.ReverseProxy` 搭配 `Rewrite`/`SetURL`、`socat`、nginx `stream`、`ssh -R`——会让远端调用方与本机浏览器完全无法区分。真正把这类调用方挡在外面的是本地密钥（#128）：没有密钥，经此类代理的请求一律 `403`。持有密钥者即被视为所有者（无论是否经过代理），切勿把启动地址贴到他人可见之处；共享或远程访问请使用 `-tokens`。Unix socket（信任其所有者）与 `-tokens` 模式不使用本地密钥。
 
