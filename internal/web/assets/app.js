@@ -4,7 +4,7 @@
   const I18N = {
     zh: {
       cursorReceipt:'只读复查上次启动', cursorList:'列出已保存环境', savedEnv:'已有 Cursor 环境的完整名称', targetOS:'目标系统', checkBuild:'只读检查系统和构建',
-      cursorVerify:'做端到端验证：运行改动、录屏或截图，推送分支并更新同一个草稿 PR。会增加用量。如果在 Cursor 里开了 Post artifacts to GitHub，拿到链接的人无需登录就能看到截图和录屏。',
+      cursorVerify:'做端到端验证：运行改动、录屏或截图，推送分支并备好 PR 描述。还没有 PR 时，可能要到 Cursor 任务页点 Create PR。会增加用量。Cursor 可能把截图和录屏放进 PR，嵌入的图片和视频无需登录就能查看。可在 Cursor 的 Post artifacts to GitHub 设置里核对。',
       cursorConsent:'启动可能计费。我已核对所选账号、环境和可用套餐额度，确认启动一次。',
       group: '新建群聊', create: '创建', groupName: '群聊名称', back: '‹ 会话列表', all: '全部账号',
       explain: '选 2–32 个可写会话。仅显示群内提案和回执，确认后仍需手动发送给单个成员。',
@@ -79,7 +79,7 @@
     },
     en: {
       cursorReceipt:'Recheck last launch (read only)', cursorList:'List saved environments', savedEnv:'Exact saved Cursor environment name', targetOS:'Target OS', checkBuild:'Check OS and build (read only)',
-      cursorVerify:'Verify end to end: run the change, record it, push the branch and update one draft PR. Uses more tokens. If Post artifacts to GitHub is on in Cursor, anyone with a link can view the screenshots and recordings without signing in.',
+      cursorVerify:'Verify end to end: run the change, record it, push the branch and prepare the PR description. If there is no PR yet, you may need to select Create PR on the Cursor task page. Uses more tokens. Cursor may put screenshots and recordings in the PR, where embedded media can be viewed without signing in. Check Post artifacts to GitHub in Cursor.',
       cursorConsent:'Starting may incur charges. I verified this account, environment and included quota. Start once.',
       group: 'New group', create: 'Create', groupName: 'Group name', back: '‹ Conversations', all: 'All accounts',
       explain: 'Choose 2–32 writable chats. Only proposals and receipts appear here. Approve, then send to one recipient.',

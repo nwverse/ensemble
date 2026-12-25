@@ -1,6 +1,6 @@
 # Cursor 云 Agent 端到端验证
 
-派 Cursor Cloud 任务时可选「做端到端验证」。云 Agent 会在自己的云电脑上运行改动、录屏或截图，并把步骤和结果写进同一个草稿 PR。Ensemble 随后只读检查有没有本轮的截图或录屏，并显示 Agent 自报的结果，不核对画面内容。资料查阅日期为 2026-12-25 UTC。
+派 Cursor Cloud 任务时可选「做端到端验证」。云 Agent 会在自己的云电脑上运行改动、录屏或截图，并推送分支，把步骤和结果写进 PR 描述。Ensemble 随后只读检查有没有本轮的截图或录屏，并显示 Agent 自报的结果，不核对画面内容。资料查阅日期为 2026-12-25 UTC。
 
 ## 研究结论
 
@@ -44,10 +44,12 @@ Cursor 文档现在跳转到 docs.grok.com，页面里的产品名混用 Cursor 
 | 桌面操作 | 每个云 Agent 有独立虚机和完整桌面，可用鼠标、键盘和浏览器。[能力页][cap] | 直接复用 |
 | 截图、录屏 | Agent 会生成截图、视频和日志引用来展示工作。[能力页][cap] | 直接复用。录制工具、分辨率和时长上限没有查到 |
 | 制品 | 按 Agent 保存，跨运行保留。接口返回路径、大小和更新时间，下载地址 15 分钟有效。[接口文档][api] | 只读列表，不下载 |
-| 嵌进 GitHub PR 描述 | 需要自行打开 **Post artifacts to GitHub**。[能力页][cap] | 由用户决定是否打开 |
+| 嵌进 GitHub PR 描述 | 由 **Post artifacts to GitHub** 设置决定。[能力页][cap] | 由用户选择 |
 | 用户接管桌面 | 可以随时接管，再交还给 Agent。[能力页][cap] | 需要时在 Cursor 里操作 |
 
-开关属于自行选择开启，所以可以认定默认关闭。打开后，PR 描述里的图片和视频使用很长且难猜的网址，**无需登录就能查看**，私有仓库也一样。
+能力页把这个设置写成需要自行开启。但 2026-12-25 查看实际设置页，下拉只有 Default、Post artifact 和 Link only 三项，各项没有单独说明。**默认行为页面未写明，没有完全关闭的选项。**
+
+官方说明，嵌进 PR 描述的图片和视频使用很长且难猜的网址，**无需登录就能查看**。Link only 放的链接是否需要登录，页面没有写明。
 
 ### 是否额外收费
 
@@ -63,10 +65,10 @@ Cursor 文档现在跳转到 docs.grok.com，页面里的产品名混用 Cursor 
 ## 使用
 
 1. 网页端：在「新建任务」里选择 Cursor 账号并检查环境，勾选「做端到端验证」，再确认启动。默认不勾选。
-2. 助手端：调用 club_agent_start 时传 verify: true。确认卡会写明要录屏或截图、推送分支和更新草稿 PR，并提醒媒体链接可能无需登录就能查看。其他账号传这个参数会被拒绝。
+2. 助手端：调用 club_agent_start 时传 verify: true。确认卡会写明要录屏或截图、推送分支和备好 PR 描述，并提醒可能要点 Create PR，以及媒体链接可能无需登录就能查看。其他账号传这个参数会被拒绝。
 3. 任务结束后，打开「账号 → 云电脑 → 任务」，点「只读查询运行和制品」。
 
-附加的要求固定在 [proof.go](../internal/provider/cursorcloud/proof.go)，每次派活生成一个新编号。Ensemble 自身不推送代码，也不修改 PR。autoCreatePR 仍为关闭，因为官方没有说明它开出的是不是草稿。
+附加的要求固定在 [proof.go](../internal/provider/cursorcloud/proof.go)，每次派活生成一个新编号。Ensemble 自身不推送代码，也不修改 PR。autoCreatePR 仍为关闭，因为官方没有说明它开出的是不是草稿。2026-12-25 试跑时，云 Agent 因此没有直接开出 PR，只备好了标题和描述，需要用户在 Cursor 任务页点 **Create PR**。这样创建的 PR 是不是草稿还没有验证。
 
 ## 结果怎么判断
 
@@ -93,14 +95,31 @@ Cursor 文档现在跳转到 docs.grok.com，页面里的产品名混用 Cursor 
 
 ## 真实云机试跑
 
-尚未执行。试跑会消耗用量，并向所选仓库推送一个分支、开一个草稿 PR，需要用户先同意。
+### 2026-12-25 结果
+
+在一个公开 fork 上用 Grok 4.7 跑了一次，只改命令行帮助里的一句话。启动用的是现成的 Cursor 接口工具，任务末尾手动附上同一份验证要求。所以这次**没有测到** Ensemble 的勾选和读回。结果由人工按上面的规则核对。
+
+| 核对项 | 结果 |
+| --- | --- |
+| 运行 | 正常完成，用时 3 分 1 秒 |
+| 改动 | 只有一个提交，只改了指定的一行 |
+| 本轮证据 | 有一张带本次编号的截图，在运行开始后写入。没有录屏 |
+| 结果行 | 最后一行格式正确，自报 PASS |
+| 草稿 PR | **没有创建**。Agent 说明需要用户点 Create PR |
+| 上游仓库 | 分支和 PR 没有变化 |
+| Always create PRs | 设置页为开启，请求里关闭自动开 PR。这一次没有自动开出 PR |
+| Link only 的效果 | 没有 PR，因此没有测到 |
+
+截图画面需要账号主人打开核对。实际用量没有读到。
+
+下面是用 Ensemble 再试一次的步骤。试跑会消耗用量，并向所选仓库推送一个分支，需要用户先同意。
 
 ### 用户先确认
 
 1. 在 [Usage](https://grok.com/dashboard/usage) 查看套餐、剩余用量和重置日期。旧套餐查看 [Billing](https://grok.com/dashboard/billing)。设好额外消费上限。
 2. 准备一个已保存的 Ubuntu 环境，写明平台为 ubuntu，包含测试仓库且最新构建已生效。仓库里不能有覆盖它的 .cursor/environment.json，否则 Ensemble 会拒绝启动。
 3. 确认 Cursor 对测试仓库有推送和开 PR 的权限。
-4. 决定是否在 [Cloud Agents 设置](https://grok.com/dashboard/cloud-agents/preferences)打开 **Post artifacts to GitHub**。打开后媒体无需登录就能查看。保持关闭也能试跑，证据留在 Cursor 任务里。
+4. 在 [Cloud Agents 设置](https://grok.com/dashboard/cloud-agents/preferences)选择 **Post artifacts to GitHub** 的选项。不想嵌入媒体就选 Link only。默认行为页面未写明，没有完全关闭的选项。同页的 **Always create PRs** 也要核对，它可能让 Cursor 自动开 PR。
 5. Enterprise 团队还要确认管理员没有关闭 **Computer use**。
 
 ### 步骤
@@ -118,13 +137,13 @@ Cursor 文档现在跳转到 docs.grok.com，页面里的产品名混用 Cursor 
 5. 结束后在「云电脑」读取结果，并在 Cursor 和 GitHub 核对以下各项。
    - Agent ID 和运行 ID 与 Ensemble 显示的一致。
    - 画面确实是新文字，没有私人信息。
-   - 只有一个 PR，且为草稿。描述写了步骤、结果和没测的部分。
-   - 打开开关时，图片或视频出现在 PR 描述里。
+   - 如果还没有 PR，由用户决定是否点 Create PR。创建后只有一个 PR，且为草稿。描述写了步骤、结果和没测的部分。
+   - PR 描述里的媒体与 **Post artifacts to GitHub** 的选项一致。
 6. 记录用量页前后的差值。也可以用 GET /v1/agents/{id}/usage 读取本任务的 token 数。
 
 ### 预计用量
 
-没有实测数据。下面按一次小改动的假设估算，不能当作报价。
+试跑没有读到实际用量。下面按一次小改动的假设估算，不能当作报价。
 
 | 假设 | 数量 | Grok 4.7 标价 | 折合 |
 | --- | --- | --- | --- |
@@ -136,9 +155,11 @@ Cursor 文档现在跳转到 docs.grok.com，页面里的产品名混用 Cursor 
 
 ## 没测的部分
 
-- 真实 Cursor 账号启动、桌面操作、录屏质量和实际用量。
-- 云 Agent 能否按要求保存带编号的文件、开出草稿 PR 并写回结果行。
-- **Post artifacts to GitHub** 在 autoCreatePR 关闭时是否生效。
+- 用 Ensemble 勾选、启动并读回真实任务。
+- 录屏、带界面的应用，以及实际用量。
+- 点 Create PR 后开出的是不是草稿，描述是否完整。
+- **Post artifacts to GitHub** 各选项的实际效果，以及 Link only 的链接是否需要登录。
+- 请求里关闭 autoCreatePR 是否总能盖过 **Always create PRs**，目前只有一次观察。
 - 追问轮次的验证。目前只能在新派活时选择。
 
 [help]: https://help.openai.com/en/articles/20001731-capturing-screenshots-and-videos-in-codex
