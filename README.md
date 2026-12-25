@@ -208,7 +208,7 @@ bin/personal-agent-club serve --listen 127.0.0.1:7655 --tokens tokens.json
 
 ### Other Subcommands
 
-- **`runtime`**: Bridges paired accounts into Persona's `runtime.sock` as selectable main-assistant backends (`personal-agent-club runtime -h`).
+- **`runtime`**: Bridges paired accounts into Persona's `runtime.sock` as selectable main-assistant backends, one connection each, once their owner has agreed to what leaves the computer; what each kind of account can and cannot do is in [docs/assistant-members.md](docs/assistant-members.md) (`personal-agent-club runtime -h`).
 - **`import`**: Imports an exported Lark gateway agent-bridge bundle ([docs/import-bundle.md](docs/import-bundle.md)) preserving all IDs and verifying accounts read-only (`personal-agent-club import [-dry-run] BUNDLE.json`).
 - **`accounts`**: Reads account metadata, counts, control levels, and quota settings straight from SQLite read-only without locking the directory or opening the credential vault (`personal-agent-club accounts [-json]`).
 - **`always-allow`**: Lists (read-only) and revokes the session "always allow" leases of in-page command cards (`personal-agent-club always-allow list [-all] [-json]`, `always-allow revoke -lease aal_… | -session KEY | -account ID | -everything`). Revocation works while the extension or `serve` runs and takes effect from the next card; granting is only ever done on the owner's phone card.

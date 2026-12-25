@@ -155,6 +155,8 @@ const (
 	ReasonAccountNotFound     = "AGENT_ACCOUNT_NOT_FOUND"    // 404
 	ReasonLoginNotFound       = "LOGIN_NOT_FOUND"            // 404
 	ReasonSessionReadOnly     = "SESSION_READ_ONLY"          // 409
+	ReasonAssistantConsent    = "ASSISTANT_CONSENT_REQUIRED" // 409
+	ReasonAssistantUnfit      = "ASSISTANT_UNFIT"            // 409
 	ReasonAccountPaused       = "ACCOUNT_PAUSED"             // 409
 	ReasonClientIDInUse       = "CLIENT_ID_IN_USE"           // 409
 	ReasonNotPending          = "NOT_PENDING"                // 409
@@ -644,6 +646,9 @@ type UpdateAccountParams struct {
 	DisplayName      *string `json:"display_name,omitempty"`
 	AssistantControl *string `json:"assistant_control,omitempty"`
 	AssistantBackend *bool   `json:"assistant_backend,omitempty"`
+	// AssistantConsent records that the owner was told what leaves the computer once the account is an assistant, and
+	// agreed. AssistantBackend cannot be switched on before.
+	AssistantConsent *bool `json:"assistant_consent,omitempty"`
 	// Inbox says whether the account's chats go to Persona's Inbox (club's own addition; on unless turned off).
 	Inbox        *bool   `json:"inbox,omitempty"`
 	ShowQuota    *bool   `json:"show_quota,omitempty"`

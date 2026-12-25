@@ -680,7 +680,13 @@ func TestAccountMainAssistantToggle(t *testing.T) {
 		t.Fatalf("account page missing Main assistant section: %s", text(v))
 	}
 
-	act(t, h, pageState{Page: pageAccount, Account: id}, actAssistantBackend, map[string]string{fieldAssistantBackend: "on"})
+	// Choosing it only shows what leaves the computer; agreeing switches it on.
+	asked := act(t, h, pageState{Page: pageAccount, Account: id}, actAssistantBackend, map[string]string{fieldAssistantBackend: "on"})
+	status, _ = space.Status(context.Background())
+	if status.Accounts[0].AssistantBackend || !strings.Contains(text(asked.View), "内容会离开这台电脑") || !strings.Contains(text(asked.View), "我明白，同意开启") {
+		t.Fatalf("before consent: on=%v view=%s", status.Accounts[0].AssistantBackend, text(asked.View))
+	}
+	act(t, h, pageState{Page: pageAccount, Account: id}, actAssistantConsent, nil)
 	status, _ = space.Status(context.Background())
 	if !status.Accounts[0].AssistantBackend {
 		t.Fatalf("expected AssistantBackend=true after enabling, got %+v", status.Accounts[0])
@@ -712,11 +718,11 @@ func TestEmbeddedAssistantRuntimeBridgeConnectsToPersonaSocket(t *testing.T) {
 	t.Cleanup(func() { _ = ln.Close() })
 
 	type helloMsg struct {
+		Launcher  string                 `json:"launcher"`
 		Caps      pacruntime.RuntimeCaps `json:"caps"`
 		Launchers []pacruntime.Launcher  `json:"launchers"`
 	}
 	hellos := make(chan helloMsg, 4)
-	launcherUpdates := make(chan []pacruntime.Launcher, 8)
 	pctx, pcancel := context.WithCancel(context.Background())
 	var stopPeers sync.WaitGroup
 	t.Cleanup(stopPeers.Wait)
@@ -742,15 +748,6 @@ func TestEmbeddedAssistantRuntimeBridgeConnectsToPersonaSocket(t *testing.T) {
 					}
 					return map[string]any{"ok": true}, nil
 				}
-				peer.OnEvent = func(event string, params json.RawMessage) {
-					if event == "runtime.launchers" {
-						var p struct {
-							Launchers []pacruntime.Launcher `json:"launchers"`
-						}
-						_ = json.Unmarshal(params, &p)
-						launcherUpdates <- p.Launchers
-					}
-				}
 				_ = peer.Serve(pctx)
 			}()
 		}
@@ -760,34 +757,30 @@ func TestEmbeddedAssistantRuntimeBridgeConnectsToPersonaSocket(t *testing.T) {
 	club := core.New(core.Options{Registry: provider.NewRegistry(), FollowUps: []time.Duration{}})
 	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), json.RawMessage(`{"demo_echo":true,"assistant_runtime":true}`))
 
-	select {
-	case msg := <-hellos:
+	checkHello := func(msg helloMsg) {
+		t.Helper()
 		if !msg.Caps.Assistant || !msg.Caps.RemoteAgent || !msg.Caps.Start || !msg.Caps.Send {
 			t.Fatalf("unexpected runtime.hello caps: %+v", msg.Caps)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for embedded runtime.Bridge runtime.hello")
+		// Persona takes only the connection's own launcher for an assistant.
+		if len(msg.Launchers) != 1 || msg.Launcher != msg.Launchers[0].Name {
+			t.Fatalf("launcher %q of %+v, want the account's one", msg.Launcher, msg.Launchers)
+		}
 	}
 
 	act(t, h, pageState{Page: pagePair, Provider: echo.Name}, actPair, map[string]string{fieldCredential: demoCredential})
 	space, _ := club.Space(context.Background(), core.DefaultSpace)
 	status, _ := space.Status(context.Background())
 	id := status.Accounts[0].AccountID
-	act(t, h, pageState{Page: pageAccount, Account: id}, actAssistantBackend, map[string]string{fieldAssistantBackend: "on"})
+	act(t, h, pageState{Page: pageAccount, Account: id}, actAssistantConsent, nil)
 
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case ls := <-launcherUpdates:
-			if len(ls) > 0 {
-				goto checkDisabled
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for enabled Main assistant account to publish a launcher")
-		}
+	select {
+	case msg := <-hellos:
+		checkHello(msg)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the account to connect as an assistant")
 	}
 
-checkDisabled:
 	offSock := filepath.Join(sockDir, "off.sock")
 	offLn, err := net.Listen("unix", offSock)
 	if err != nil {

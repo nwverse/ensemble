@@ -117,6 +117,10 @@ func TestKeyPairingEndsOnTheDoneStep(t *testing.T) {
 
 	// The main assistant question saves too.
 	res = act(t, h, st, actAssistantBackend, map[string]string{fieldAssistantBackend: "on"})
+	if !strings.Contains(text(res.View), "内容会离开这台电脑") {
+		t.Fatalf("main assistant without the notice: %s", text(res.View))
+	}
+	res = act(t, h, st, actAssistantConsent, nil)
 	if !strings.HasPrefix(res.Toast, "已设为主助手") || stateFrom(t, res.View).Page != pageDone || !strings.Contains(text(res.View), "现在是主助手") {
 		t.Fatalf("main assistant: %+v", res)
 	}

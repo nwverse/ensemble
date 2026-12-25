@@ -1410,6 +1410,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 		}
 	}
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
+	_ = s.setAccountFlag(ctx, settingAssistantConsents, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
 	// Only once the account is gone: a removal that fails before keeps its bindings. A failure here does not undo the

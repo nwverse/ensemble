@@ -1207,7 +1207,17 @@ func TestAssistantBackendAndSessionStartInterrupt(t *testing.T) {
 		t.Fatal("assistantBackend should default to false")
 	}
 	on := true
-	updated, err := e.space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: a.AccountID, AssistantBackend: &on})
+	if _, err := e.space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: a.AccountID, AssistantBackend: &on}); err == nil {
+		t.Fatal("became an assistant before the owner agreed")
+	}
+	// One switched on by a version that did not ask yet is no assistant until the owner agrees.
+	if err := e.space.setAccountFlag(ctx, settingAssistantBackends, a.AccountID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.space.Account(ctx, a.AccountID); got.AssistantBackend {
+		t.Fatal("an account switched on earlier is an assistant without consent")
+	}
+	updated, err := e.space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: a.AccountID, AssistantBackend: &on, AssistantConsent: &on})
 	if err != nil || !updated.AssistantBackend {
 		t.Fatalf("enable assistantBackend: %+v err=%v", updated, err)
 	}

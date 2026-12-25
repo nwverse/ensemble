@@ -57,6 +57,8 @@ type fakePersonaNode struct {
 	sessCh   chan []SessionRow
 	itemCh   chan []Item
 	usageCh  chan UsageAccountEvent
+	asks     []map[string]any
+	answer   func(ask map[string]any) map[string]any // to interaction.create; nil allows
 	callHook func(ctx context.Context, name string, args json.RawMessage, sessionID string, assistant bool) (MCPCallResult, error)
 }
 
@@ -120,6 +122,19 @@ func (n *fakePersonaNode) serveConn(ctx context.Context, c net.Conn) {
 				"hub":          true,
 				"features":     []string{"prefer_running", "launchers", "start_params", "usage_windows"},
 			}, nil
+		case "interaction.create":
+			var req struct {
+				Interaction map[string]any `json:"interaction"`
+			}
+			_ = json.Unmarshal(params, &req)
+			n.mu.Lock()
+			n.asks = append(n.asks, req.Interaction)
+			answer := n.answer
+			n.mu.Unlock()
+			if answer != nil {
+				return answer(req.Interaction), nil
+			}
+			return map[string]any{"allow": true}, nil
 		case "mcp.tools":
 			n.mu.Lock()
 			tools := slices.Clone(n.mcpTools)
@@ -251,8 +266,10 @@ type scriptedAsyncProvider struct {
 	lastErr   string
 	interrupt int
 	unconfirm bool
-	onSend    func(msg provider.Outgoing) string // optional custom reply or "" for async control
-	seq       int
+	// authFailed: the sign-in expired
+	authFailed bool
+	onSend     func(msg provider.Outgoing) string // optional custom reply or "" for async control
+	seq        int
 }
 
 func newScriptedAsync(name string) *scriptedAsyncProvider {
@@ -270,6 +287,9 @@ func (p *scriptedAsyncProvider) ListSessions(context.Context, string) ([]provide
 func (p *scriptedAsyncProvider) ListMessages(context.Context, string, provider.SessionRef, provider.ListOptions) (provider.RemotePage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.authFailed {
+		return provider.RemotePage{}, &provider.Error{Code: provider.CodeAuthFailed}
+	}
 	return provider.RemotePage{Messages: slices.Clone(p.messages)}, nil
 }
 func (p *scriptedAsyncProvider) Send(_ context.Context, _ string, _ provider.SessionRef, msg provider.Outgoing, _ provider.SendContext) (provider.SendResult, error) {
@@ -425,7 +445,7 @@ func TestBridgeDirectAndServeFullFlow(t *testing.T) {
 				t.Fatal(err)
 			}
 			on := true
-			if _, err := space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acctEnabled.AccountID, AssistantBackend: &on}); err != nil {
+			if _, err := space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acctEnabled.AccountID, AssistantBackend: &on, AssistantConsent: &on}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -662,7 +682,7 @@ func TestBridgeAsyncLiveDebounceInterruptAndUnconfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	on := true
-	if _, err := space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on}); err != nil {
+	if _, err := space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on, AssistantConsent: &on}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -796,7 +816,7 @@ func TestBridgeChatToolRelayAndStepCap(t *testing.T) {
 	space, _ := club.Space(ctx, core.DefaultSpace)
 	acct, _ := space.AddAccount(ctx, protocol.AddAccountParams{Provider: "cue", Credential: "cue-relay-1", DisplayName: "Cue Relay"})
 	on := true
-	_, _ = space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on})
+	_, _ = space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on, AssistantConsent: &on})
 
 	pdir := shortSockDir(t)
 	sock := filepath.Join(pdir, "runtime.sock")
@@ -839,6 +859,12 @@ func TestBridgeChatToolRelayAndStepCap(t *testing.T) {
 	node.mu.Unlock()
 	if len(calls) != 1 || calls[0].Name != "machines_list" || !calls[0].Assistant || calls[0].SessionID != sid {
 		t.Fatalf("unexpected mcp calls: %+v", calls)
+	}
+	node.mu.Lock()
+	asks := slices.Clone(node.asks)
+	node.mu.Unlock()
+	if len(asks) != 1 || asks[0]["kind"] != "permission" || asks[0]["tool_name"] != "machines_list" || asks[0]["session_id"] != sid {
+		t.Fatalf("cards = %+v, want one permission card for the call", asks)
 	}
 
 	// Verify infinite loop halts cleanly at maxToolSteps (8).
@@ -896,7 +922,7 @@ func TestBridgeGroqNativeToolLoopAndUsageWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	on := true
-	_, _ = space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on})
+	_, _ = space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on, AssistantConsent: &on})
 
 	pdir := shortSockDir(t)
 	sock := filepath.Join(pdir, "runtime.sock")
@@ -990,7 +1016,7 @@ func TestBridgeGroqRateLimitSetsUsageLimitTurnError(t *testing.T) {
 	space, _ := club.Space(ctx, core.DefaultSpace)
 	acct, _ := space.AddAccount(ctx, protocol.AddAccountParams{Provider: groq.Name, Credential: "fixture-groq-key"})
 	on := true
-	_, _ = space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on})
+	_, _ = space.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: acct.AccountID, AssistantBackend: &on, AssistantConsent: &on})
 
 	pdir := shortSockDir(t)
 	sock := filepath.Join(pdir, "runtime.sock")
