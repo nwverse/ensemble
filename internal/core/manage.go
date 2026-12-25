@@ -98,6 +98,13 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 	}
 	prevControl, _ := ParseControl(a.AssistantControl)
 	now := s.now()
+	stopped := true
+	if (p.Paused != nil && *p.Paused || p.AssistantBackend != nil && !*p.AssistantBackend || p.AssistantConsent != nil && !*p.AssistantConsent) &&
+		s.hasAssistantChat(a.Provider) {
+		var done func(removed, deleteData bool)
+		stopped, done = s.turnOff(ctx, a.AccountID)
+		defer done(false, false)
+	}
 	if err := s.store.UpdateAccount(ctx, a.AccountID, patch, now); err != nil {
 		return protocol.Account{}, err
 	}
@@ -152,7 +159,9 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 		s.background(func(ctx context.Context) { s.sync(ctx, a.AccountID, "") })
 	}
 	s.notify(nil)
-	return s.Account(ctx, a.AccountID)
+	acct, err := s.Account(ctx, a.AccountID)
+	acct.CloudRunning = !stopped
+	return acct, err
 }
 
 // ReplaceCredential is club.accounts.replace_credential: a new credential for the same remote account (a credential

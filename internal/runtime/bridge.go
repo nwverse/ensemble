@@ -119,6 +119,8 @@ type Bridge struct {
 	accounts     []accountTarget
 	sessions     map[string]*sessionState
 	closing      []*sessionState // closed chats whose run is not known to have stopped (chat.go)
+	loaded       chan struct{}   // closed once what was saved is read
+	off          map[string]bool // accounts about to be switched off: nothing more is sent (chat_off.go)
 	turnWG       sync.WaitGroup
 }
 
@@ -154,6 +156,7 @@ func New(opts Options) *Bridge {
 		log:      opts.Log,
 		now:      opts.Now,
 		sessions: map[string]*sessionState{},
+		loaded:   make(chan struct{}),
 	}
 }
 
@@ -171,6 +174,10 @@ func (b *Bridge) Run(ctx context.Context) error {
 	}
 	_ = b.refreshAccounts(ctx)
 	b.syncAssistantSessionsBestEffort(ctx)
+	if h, ok := b.opts.Client.(accountOffer); ok && b.opts.setSessions == nil { // else Fleet does
+		h.OnAccountOff(b.accountOff)
+		defer h.OnAccountOff(nil)
+	}
 	b.resumeChats(ctx)
 
 	go b.watchClubUpdates(ctx)
@@ -213,7 +220,9 @@ func (b *Bridge) waitTurns() {
 	b.turnWG.Wait()
 }
 
+// loadPersistedState is called once.
 func (b *Bridge) loadPersistedState(ctx context.Context) error {
+	defer close(b.loaded)
 	bindings, err := loadState(b.opts.StatePath)
 	if err != nil {
 		return err
@@ -253,8 +262,10 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 		// was not being waited for does not matter: an orderly exit ends the turn before it is saved.
 		if s.resume = c.open(); s.resume && !c.Stopped {
 			s.status = "working"
+		} else if c != nil && sb.Working && c.Tool != "" {
+			s.turnError, s.turnErrorKind = toolMayHaveRun(c.Tool), "transient"
 		} else if c != nil && sb.Working {
-			s.turnError, s.turnErrorKind = "Ensemble 重启时正在处理它要用的工具，没有做完，结果也没有发给它。没有自动重发，需要的话请再说一次。", "transient"
+			s.turnError, s.turnErrorKind = "Ensemble 重启时它要用的工具还在等你确认，没有执行。需要的话请再说一次。", "transient"
 		} else if c != nil {
 			s.turnError, s.turnErrorKind, s.turnErrorCode = c.Error, c.ErrorKind, c.ErrorCode
 		} else if sb.Working {

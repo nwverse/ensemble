@@ -1,6 +1,9 @@
 package provider
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // AssistantChatter is a provider that holds Persona's assistant conversations on a path of their own, apart from
 // SessionCreator: what it starts is bound to no repository and no saved environment. A provider whose ordinary start
@@ -11,9 +14,12 @@ type AssistantChatter interface {
 	// StartChat opens conversation id with its first message, in one request that is never repeated.
 	// CodeStartUnconfirmed: it may exist; only LatestRun may be asked about it.
 	StartChat(ctx context.Context, credential, id string, m ChatMessage) (ChatRun, error)
-	// SendChat sends a further message, in one request that is never repeated. after is the last run known, "" for none:
-	// when no answer came, a newer one is this message's. CodeSendUnconfirmed: it may have arrived.
-	SendChat(ctx context.Context, credential, id, after string, m ChatMessage) (ChatRun, error)
+	// SendChat sends a further message, in one request that is never repeated. When no answer came it is looked for as
+	// FindRun does. CodeSendUnconfirmed: it may have arrived.
+	SendChat(ctx context.Context, credential, id string, sent ChatSent, m ChatMessage) (ChatRun, error)
+	// FindRun looks for the run of a request that got no answer. It changes nothing. CodeSendUnconfirmed: there is none
+	// that is surely this request's. The conversation's owner can start runs of it elsewhere, and those are not it.
+	FindRun(ctx context.Context, credential, id string, sent ChatSent) (ChatRun, error)
 	// LatestRun reads the conversation's newest run. It changes nothing.
 	LatestRun(ctx context.Context, credential, id string) (ChatRun, error)
 	// ReadRun reads one run. It changes nothing.
@@ -44,6 +50,15 @@ type ChatRun struct {
 	// Failed says why a run that ended gave no proper answer: ChatRunError, ChatRunCancelled or ChatRunExpired.
 	Failed string
 	Text   string
+	// SeenAt is the service's own time when LatestRun read it.
+	SeenAt time.Time
+}
+
+// ChatSent is what is known of a request's run when the request got no answer. Its run is the first one after After, and
+// began by Until, in the service's time. After "" is a request that opened the conversation: its run is the very first.
+type ChatSent struct {
+	After string
+	Until time.Time
 }
 
 // Why a ChatRun failed.

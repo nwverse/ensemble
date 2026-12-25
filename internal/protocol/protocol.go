@@ -247,6 +247,9 @@ type Account struct {
 	// AssistantChat is true when the account holds assistant conversations only on a path of its own
 	// (provider.AssistantChatter), never in its ordinary sessions (club's own addition).
 	AssistantChat bool `json:"assistantChat,omitempty"`
+	// CloudRunning is only in the answer to a change that paused the account or switched it off as an assistant: something
+	// it started in the cloud could not be confirmed to have stopped (club's own addition).
+	CloudRunning bool `json:"cloudRunning,omitempty"`
 	// InboxOff is true when the owner kept this account's chats out of Persona's Inbox (club's own addition).
 	InboxOff     bool          `json:"inboxOff,omitempty"`
 	ShowQuota    bool          `json:"showQuota,omitempty"`
@@ -635,6 +638,12 @@ type AddAccountParams struct {
 type RemoveAccountParams struct {
 	AccountID  string `json:"account_id"`
 	DeleteData bool   `json:"delete_data,omitempty"`
+}
+
+// RemoveAccountResult is club.accounts.remove's answer. CloudRunning: something the account started in the cloud could
+// not be confirmed to have stopped, and cannot be stopped from here any more (club's own addition).
+type RemoveAccountResult struct {
+	CloudRunning bool `json:"cloudRunning,omitempty"`
 }
 
 // AccountParams address one account (club.accounts.sync).

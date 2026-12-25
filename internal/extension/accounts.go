@@ -2019,9 +2019,20 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 	failed := func(err error, secret string) (*wire.ActionResult, error) {
 		return refuse(reason(l, err, secret))
 	}
+	var updated protocol.Account
 	update := func(patch map[string]any) error {
 		patch["account_id"] = st.Account
-		return call(ctx, a.club, protocol.MethodClubAccountsUpdate, patch, nil)
+		return call(ctx, a.club, protocol.MethodClubAccountsUpdate, patch, &updated)
+	}
+	// Said with a change that should have stopped the account's cloud run and could not confirm it.
+	cloudRuns := func(running, keepsTrying bool) string {
+		switch {
+		case !running:
+			return ""
+		case keepsTrying:
+			return l.t("。没能确认云端已经停下，它可能还在运行并消耗用量；Ensemble 会继续尝试停止，也可以到对方网站上停止", ". Its cloud run was not confirmed to have stopped and may still use your allowance; Ensemble keeps trying, or stop it at the service")
+		}
+		return l.t("。没能确认云端已经停下，它可能还在运行并消耗用量；这里已经停不了它，请到对方网站上停止", ". Its cloud run was not confirmed to have stopped and may still use your allowance; it can no longer be stopped from here, so stop it at the service")
 	}
 	switch r.Action {
 	case actRepoCheck, actRepoBind, actRepoAuthorize, actRepoResume, actRepoRefresh:
@@ -2137,7 +2148,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return failed(err, "")
 		}
 		if paused {
-			return done(l.t("已暂停同步：不再拉取它的新对话，也不能给它发消息", "Paused: no new chats are fetched and nothing can be sent"))
+			return done(l.t("已暂停同步：不再拉取它的新对话，也不能给它发消息", "Paused: no new chats are fetched and nothing can be sent") + cloudRuns(updated.CloudRunning, true))
 		}
 		return done(l.t("已恢复同步：会继续自动拉取它的新对话", "Resumed: new chats are fetched again"))
 	case actControl:
@@ -2276,7 +2287,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		if on {
 			return done(l.t(mainOnZh, mainOnEn))
 		}
-		return done(l.t("已不再当主助手：Persona 对话里不会再列出它", "No longer a main assistant: Persona's chats stop offering it"))
+		return done(l.t("已不再当主助手：Persona 对话里不会再列出它", "No longer a main assistant: Persona's chats stop offering it") + cloudRuns(updated.CloudRunning, true))
 	case actAssistantConsent:
 		if !a.runtimeEnabled() {
 			return refuse(l.t("现在开不了：先到 ", "Cannot be switched on: first switch on ") + settingsPath(l) +
@@ -2364,14 +2375,15 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		return done(l.t(fmt.Sprintf("已读取 %d 个可用模型", count), fmt.Sprintf("Loaded %d available models", count)))
 	case actRemove, actPurge:
 		p := protocol.RemoveAccountParams{AccountID: st.Account, DeleteData: r.Action == actPurge}
-		if err := call(ctx, a.club, protocol.MethodClubAccountsRemove, p, nil); err != nil {
+		var res protocol.RemoveAccountResult
+		if err := call(ctx, a.club, protocol.MethodClubAccountsRemove, p, &res); err != nil {
 			return failed(err, "")
 		}
 		a.term().deleteAccount(st.Account)
 		if p.DeleteData {
-			return &wire.ActionResult{Pop: true, Toast: l.t("已移除这个账号，并删除了它的聊天记录", "Removed, with its chats deleted")}, nil
+			return &wire.ActionResult{Pop: true, Toast: l.t("已移除这个账号，并删除了它的聊天记录", "Removed, with its chats deleted") + cloudRuns(res.CloudRunning, false)}, nil
 		}
-		return &wire.ActionResult{Pop: true, Toast: l.t("已移除这个账号，以前的聊天记录还留着", "Removed; its chats are kept")}, nil
+		return &wire.ActionResult{Pop: true, Toast: l.t("已移除这个账号，以前的聊天记录还留着", "Removed; its chats are kept") + cloudRuns(res.CloudRunning, false)}, nil
 	case actPair:
 		cred := strings.TrimSpace(r.Values[fieldCredential])
 		name := strings.TrimSpace(r.Values[fieldName])

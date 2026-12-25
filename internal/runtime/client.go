@@ -177,12 +177,12 @@ func (c *DirectClient) StartAssistantChat(ctx context.Context, accountID, id str
 	return sp.StartAssistantChat(ctx, accountID, id, m)
 }
 
-func (c *DirectClient) SendAssistantChat(ctx context.Context, accountID, id, after string, m provider.ChatMessage) (provider.ChatRun, error) {
+func (c *DirectClient) SendAssistantChat(ctx context.Context, accountID, id string, sent provider.ChatSent, m provider.ChatMessage) (provider.ChatRun, error) {
 	sp, err := c.club.Space(ctx, c.space)
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
-	return sp.SendAssistantChat(ctx, accountID, id, after, m)
+	return sp.SendAssistantChat(ctx, accountID, id, sent, m)
 }
 
 func (c *DirectClient) LatestAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error) {
@@ -192,6 +192,17 @@ func (c *DirectClient) LatestAssistantRun(ctx context.Context, accountID, id str
 	}
 	return sp.LatestAssistantRun(ctx, accountID, id)
 }
+
+func (c *DirectClient) FindAssistantRun(ctx context.Context, accountID, id string, sent provider.ChatSent) (provider.ChatRun, error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return sp.FindAssistantRun(ctx, accountID, id, sent)
+}
+
+// OnAccountOff sets what stops an account's cloud runs before the account goes, nil for nothing.
+func (c *DirectClient) OnAccountOff(f core.AccountOff) { c.club.OnAccountOff(c.space, f) }
 
 func (c *DirectClient) ReadAssistantRun(ctx context.Context, accountID, id, runID string) (provider.ChatRun, error) {
 	sp, err := c.club.Space(ctx, c.space)

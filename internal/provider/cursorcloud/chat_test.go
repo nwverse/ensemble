@@ -21,6 +21,10 @@ func start(t *testing.T, a *cursorcloud.Adapter, text string) (string, provider.
 	return id, run
 }
 
+func sentAfter(run string) provider.ChatSent {
+	return provider.ChatSent{After: run, Until: time.Now().Add(time.Minute)}
+}
+
 // What a conversation is created and continued with: no repository, no environment, nothing that could carry a credential
 // or a tool server, even when an environment is saved for ordinary jobs.
 func TestChatRequestsCarryNoRepoEnvOrCredential(t *testing.T) {
@@ -33,7 +37,7 @@ func TestChatRequestsCarryNoRepoEnvOrCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.Latest().End("FINISHED", "hello")
-	if _, err := a.SendChat(t.Context(), cursortest.Key, id, run.ID, provider.ChatMessage{Text: "more", ReadOnly: true}); err != nil {
+	if _, err := a.SendChat(t.Context(), cursortest.Key, id, sentAfter(run.ID), provider.ChatMessage{Text: "more", ReadOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	posts := srv.Posts()
@@ -191,7 +195,7 @@ func TestChatNeverRepeatsAWrite(t *testing.T) {
 			if first {
 				run, err = a.StartChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
 			} else {
-				run, err = a.SendChat(t.Context(), cursortest.Key, id, after, provider.ChatMessage{Text: "x"})
+				run, err = a.SendChat(t.Context(), cursortest.Key, id, sentAfter(after), provider.ChatMessage{Text: "x"})
 			}
 			if c.found && (err != nil || run.ID != srv.Latest().ID) || !c.found && provider.CodeOf(err) != code {
 				t.Errorf("first=%v %s: %+v, %v", first, name, run, err)
@@ -225,7 +229,7 @@ func TestChatRefusalsAreNamed(t *testing.T) {
 		id, run := start(t, a, "hi")
 		srv.Latest().End("FINISHED", "ok")
 		srv.Fault(func(cursortest.Request) cursortest.Fault { return cursortest.Fault{Status: c.status, Code: c.code} })
-		_, err := a.SendChat(t.Context(), cursortest.Key, id, run.ID, provider.ChatMessage{Text: "x"})
+		_, err := a.SendChat(t.Context(), cursortest.Key, id, sentAfter(run.ID), provider.ChatMessage{Text: "x"})
 		if provider.CodeOf(err) != c.want || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%d %s = %v, want %s", c.status, c.code, err, c.want)
 		}

@@ -58,6 +58,17 @@ func TestCursorCloudAsMainAssistant(t *testing.T) {
 	if on() {
 		t.Fatal("still on")
 	}
+	// What cannot be confirmed to have stopped is said with each change that should have stopped it.
+	club.OnAccountOff(core.DefaultSpace, func(context.Context, string) (bool, func(bool, bool)) { return false, func(bool, bool) {} })
+	act(t, h, page, actAssistantConsent, nil)
+	for action, want := range map[string]string{actAssistantBackend: "会继续尝试停止", actPause: "会继续尝试停止"} {
+		if got := act(t, h, page, action, map[string]string{fieldAssistantBackend: "off"}).Toast; !strings.Contains(got, "可能还在运行并消耗用量") || !strings.Contains(got, want) {
+			t.Errorf("%s said %q", action, got)
+		}
+	}
+	if got := act(t, h, page, actRemove, nil).Toast; !strings.Contains(got, "已移除") || !strings.Contains(got, "这里已经停不了它") {
+		t.Errorf("removing said %q", got)
+	}
 	if n := len(srv.Posts()); n != 0 {
 		t.Fatalf("switching it wrote to Cursor %d times", n)
 	}

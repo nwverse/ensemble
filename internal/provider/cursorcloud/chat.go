@@ -76,13 +76,13 @@ func (a *Adapter) StartChat(ctx context.Context, key, id string, m provider.Chat
 	if run, ok := chatRunOf(web.Record(data["run"]), id); r.OK && ok && field(web.Record(data["agent"]), "id") == id {
 		return run, nil
 	}
-	if run, ok := a.findRun(ctx, key, id, ""); ok {
+	if run, ok := a.findRun(ctx, key, id, provider.ChatSent{}); ok {
 		return run, nil
 	}
 	return provider.ChatRun{}, &provider.Error{Code: provider.CodeStartUnconfirmed, HTTPStatus: r.Status}
 }
 
-func (a *Adapter) SendChat(ctx context.Context, key, id, after string, m provider.ChatMessage) (provider.ChatRun, error) {
+func (a *Adapter) SendChat(ctx context.Context, key, id string, sent provider.ChatSent, m provider.ChatMessage) (provider.ChatRun, error) {
 	if !agentID(id) {
 		return provider.ChatRun{}, &provider.Error{Code: provider.CodeChatGone}
 	}
@@ -93,7 +93,7 @@ func (a *Adapter) SendChat(ctx context.Context, key, id, after string, m provide
 	if run, ok := chatRunOf(web.Record(web.Record(r.Data)["run"]), id); r.OK && ok {
 		return run, nil
 	}
-	if run, ok := a.findRun(ctx, key, id, after); ok {
+	if run, ok := a.findRun(ctx, key, id, sent); ok {
 		return run, nil
 	}
 	return provider.ChatRun{}, &provider.Error{Code: provider.CodeSendUnconfirmed, HTTPStatus: r.Status}
@@ -133,24 +133,64 @@ func refused(r web.Result) bool {
 	return !r.OK && !r.Transport && r.Status >= 400 && r.Status < 500 && r.Status != http.StatusRequestTimeout
 }
 
-// findRun looks, by reading only, for the run of a request that got no proper answer.
-func (a *Adapter) findRun(ctx context.Context, key, id, after string) (provider.ChatRun, bool) {
+// findRun looks a few times, by reading only, for the run of a request that got no proper answer.
+func (a *Adapter) findRun(ctx context.Context, key, id string, sent provider.ChatSent) (provider.ChatRun, bool) {
 	for _, d := range a.chat.settle {
 		if !wait(ctx, d) {
 			break
 		}
-		if run, err := a.LatestRun(ctx, key, id); err == nil && run.ID != after {
+		if run, err := a.FindRun(ctx, key, id, sent); err == nil {
 			return run, true
 		}
 	}
 	return provider.ChatRun{}, false
 }
 
+// FindRun goes by order and time: the API has nothing in a run that names the request or its text.
+func (a *Adapter) FindRun(ctx context.Context, key, id string, sent provider.ChatSent) (provider.ChatRun, error) {
+	if !agentID(id) {
+		return provider.ChatRun{}, &provider.Error{Code: provider.CodeChatGone}
+	}
+	m, _, err := a.chatRead(ctx, key, "/v1/agents/"+id+"/runs?limit=100")
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	items, err := records(m) // newest first
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	unsure := &provider.Error{Code: provider.CodeSendUnconfirmed}
+	end := slices.IndexFunc(items, func(r map[string]any) bool { return field(r, "id") == sent.After })
+	if sent.After == "" && field(m, "nextCursor") == "" {
+		end = len(items)
+	}
+	if end <= 0 { // none is newer, or the one before is too far back to say which came next
+		return provider.ChatRun{}, unsure
+	}
+	first := items[end-1]
+	if sent.After != "" {
+		inTime := 0
+		for _, r := range items[:end] {
+			at, err := time.Parse(time.RFC3339Nano, field(r, "createdAt"))
+			if err != nil {
+				return provider.ChatRun{}, unsure
+			}
+			if !at.After(sent.Until) {
+				inTime++
+			}
+		}
+		if inTime != 1 { // the first is the earliest: with one in time, it is that one
+			return provider.ChatRun{}, unsure
+		}
+	}
+	return a.ReadRun(ctx, key, id, field(first, "id"))
+}
+
 func (a *Adapter) LatestRun(ctx context.Context, key, id string) (provider.ChatRun, error) {
 	if !agentID(id) {
 		return provider.ChatRun{}, &provider.Error{Code: provider.CodeChatGone}
 	}
-	m, err := a.chatRead(ctx, key, "/v1/agents/"+id)
+	m, now, err := a.chatRead(ctx, key, "/v1/agents/"+id)
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
@@ -158,7 +198,9 @@ func (a *Adapter) LatestRun(ctx context.Context, key, id string) (provider.ChatR
 	if field(m, "id") != id || !runID(rid) {
 		return provider.ChatRun{}, badResponse()
 	}
-	return a.chatRun(ctx, key, id, rid)
+	run, err := a.chatRun(ctx, key, id, rid)
+	run.SeenAt = now
+	return run, err
 }
 
 func (a *Adapter) ReadRun(ctx context.Context, key, id, rid string) (provider.ChatRun, error) {
@@ -169,7 +211,7 @@ func (a *Adapter) ReadRun(ctx context.Context, key, id, rid string) (provider.Ch
 }
 
 func (a *Adapter) chatRun(ctx context.Context, key, id, rid string) (provider.ChatRun, error) {
-	m, err := a.chatRead(ctx, key, "/v1/agents/"+id+"/runs/"+rid)
+	m, _, err := a.chatRead(ctx, key, "/v1/agents/"+id+"/runs/"+rid)
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
@@ -180,18 +222,23 @@ func (a *Adapter) chatRun(ctx context.Context, key, id, rid string) (provider.Ch
 	return run, nil
 }
 
-func (a *Adapter) chatRead(ctx context.Context, key, path string) (map[string]any, error) {
+// chatRead is one read, with the service's own time, or this computer's when it gives none.
+func (a *Adapter) chatRead(ctx context.Context, key, path string) (map[string]any, time.Time, error) {
 	r := web.Request(ctx, a.client, http.MethodGet, origin+path, chatHeaders(key, "application/json"), nil, web.DefaultTimeout)
 	if !r.OK {
 		e := chatError(r)
 		e.ReadLimit = r.Status == http.StatusTooManyRequests
-		return nil, e
+		return nil, time.Time{}, e
 	}
 	m, ok := r.Data.(map[string]any)
 	if !ok {
-		return nil, badResponse()
+		return nil, time.Time{}, badResponse()
 	}
-	return m, nil
+	now, err := http.ParseTime(r.Header.Get("Date"))
+	if err != nil {
+		now = time.Now()
+	}
+	return m, now, nil
 }
 
 func chatRunOf(m map[string]any, id string) (provider.ChatRun, bool) {

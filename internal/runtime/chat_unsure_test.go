@@ -161,10 +161,10 @@ func TestCloudCloseWhileSending(t *testing.T) {
 	c.writes(2)
 }
 
-// Ensemble quits in an orderly way, or the account is switched off, while a request is on its way. Nothing in the saved
+// Ensemble quits in an orderly way while a request is on its way. Nothing in the saved
 // state is touched here.
 func TestCloudOrderlyExitWhileSending(t *testing.T) {
-	for _, what := range []string{"first", "later", "tool result", "switched off"} {
+	for _, what := range []string{"first", "later", "tool result"} {
 		for _, arrives := range []bool{true, false} {
 			t.Run(what, func(t *testing.T) {
 				c := newCloudEnv(t)
@@ -187,22 +187,15 @@ func TestCloudOrderlyExitWhileSending(t *testing.T) {
 					go func() { _ = c.send("hi") }()
 				}
 				<-arrived
-				if what == "switched off" {
-					c.set(c.acct, false)
-					eventually(t, "the disconnect", func() bool { return c.node.get(func() bool { return len(c.node.peers) == 0 }) })
-					release()
-					c.srv.Fault(nil)
-					c.set(c.acct, true)
-					c.p = c.peer(c.acct)
-				} else {
-					c.restart(func() { release(); c.srv.Fault(nil) })
-				}
+				c.restart(func() { release(); c.srv.Fault(nil) })
 				eventually(t, "the write", func() bool { return len(c.srv.Posts()) == want })
 				switch {
 				case arrives:
 					c.srv.Latest().End("FINISHED", "read on")
 					c.answered("read on")
-				case what == "later" || what == "tool result":
+				case what == "tool result":
+					c.failed("可能已经执行")
+				case what == "later":
 					c.failed("没有重发")
 				default:
 					c.failed("不会再开一个")
@@ -284,6 +277,12 @@ func TestCloudLeavesTheOwnersRunsAlone(t *testing.T) {
 	}
 }
 
+// plainChats holds cloud conversations and has no OnAccountOff.
+type plainChats struct {
+	ClubClient
+	chatClient
+}
+
 // Consent taken back while a card is open: allowing it then runs nothing. bridge -account has no Fleet to disconnect it.
 func TestCloudConsentWithdrawnWhileTheCardIsOpen(t *testing.T) {
 	for _, alone := range []bool{false, true} {
@@ -292,6 +291,7 @@ func TestCloudConsentWithdrawnWhileTheCardIsOpen(t *testing.T) {
 			c.fleetEnv.stop()
 			eventually(t, "the disconnect", func() bool { return c.node.get(func() bool { return len(c.node.peers) == 0 }) })
 			o := c.opts
+			o.Client = plainChats{c.opts.Client, c.opts.Client.(chatClient)} // nothing says beforehand that it goes off
 			o.AccountID, o.StatePath = c.acct.AccountID, filepath.Join(t.TempDir(), "state.json")
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
@@ -372,7 +372,7 @@ func TestCloudPausedAccountSendsNothing(t *testing.T) {
 	if _, err := dc.StartAssistantChat(t.Context(), c.acct.AccountID, "bc-00000000-0000-0000-0000-000000000001", chatText("x")); err == nil || !strings.Contains(err.Error(), "paused") {
 		t.Errorf("start: %v", err)
 	}
-	if _, err := dc.SendAssistantChat(t.Context(), c.acct.AccountID, id, "", chatText("x")); err == nil || !strings.Contains(err.Error(), "paused") {
+	if _, err := dc.SendAssistantChat(t.Context(), c.acct.AccountID, id, provider.ChatSent{}, chatText("x")); err == nil || !strings.Contains(err.Error(), "paused") {
 		t.Errorf("send: %v", err)
 	}
 	c.writes(1)

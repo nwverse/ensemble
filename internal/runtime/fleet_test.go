@@ -21,16 +21,17 @@ type dotLike struct{ provider.Adapter }
 
 // multiNode is a Persona node that keeps every runtime connection by the account's launcher.
 type multiNode struct {
-	mu     sync.Mutex
-	peers  map[string]*Peer
-	rows   map[string]SessionRow
-	asks   int
-	calls  int
-	allow  bool
-	hold   bool // a card is not answered
-	cancel int
-	gate   chan struct{} // a card is answered once this is closed
-	deltas []string      // every session.delta's text
+	mu        sync.Mutex
+	peers     map[string]*Peer
+	rows      map[string]SessionRow
+	asks      int
+	calls     int
+	allow     bool
+	hold      bool // a card is not answered
+	cancel    int
+	toolHangs bool          // a tool never answers
+	gate      chan struct{} // a card is answered once this is closed
+	deltas    []string      // every session.delta's text
 }
 
 func startMultiNode(t *testing.T, sock string) *multiNode {
@@ -87,7 +88,12 @@ func (n *multiNode) serve(ctx context.Context, c net.Conn) {
 		case "mcp.call":
 			n.mu.Lock()
 			n.calls++
+			hangs := n.toolHangs
 			n.mu.Unlock()
+			if hangs {
+				<-rctx.Done()
+				return nil, rctx.Err()
+			}
 			return MCPCallResult{Content: []MCPContent{{Type: "text", Text: "sent"}}}, nil
 		}
 		return map[string]any{"ok": true}, nil

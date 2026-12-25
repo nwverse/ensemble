@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
@@ -52,6 +53,7 @@ type Run struct {
 	ID, Agent, Status, Result string
 	events                    []event
 	expired                   bool
+	created                   time.Time
 }
 
 // Server is the fake.
@@ -61,6 +63,8 @@ type Server struct {
 	http    *httptest.Server
 	latest  map[string]*Run
 	runs    map[string]*Run
+	order   []*Run        // oldest first
+	ahead   time.Duration // of the real clock
 	posts   []Request
 	reads   []string
 	resumed []string // Last-Event-ID of every stream request, "" for none
@@ -177,10 +181,18 @@ func (s *Server) Latest() *Run {
 func (s *Server) Outside(id string) *Run {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := &Run{s: s, ID: "run-" + uuid.NewString(), Agent: id, Status: "RUNNING"}
-	s.runs[r.ID], s.latest[id] = r, r
+	return s.newRun(id)
+}
+
+func (s *Server) newRun(agent string) *Run {
+	r := &Run{s: s, ID: "run-" + uuid.NewString(), Agent: agent, Status: "RUNNING", created: time.Now().Add(s.ahead)}
+	s.runs[r.ID], s.latest[agent] = r, r
+	s.order = append(s.order, r)
 	return r
 }
+
+// Advance moves the server's clock on.
+func (s *Server) Advance(d time.Duration) { s.set(func() { s.ahead += d }) }
 
 // Forget deletes an agent, as its owner can in Cursor.
 func (s *Server) Forget(id string) { s.set(func() { delete(s.latest, id) }) }
@@ -220,8 +232,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 }
 
 func (s *Server) start(agent, prompt string) *Run {
-	r := &Run{s: s, ID: "run-" + uuid.NewString(), Agent: agent, Status: "RUNNING"}
-	s.runs[r.ID], s.latest[agent] = r, r
+	r := s.newRun(agent)
 	if s.auto != nil {
 		if a := s.auto(prompt); a != "" {
 			r.add("assistant", `{"text":`+quote(a)+`}`)
@@ -236,7 +247,7 @@ func (r *Run) json() string {
 	if r.Result != "" {
 		res = `,"result":` + quote(r.Result)
 	}
-	return fmt.Sprintf(`{"id":%q,"agentId":%q,"status":%q,"updatedAt":"2026-12-25T12:00:00Z"%s}`, r.ID, r.Agent, r.Status, res)
+	return fmt.Sprintf(`{"id":%q,"agentId":%q,"status":%q,"createdAt":%q,"updatedAt":"2026-12-25T12:00:00Z"%s}`, r.ID, r.Agent, r.Status, r.created.UTC().Format(time.RFC3339Nano), res)
 }
 
 func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
@@ -244,6 +255,7 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 	raw, _ := io.ReadAll(q.Body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	w.Header().Set("Date", time.Now().Add(s.ahead).UTC().Format(http.TimeFormat))
 	if user != Key || pass != "" || s.badKey {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"code":"unauthorized","message":"Invalid User API Key"}`)
@@ -283,7 +295,13 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 		// One ordinary job, bound to a repository. No assistant message may ever go to it.
 		_, _ = io.WriteString(w, `{"items":[{"id":"bc-00000000-0000-0000-0000-00000000000f","name":"repo job","status":"ACTIVE"}]}`)
 	case len(parts) == 4 && parts[3] == "runs":
-		_, _ = io.WriteString(w, `{"items":[]}`)
+		var items []string // newest first
+		for i := len(s.order) - 1; i >= 0; i-- {
+			if s.order[i].Agent == parts[2] {
+				items = append(items, s.order[i].json())
+			}
+		}
+		_, _ = io.WriteString(w, `{"items":[`+strings.Join(items, ",")+`]}`)
 	case len(parts) == 3 && s.latest[parts[2]] != nil:
 		_, _ = fmt.Fprintf(w, `{"id":%q,"status":"ACTIVE","repos":[],"latestRunId":%q}`, parts[2], s.latest[parts[2]].ID)
 	case len(parts) >= 5 && s.latest[parts[2]] != nil && s.runs[parts[4]] != nil && s.runs[parts[4]].Agent == parts[2]:

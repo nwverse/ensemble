@@ -98,12 +98,14 @@ type Club struct {
 	// actionPolicy is SetActionPolicy's owner opt-ins for in-page confirmation cards, nil for the default (all off).
 	actionPolicy atomic.Pointer[ActionPolicy]
 
-	mu      sync.Mutex
-	spaces  map[string]*Space
-	timers  map[*time.Timer]struct{}
-	closed  bool
-	wg      sync.WaitGroup
-	onClose sync.Once
+	mu     sync.Mutex
+	spaces map[string]*Space
+	timers map[*time.Timer]struct{}
+	// accountOff is OnAccountOff's function of each space.
+	accountOff map[string]AccountOff
+	closed     bool
+	wg         sync.WaitGroup
+	onClose    sync.Once
 }
 
 // New is a club.

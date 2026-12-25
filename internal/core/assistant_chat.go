@@ -81,14 +81,14 @@ func (s *Space) StartAssistantChat(ctx context.Context, accountID, id string, m 
 	})
 }
 
-// SendAssistantChat sends a further message to conversation id. after is the last run known.
-func (s *Space) SendAssistantChat(ctx context.Context, accountID, id, after string, m provider.ChatMessage) (provider.ChatRun, error) {
+// SendAssistantChat sends a further message to conversation id.
+func (s *Space) SendAssistantChat(ctx context.Context, accountID, id string, sent provider.ChatSent, m provider.ChatMessage) (provider.ChatRun, error) {
 	adapter, chat, cred, err := s.chatAccess(ctx, accountID, true)
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
 	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
-		return chat.SendChat(ctx, c, id, after, m)
+		return chat.SendChat(ctx, c, id, sent, m)
 	})
 }
 
@@ -100,6 +100,17 @@ func (s *Space) LatestAssistantRun(ctx context.Context, accountID, id string) (p
 	}
 	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
 		return chat.LatestRun(ctx, c, id)
+	})
+}
+
+// FindAssistantRun looks for the run of a request that got no answer.
+func (s *Space) FindAssistantRun(ctx context.Context, accountID, id string, sent provider.ChatSent) (provider.ChatRun, error) {
+	adapter, chat, cred, err := s.chatAccess(ctx, accountID, false)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
+		return chat.FindRun(ctx, c, id, sent)
 	})
 }
 
@@ -135,4 +146,29 @@ func (s *Space) CancelAssistantRun(ctx context.Context, accountID, id, runID str
 		return struct{}{}, chat.CancelRun(ctx, c, id, runID)
 	})
 	return err
+}
+
+// AccountOff is told that an account is about to be paused, switched off as an assistant, or removed, while its credential
+// still works. It stops what the account runs in the cloud and says whether nothing is running any more; it does not hold
+// the change up for long. done is called after the change, with what became of the account.
+type AccountOff func(ctx context.Context, accountID string) (stopped bool, done func(removed, deleteData bool))
+
+// OnAccountOff sets a space's AccountOff, nil for none.
+func (c *Club) OnAccountOff(space string, f AccountOff) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accountOff == nil {
+		c.accountOff = map[string]AccountOff{}
+	}
+	c.accountOff[space] = f
+}
+
+func (s *Space) turnOff(ctx context.Context, accountID string) (stopped bool, done func(removed, deleteData bool)) {
+	s.club.mu.Lock()
+	f := s.club.accountOff[s.name]
+	s.club.mu.Unlock()
+	if f == nil {
+		return true, func(bool, bool) {}
+	}
+	return f(ctx, accountID)
 }

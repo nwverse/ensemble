@@ -26,8 +26,9 @@ import (
 type chatClient interface {
 	NewAssistantChatID(ctx context.Context, accountID string) (id, sessionKey string, err error)
 	StartAssistantChat(ctx context.Context, accountID, id string, m provider.ChatMessage) (provider.ChatRun, error)
-	SendAssistantChat(ctx context.Context, accountID, id, after string, m provider.ChatMessage) (provider.ChatRun, error)
+	SendAssistantChat(ctx context.Context, accountID, id string, sent provider.ChatSent, m provider.ChatMessage) (provider.ChatRun, error)
 	LatestAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error)
+	FindAssistantRun(ctx context.Context, accountID, id string, sent provider.ChatSent) (provider.ChatRun, error)
 	ReadAssistantRun(ctx context.Context, accountID, id, runID string) (provider.ChatRun, error)
 	WatchAssistantRun(ctx context.Context, accountID, id, runID string, text func(string)) (provider.ChatRun, error)
 	CancelAssistantRun(ctx context.Context, accountID, id, runID string) error
@@ -41,9 +42,14 @@ const (
 
 	maxChatImages     = 5
 	maxChatImageBytes = 15 << 20
-	maxPostedIDs      = 50
-	chatStopTimeout   = 30 * time.Second
-	chatLookTries     = 5 // after a restart, while the service cannot be reached
+	maxPostedIDs      = 200 // as many as the messages kept
+	// Lost ids are never dropped, or the message could go out a second time. A conversation with this many takes no more.
+	maxLostIDs      = 200
+	chatStopTimeout = 30 * time.Second
+	// How long after the newest run was read a message's own run can begin: the request's timeout, and a little more.
+	chatClaimFor       = 30 * time.Second
+	chatClaimForImages = 130 * time.Second
+	chatLookTries      = 5 // after a restart, while the service cannot be reached
 
 	// A closed conversation whose run could not be stopped is tried again, less and less often, this long.
 	chatClosingFor = 24 * time.Hour
@@ -56,7 +62,6 @@ var (
 	notDelivered     = json.RawMessage(`{"delivered":"none"}`)
 	unknownDelivered = json.RawMessage(`{"delivered":"unknown"}`)
 	errChatStopped   = errors.New("stopped")
-	errNoTrace       = errors.New("nothing is to be seen of the last message")
 	errNoChats       = errors.New("现在的启动方式用不了 Cursor Cloud 对话，什么都没有发出去。请通过 Persona 里的 Ensemble 扩展使用，或用 runtime -standalone 启动。")
 )
 
@@ -129,7 +134,7 @@ func (b *Bridge) handleChatSend(ctx context.Context, p chatSend) (any, error) {
 		return nil, &RPCError{Code: "not_found", Message: "session not found"}
 	}
 	c := s.binding.Chat
-	again := p.msgID != "" && slices.Contains(c.Posted, p.msgID)
+	again := p.msgID != "" && (slices.Contains(c.Posted, p.msgID) || slices.Contains(c.Lost, p.msgID) || c.Unsure != "" && c.UnsureMsg == p.msgID)
 	unsure := c.Unsure != "" && c.UnsureMsg == p.msgID
 	switch {
 	case again && (slices.Contains(c.Lost, p.msgID) || unsure && s.status == "working"):
@@ -181,7 +186,7 @@ func (b *Bridge) handleChatSend(ctx context.Context, p chatSend) (any, error) {
 		cancel()
 		return nil, b.refuseChat(ctx, s, epoch, &provider.Error{Code: provider.CodeSendUnconfirmed}, true)
 	case out == lookMissing:
-		b.addNotice(s, epoch, "上一条消息查不到送达记录，没有重发。需要的话请再说一次。")
+		b.addNotice(s, epoch, b.missingText(s, "上一条消息"))
 	}
 
 	b.mu.Lock()
@@ -261,16 +266,16 @@ func (b *Bridge) lookForRun(ctx context.Context, s *sessionState, epoch uint64) 
 	if c.Awaiting {
 		run, err = cc.ReadAssistantRun(ctx, acct, c.ID, c.RunID)
 	} else {
-		run, err = cc.LatestAssistantRun(ctx, acct, c.ID)
+		run, err = cc.FindAssistantRun(ctx, acct, c.ID, c.sent())
 	}
 	if err != nil {
+		if c.Unsure == chatSending && provider.CodeOf(err) == provider.CodeSendUnconfirmed {
+			return lookMissing, run, nil
+		}
 		if c.Unsure == chatStarting && provider.CodeOf(err) != provider.CodeAuthFailed {
 			err = fmt.Errorf("%w: %w", errChatUnresolved, err)
 		}
 		return 0, run, err
-	}
-	if c.Unsure != "" && run.ID == c.Before {
-		return lookMissing, run, nil
 	}
 	out := lookAnswered
 	if run.Active {
@@ -294,7 +299,25 @@ func (b *Bridge) lookForRun(ctx context.Context, s *sessionState, epoch uint64) 
 
 // foundRun notes the run an open request or turn turned out to be.
 func (c *ChatBinding) foundRun(run provider.ChatRun) {
-	c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Stopped = run.ID, run.Active, "", "", false
+	c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Stopped, c.Tool = run.ID, run.Active, "", "", false, ""
+}
+
+func (c *ChatBinding) sent() provider.ChatSent {
+	return provider.ChatSent{After: c.Before, Until: c.Until}
+}
+
+func toolMayHaveRun(name string) string {
+	return "工具「" + name + "」可能已经执行，但结果没能确认发给它。请先核对有没有生效，不要直接让它重做。没有自动重发。"
+}
+
+// missingText says that a request left no trace. what is what the request was.
+func (b *Bridge) missingText(s *sessionState, what string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if c := s.binding.Chat; c.Tool != "" {
+		return toolMayHaveRun(c.Tool)
+	}
+	return what + "查不到送达记录，没有重发。需要的话请再说一次。"
 }
 
 func keepLast(ids []string, id string) []string {
@@ -319,7 +342,7 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 	}
 	acct, id := s.binding.AccountID, s.binding.Chat.ID
 	b.mu.Unlock()
-	starting, key, newest := id == "", "", ""
+	starting, key, newest, until := id == "", "", "", time.Time{}
 	if starting {
 		if id, key, err = cc.NewAssistantChatID(ctx, acct); err != nil {
 			return "", err
@@ -333,7 +356,10 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 		if run.Active {
 			return "", &provider.Error{Code: provider.CodeChatBusy}
 		}
-		newest = run.ID
+		newest, until = run.ID, run.SeenAt.Add(chatClaimFor)
+		if len(m.Images) > 0 {
+			until = run.SeenAt.Add(chatClaimForImages)
+		}
 	}
 
 	b.mu.Lock()
@@ -341,12 +367,23 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 		b.mu.Unlock()
 		return "", errChatStopped
 	}
-	c := s.binding.Chat
-	before, beforeKey := *c, s.binding.SessionKey
-	if c.Unsure != "" {
-		c.Lost = keepLast(c.Lost, c.UnsureMsg)
+	if b.off[acct] {
+		b.mu.Unlock()
+		return "", protocol.Conflict("the account is being switched off").Because(protocol.ReasonAccountPaused)
 	}
-	c.Unsure, c.UnsureMsg, c.Before, c.Stopped = chatSending, msgID, newest, false
+	c := s.binding.Chat
+	if c.Unsure != "" && c.UnsureMsg != "" && len(c.Lost) >= maxLostIDs {
+		b.mu.Unlock()
+		return "", errors.New("这个对话里没能确认送达的消息太多了，为免重复发送，不再发新的。请新建一个 Persona 对话。这条没有发出去。")
+	}
+	before, beforeKey := *c, s.binding.SessionKey
+	if c.Unsure != "" && c.UnsureMsg != "" && !slices.Contains(c.Lost, c.UnsureMsg) {
+		c.Lost = append(slices.Clone(c.Lost), c.UnsureMsg)
+	}
+	c.Unsure, c.UnsureMsg, c.Before, c.Until, c.Stopped = chatSending, msgID, newest, until, false
+	if msgID != "" {
+		c.Tool = "" // its owner went on
+	}
 	if starting {
 		c.ID, c.Unsure, s.binding.SessionKey = id, chatStarting, key
 	}
@@ -365,7 +402,7 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 		b.syncAssistantSessionsBestEffort(ctx) // before it exists: it is never offered as an ordinary session
 		run, err = cc.StartAssistantChat(ctx, acct, id, m)
 	} else {
-		run, err = cc.SendAssistantChat(ctx, acct, id, newest, m)
+		run, err = cc.SendAssistantChat(ctx, acct, id, provider.ChatSent{After: newest, Until: until}, m)
 	}
 
 	b.mu.Lock()
@@ -383,18 +420,21 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 	stopped := s.turnEpoch != epoch
 	c.Stopped = stopped && c.open()
 	_ = b.persistStateLocked()
+	if !stopped {
+		// Under the same lock as the look at whether it was stopped: Stop leaves the run to this only while it is marked.
+		s.posting = nil
+		close(posting)
+	}
 	b.mu.Unlock()
 	if starting && err != nil {
 		b.syncAssistantSessionsBestEffort(ctx)
 	}
 	if stopped {
 		b.saidStop(ctx, s)
-	}
-	b.mu.Lock()
-	s.posting = nil
-	close(posting)
-	b.mu.Unlock()
-	if stopped {
+		b.mu.Lock()
+		s.posting = nil
+		close(posting)
+		b.mu.Unlock()
 		return "", errChatStopped
 	}
 	return run.ID, err
@@ -414,12 +454,9 @@ func (b *Bridge) stopChat(ctx context.Context, s *sessionState) error {
 		return err
 	}
 	if now.Unsure != "" {
-		run, err := cc.LatestAssistantRun(ctx, acct, now.ID)
+		run, err := cc.FindAssistantRun(ctx, acct, now.ID, now.sent())
 		if err != nil {
 			return err
-		}
-		if run.ID == now.Before {
-			return errNoTrace
 		}
 		b.mu.Lock()
 		if c.Unsure == now.Unsure && c.Before == now.Before {
@@ -505,7 +542,7 @@ func (b *Bridge) handleChatClose(ctx context.Context, sessionID string) (any, er
 			c.Closed = true
 			s.binding.UpdatedAt = b.now().UTC()
 			b.closing = append(b.closing, s)
-			b.goClosingLocked(ctx, s)
+			b.goStoppingLocked(ctx, s)
 		}
 	}
 	_ = b.persistStateLocked()
@@ -513,40 +550,6 @@ func (b *Bridge) handleChatClose(ctx context.Context, sessionID string) (any, er
 	b.syncAssistantSessionsBestEffort(ctx)
 	b.pushSessions()
 	return map[string]any{"ok": true}, nil
-}
-
-// goClosingLocked goes on trying to stop the run of a conversation that was closed. b.mu is held.
-func (b *Bridge) goClosingLocked(ctx context.Context, s *sessionState) {
-	if b.rootCtx != nil {
-		ctx = b.rootCtx
-	}
-	b.turnWG.Add(1)
-	go func() {
-		defer b.turnWG.Done()
-		for gap := b.opts.PollInterval; ; gap = min(gap*2, chatClosingGap) {
-			err := b.stopChat(ctx, s)
-			if errors.Is(err, errNoChats) {
-				return // kept for a start that can
-			}
-			b.mu.Lock()
-			// Gone with a run that was known to be there: its owner deleted it.
-			gone := provider.CodeOf(err) == provider.CodeChatGone && s.binding.Chat.Awaiting
-			late := b.now().Sub(s.binding.UpdatedAt) > chatClosingFor
-			if err == nil || gone || late {
-				if err != nil {
-					b.log.Warn("a closed cloud conversation was not confirmed to have stopped", "account", s.binding.AccountID, "code", provider.CodeOf(err))
-				}
-				b.closing = slices.DeleteFunc(b.closing, func(x *sessionState) bool { return x == s })
-				_ = b.persistStateLocked()
-				b.mu.Unlock()
-				return
-			}
-			b.mu.Unlock()
-			if !sleep(ctx, gap) {
-				return
-			}
-		}
-	}()
 }
 
 func (b *Bridge) goChatTurn(ctx context.Context, cancel context.CancelFunc, s *sessionState, epoch uint64, runID string, offered []MCPTool) {
@@ -619,6 +622,21 @@ func (b *Bridge) runChatTurn(ctx context.Context, s *sessionState, epoch uint64,
 			b.finishTurnDone(s, epoch)
 			return
 		}
+		b.mu.Lock()
+		if s.turnEpoch != epoch {
+			b.mu.Unlock()
+			return
+		}
+		s.binding.Chat.Tool = name
+		err = b.persistStateLocked()
+		if err != nil {
+			s.binding.Chat.Tool = ""
+		}
+		b.mu.Unlock()
+		if err != nil {
+			b.finishTurnError(s, epoch, "transient", "", "对话状态存不下来，所以没有执行工具「"+name+"」。请检查那台电脑的磁盘空间。", nil)
+			return
+		}
 		res, callErr := b.executeRelayedTool(ctx, s, epoch, name, args)
 		if ctx.Err() != nil || b.sessionEpoch(s) != epoch {
 			return
@@ -629,7 +647,7 @@ func (b *Bridge) runChatTurn(ctx context.Context, s *sessionState, epoch uint64,
 		}
 		if err != nil {
 			kind, code, text := chatFailure(err)
-			b.finishTurnError(s, epoch, kind, code, "工具「"+name+"」已经处理，但结果没能确认发回给它。"+text, nil)
+			b.finishTurnError(s, epoch, kind, code, toolMayHaveRun(name)+text, nil)
 			return
 		}
 	}
@@ -708,7 +726,7 @@ func (b *Bridge) resumeChats(ctx context.Context) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, s := range b.closing {
-		b.goClosingLocked(ctx, s)
+		b.goStoppingLocked(ctx, s)
 	}
 	for _, s := range b.sessions {
 		if !s.resume {
@@ -752,7 +770,7 @@ func (b *Bridge) resumeChats(ctx context.Context) {
 			case out == lookFollow:
 				b.runChatTurn(tctx, s, epoch, run.ID, nil)
 			case out == lookMissing:
-				b.finishTurnError(s, epoch, "transient", "", "Ensemble 重启前的最后一条消息查不到送达记录，没有重发。需要的话请再说一次。", nil)
+				b.finishTurnError(s, epoch, "transient", "", b.missingText(s, "Ensemble 重启前的最后一条消息"), nil)
 			default:
 				b.finishTurnDone(s, epoch)
 			}

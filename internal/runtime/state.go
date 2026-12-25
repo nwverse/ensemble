@@ -41,11 +41,14 @@ type ChatBinding struct {
 	// Unsure is the request that got no answer: chatStarting or chatSending, "" for none.
 	Unsure string `json:"unsure,omitempty"`
 	// UnsureMsg is that request's client_msg_id, "" for a tool's result. Before is the newest run there was when it went
-	// out: a newer one is this request's.
-	UnsureMsg string `json:"unsure_msg,omitempty"`
-	Before    string `json:"before,omitempty"`
+	// out, and Until when, in the service's time, its own run must have begun (provider.ChatSent).
+	UnsureMsg string    `json:"unsure_msg,omitempty"`
+	Before    string    `json:"before,omitempty"`
+	Until     time.Time `json:"until,omitzero"`
+	// Tool is a tool that was started and whose result did not reach the service yet: it may have done its work.
+	Tool string `json:"tool,omitempty"`
 	// Posted are the client_msg_ids of the last messages that went out, or may have. Lost are those of them that nothing
-	// was ever seen of, and that a later message has followed: they stay unconfirmed.
+	// was ever seen of, and that a later message has followed: they stay unconfirmed. None is ever dropped (maxLostIDs).
 	Posted []string `json:"posted,omitempty"`
 	Lost   []string `json:"lost,omitempty"`
 	// Stopped: the owner pressed Stop, and it is not confirmed yet. Closed: the conversation is gone from Persona, and
