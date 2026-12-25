@@ -57,7 +57,7 @@ if ([Environment]::OSVersion.Platform -eq 'Win32NT') { "ENSEMBLE_OS_V1 Windows "
 
 ## 在目标 Hub 接入两台独立设备
 
-- 每个 agent 记录完整 ID，核对客机上 Ubuntu 的 /etc/os-release 或 Windows 的系统版本。只在对应系统验收，先通过公网 HTTPS 确认 Hub 身份。未经认证返回 401 不代表 WSS 已连通。
+- 每个 agent 记录完整 ID，核对客机上 Ubuntu 的 /etc/os-release 或 Windows 的系统版本。只在对应系统验收，先通过公网 HTTPS 确认 Hub 身份。未经认证返回 401 不代表 WSS 已连通。配对前可用 [link-check](private-hub.md) 在云机上做无凭据检查。
 - Ubuntu 用 Linux 流程。检查 systemd 用户服务可用性，无法常驻时不承诺重连。Windows 使用官方 Link 托盘和用户计划任务，核对是否允许后台运行。参考 [Link](https://github.com/nwverse/persona/blob/main/docs/operations/link.md) 和 [Windows](https://github.com/nwverse/persona/blob/main/docs/operations/windows.md)。
 - 每台分别使用独立的短效配对流程。若只支持把配对材料放入 URL 查询或命令行，停止并等待合适的保密输入方式。不要共享凭据、持久化包含配对信息的环境快照或自动审批。卸载前先由主人在目标 Hub 撤销对应设备。
 - 回滚到 0.7.70 或更早版本前，清空环境名并移除新增的 cursor_cloud_platform 配置键，避免旧版本忽略选定系统。既有账号不必重建。
