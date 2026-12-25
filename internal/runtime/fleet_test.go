@@ -29,6 +29,7 @@ type multiNode struct {
 	allow  bool
 	hold   bool // a card is not answered
 	cancel int
+	deltas []string // every session.delta's text
 }
 
 func startMultiNode(t *testing.T, sock string) *multiNode {
@@ -99,6 +100,10 @@ func (n *multiNode) serve(ctx context.Context, c net.Conn) {
 			for _, r := range ev.Sessions {
 				n.rows[r.SessionID] = r
 			}
+		case "session.delta":
+			var ev struct{ Text string }
+			_ = json.Unmarshal(params, &ev)
+			n.deltas = append(n.deltas, ev.Text)
 		case "interaction.cancel":
 			n.cancel++
 		}

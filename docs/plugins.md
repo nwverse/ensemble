@@ -88,6 +88,7 @@ type Adapter interface {
 | `mcp_pair` | `MCPAutoPairer` | 在用户浏览器里把 Ensemble 反向 MCP 网关加为连接器并完成配对 | ❌ 仅进程内 |
 | `unread` | `UnreadClearer`（+`UnreadSupporter`） | 报告并清除服务自己的未读标记（未读同步设置） | ❌（暂不开放） |
 | `entry_siblings` | `EntrySiblings` | 同一登录的其它入口（如 Dots → ChatGPT 工作 / 聊天），同步后自动添加 | ❌ 仅进程内 |
+| `assistant_chat` | `AssistantChatter` | 当 Persona 主助手时用的独立对话（不绑仓库），与 `start` 分开 | ❌ 仅进程内 |
 
 完整清单见 `provider.Catalog()`，其中 `CapabilityInfo.InProcessOnly` 标出只能进程内使用的能力。
 

@@ -27,6 +27,7 @@ const (
 
 type Adapter struct {
 	client      *http.Client
+	chat        chatTiming
 	environment atomic.Pointer[selection]
 	// Compare metadata before POST. Cursor still resolves the environment by name.
 	beforeCreate func(provider.StartTarget, string) error
@@ -36,12 +37,12 @@ func New(client *http.Client, environment string) *Adapter {
 	if client == nil {
 		client, _ = web.NewClient("")
 	}
-	a := &Adapter{client: web.UseClient(client)}
+	a := &Adapter{client: web.UseClient(client), chat: defaultChatTiming}
 	a.SetTarget(environment, "")
 	return a
 }
 func (*Adapter) Capabilities() []provider.Capability {
-	return []provider.Capability{provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts}
+	return []provider.Capability{provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts, provider.CapAssistantChat}
 }
 func (*Adapter) Describe() provider.Descriptor {
 	return provider.Descriptor{Label: "Cursor Cloud", Origin: provider.OriginBuiltin}

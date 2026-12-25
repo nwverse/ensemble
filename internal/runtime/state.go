@@ -27,6 +27,21 @@ type SessionBinding struct {
 	// Items and Working are filled for the file only: the transcript, and whether an answer was being waited for.
 	Items   []Item `json:"items,omitempty"`
 	Working bool   `json:"working,omitempty"`
+	// Chat is set for an account that holds assistant conversations on a path of their own (chat.go).
+	Chat *ChatBinding `json:"chat,omitempty"`
+}
+
+// ChatBinding is one Persona conversation's cloud conversation. It is saved before a request that starts something, so
+// that a request whose answer was lost, by a restart too, is looked for and never made again.
+type ChatBinding struct {
+	ID    string `json:"id,omitempty"`
+	RunID string `json:"run_id,omitempty"` // the last run known
+	// Awaiting: RunID's answer was not shown yet.
+	Awaiting bool `json:"awaiting,omitempty"`
+	// Unsure is the request that got no answer: chatStarting or chatSending, "" for none.
+	Unsure string `json:"unsure,omitempty"`
+	// Posted are the client_msg_ids of the last messages that went out, or may have.
+	Posted []string `json:"posted,omitempty"`
 }
 
 type stateEnvelope struct {

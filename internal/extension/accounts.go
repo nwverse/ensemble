@@ -1682,7 +1682,7 @@ func mainConsentItems(l lang, acct protocol.Account, fit provider.AssistantFit) 
 	if fit.NativeTools {
 		ask.zh, ask.en = "读取类的会直接执行，对外发送等操作按 Persona 的规则问你", "reading runs at once, and sending things out asks you as Persona's rules say"
 	}
-	return []wire.Component{
+	items := []wire.Component{
 		{Type: "row", Key: "main-consent", Icon: "warning", Title: l.t("内容会离开这台电脑", "Content will leave this computer"),
 			Badge: &wire.Badge{Text: l.t("需要你同意", "Needs your consent"), Tone: wire.ToneCaution}},
 		// Text, not the row's subtitle: a page cuts a long subtitle, and all of this has to be read before agreeing.
@@ -1690,12 +1690,23 @@ func mainConsentItems(l lang, acct protocol.Account, fit provider.AssistantFit) 
 			"What you say to "+who+" in Persona is sent to this service with the background Persona adds (time, a summary of your to-dos, the memory index and so on) and kept in your account there.")},
 		{Type: "text", Key: "main-consent-tools", Text: l.t("它的回复是外部内容，不会被当成你的授权。它要用 Persona 的工具时，"+ask.zh+"；工具的执行结果也会发给它。",
 			"Its replies are outside content and never count as your permission. When it wants a Persona tool, "+ask.en+"; the tool's result is sent to it too.")},
-		{Type: "button", Key: "main-consent-yes", Title: l.t("我明白，同意开启", "I understand, turn it on"), Action: &wire.Action{ID: actAssistantConsent}},
 	}
+	if fit.Cloud {
+		items = append(items,
+			wire.Component{Type: "text", Key: "main-consent-usage", Text: l.t("每条消息都会让云端 Agent 运行一次，消耗你在那边的用量，可能产生费用。你同意的工具把结果发回给它，也算一次。",
+				"Each message runs the cloud agent once and uses your allowance there, which may cost money. Sending it the result of a tool you allowed counts as one more.")},
+			wire.Component{Type: "text", Key: "main-consent-cloud", Text: l.t("它在云端的机器上自己运行命令、访问网络，不经过 Persona 的确认卡。它碰不到你的电脑；这里的对话也不带任何代码仓库。",
+				"It runs commands and uses the network on its own cloud machine without a Persona card. It cannot reach your computers, and these conversations carry no code repository.")})
+	}
+	return append(items, wire.Component{Type: "button", Key: "main-consent-yes", Title: l.t("我明白，同意开启", "I understand, turn it on"), Action: &wire.Action{ID: actAssistantConsent}})
 }
 
 // fitWords says what an account cannot do as an assistant, from its provider's capabilities.
 func fitWords(l lang, fit provider.AssistantFit) string {
+	if fit.Cloud {
+		return l.t("当主助手时：每个 Persona 对话用一个不绑仓库的云端 Agent，和上面的派活环境无关；回复边写边显示；能看图，一次最多 5 张；按停止会让云端也停下；不能直接用 Persona 的工具，每次要用都先问你；Persona 的规则随消息一起发，它不一定照做。",
+			"As an assistant: each Persona conversation is a cloud agent without a repository, apart from the job environment above; replies show while they are written; up to 5 pictures at a time; Stop also stops it in the cloud; no Persona tools of its own, so each use asks you first; Persona's instructions go with the message and may not be followed.")
+	}
 	parts := []string{l.t("当主助手时：回复写完才一次显示，不能边写边看；不能看图；Persona 的规则随消息一起发，它不一定照做", "As an assistant: a reply shows once it is complete; no pictures; Persona's instructions go with the message and may not be followed")}
 	if fit.NativeTools {
 		parts = append(parts, l.t("能直接用 Persona 的工具，对外发送等操作仍按 Persona 的规则问你", "it can use Persona's tools, and sending things out still asks you as Persona's rules say"))

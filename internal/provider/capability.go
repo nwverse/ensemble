@@ -49,6 +49,7 @@ const (
 	CapMCPPair           Capability = "mcp_pair"           // MCPAutoPairer
 	CapUnread            Capability = "unread"             // UnreadClearer (+ UnreadSupporter)
 	CapSiblings          Capability = "entry_siblings"     // EntrySiblings
+	CapAssistantChat     Capability = "assistant_chat"     // AssistantChatter
 )
 
 // CapabilityInfo describes one capability.
@@ -98,6 +99,7 @@ var catalog = []CapabilityInfo{
 	{CapUnread, "UnreadClearer", false, has[UnreadClearer]},
 	// A sibling entry is another provider's account the club adds on its own, bound to this account's credential.
 	{CapSiblings, "EntrySiblings", true, has[EntrySiblings]},
+	{CapAssistantChat, "AssistantChatter", true, has[AssistantChatter]},
 }
 
 // Catalog is every capability Ensemble knows, in a stable order.

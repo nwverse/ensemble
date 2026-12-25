@@ -244,6 +244,9 @@ type Account struct {
 	SessionCount      int    `json:"sessionCount"`
 	AssistantControl  string `json:"assistantControl,omitempty"`
 	AssistantBackend  bool   `json:"assistantBackend,omitempty"`
+	// AssistantChat is true when the account holds assistant conversations only on a path of its own
+	// (provider.AssistantChatter), never in its ordinary sessions (club's own addition).
+	AssistantChat bool `json:"assistantChat,omitempty"`
 	// InboxOff is true when the owner kept this account's chats out of Persona's Inbox (club's own addition).
 	InboxOff     bool          `json:"inboxOff,omitempty"`
 	ShowQuota    bool          `json:"showQuota,omitempty"`

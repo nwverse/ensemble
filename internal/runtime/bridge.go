@@ -90,6 +90,10 @@ type sessionState struct {
 	readOnly        bool // the turn runs in Persona's plan mode: no tools
 	pendingOutboxID string
 	sentIDs         map[string]sentRecord
+
+	resume   bool   // a chat turn cut off by a restart, to be followed again
+	liveText string // of a chat turn: written so far
+	liveSent bool   // liveText is on Persona's screen
 }
 
 type toolCapableClient interface {
@@ -162,6 +166,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	}
 	_ = b.refreshAccounts(ctx)
 	b.syncAssistantSessionsBestEffort(ctx)
+	b.resumeChats(ctx)
 
 	go b.watchClubUpdates(ctx)
 
@@ -234,7 +239,13 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 			}
 		}
 		s.rev = int64(s.nextSeq)
-		if sb.Working {
+		if c := sb.Chat; c != nil {
+			// Its answer is at the service still: read it. A request that got no answer is looked for the same way.
+			s.resume = sb.Working && c.ID != "" && (c.Awaiting || c.Unsure != "")
+		}
+		if s.resume {
+			s.status = "working"
+		} else if sb.Working {
 			// The message went out and its answer was not seen: said, never sent again.
 			s.turnError, s.turnErrorKind = "等回复时 Ensemble 重启了。消息已经发出，回复可能在原网页里；没有自动重发。", "transient"
 		}
@@ -244,7 +255,7 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 	return nil
 }
 
-func (b *Bridge) persistStateLocked() {
+func (b *Bridge) persistStateLocked() error {
 	bindings := make([]SessionBinding, 0, len(b.sessions))
 	for _, s := range b.sessions {
 		sb := s.binding
@@ -254,9 +265,11 @@ func (b *Bridge) persistStateLocked() {
 	}
 	path := b.opts.StatePath
 	// Best effort write; avoid blocking long while holding locks by copying slice first.
-	if err := saveState(path, bindings); err != nil {
+	err := saveState(path, bindings)
+	if err != nil {
 		b.log.Warn("save runtime state", "err", err)
 	}
+	return err
 }
 
 func (b *Bridge) syncAssistantSessionsBestEffort(ctx context.Context) {
@@ -319,14 +332,8 @@ func (b *Bridge) refreshAccounts(ctx context.Context) error {
 	var targets []accountTarget
 	override := SanitizeLauncher(b.opts.Launcher)
 	for _, acct := range st.Accounts {
-		if acct.Status == protocol.AccountPaused {
-			continue
-		}
-		if b.opts.AccountID != "" {
-			if acct.AccountID != b.opts.AccountID {
-				continue
-			}
-		} else if !b.opts.AllAccounts && !acct.AssistantBackend {
+		if b.opts.AccountID != "" && acct.AccountID != b.opts.AccountID ||
+			!mayAssist(b.opts.Client, acct, b.opts.AllAccounts || b.opts.AccountID != "") {
 			continue
 		}
 		lname := LauncherName(acct.Provider, acct.AccountID)
@@ -669,8 +676,11 @@ func (b *Bridge) handleSessionStart(ctx context.Context, params json.RawMessage)
 	}
 	b.mu.Unlock()
 
-	backingKey, err := b.resolveBackingSession(ctx, target.account.AccountID)
-	if err != nil {
+	var chat *ChatBinding
+	backingKey := ""
+	if target.account.AssistantChat {
+		chat = &ChatBinding{} // never one of the account's ordinary sessions
+	} else if backingKey, err = b.resolveBackingSession(ctx, target.account.AccountID); err != nil {
 		return nil, &RPCError{Code: "upstream_error", Message: err.Error()}
 	}
 	title := accountTitle(target.account)
@@ -687,6 +697,7 @@ func (b *Bridge) handleSessionStart(ctx context.Context, params json.RawMessage)
 			Assistant:  p.Assistant,
 			CreatedAt:  now,
 			UpdatedAt:  now,
+			Chat:       chat,
 		},
 		status:   "done",
 		itemByID: map[string]Item{},
@@ -743,6 +754,10 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		}
 	}
 
+	if b.isChat(p.SessionID) {
+		return b.handleChatSend(ctx, chatSend{sessionID: p.SessionID, text: p.Text, msgID: strings.TrimSpace(p.ClientMsgID),
+			context: p.Context, assistant: p.Assistant, readOnly: p.Mode == "plan", images: p.Images, unseen: unseenRetry})
+	}
 	if len(p.Images) > 0 {
 		return nil, &RPCError{Code: "unsupported", Message: errNoImages.Error()}
 	}
@@ -849,24 +864,7 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		return map[string]any{"ok": true}, nil
 	}
 
-	// Build outbound message with delta <persona-context> (capped on first turn) and compact tool catalog.
-	var prefixParts []string
-	if ctxText := unwrapContext(p.Context); ctxText != "" {
-		if !bootstrapSent {
-			ctxText = CapBootstrap(ctxText, defaultBootstrapB)
-		}
-		prefixParts = append(prefixParts, "<persona-context>\n"+ctxText+"\n</persona-context>")
-	}
-	var offered []MCPTool
-	if b.opts.ToolRelay && p.Mode != "plan" && b.hubConnectedSnapshot() {
-		if mcpTools := b.fetchMCPTools(ctx, p.SessionID, p.Assistant); len(mcpTools) > 0 {
-			offered = mcpTools
-			if cat := FormatToolCatalog(mcpTools, maxToolRelayBytes); cat != "" {
-				prefixParts = append(prefixParts, cat)
-			}
-		}
-	}
-	outboundText := FitMaxText(strings.Join(prefixParts, "\n\n"), cleanText)
+	outboundText, offered := b.outboundText(ctx, p.SessionID, p.Context, cleanText, p.Assistant, p.Mode == "plan", !bootstrapSent)
 
 	var knownExtIDs map[string]bool
 	var outboxID string
@@ -981,6 +979,28 @@ func (b *Bridge) handleSessionSend(ctx context.Context, params json.RawMessage, 
 		b.runWatchTurn(tctx, s, epoch, backingKey, knownExtIDs, cleanText, offered)
 	}()
 	return map[string]any{"ok": true}, nil
+}
+
+// outboundText is the message as the service gets it: Persona's context (capped the first time), a compact list of the
+// tools that can be asked for, which are returned too, and the owner's text.
+func (b *Bridge) outboundText(ctx context.Context, sessionID, personaContext, text string, assistant, readOnly, first bool) (string, []MCPTool) {
+	var prefixParts []string
+	if ctxText := unwrapContext(personaContext); ctxText != "" {
+		if first {
+			ctxText = CapBootstrap(ctxText, defaultBootstrapB)
+		}
+		prefixParts = append(prefixParts, "<persona-context>\n"+ctxText+"\n</persona-context>")
+	}
+	var offered []MCPTool
+	if b.opts.ToolRelay && !readOnly && b.hubConnectedSnapshot() {
+		if mcpTools := b.fetchMCPTools(ctx, sessionID, assistant); len(mcpTools) > 0 {
+			offered = mcpTools
+			if cat := FormatToolCatalog(mcpTools, maxToolRelayBytes); cat != "" {
+				prefixParts = append(prefixParts, cat)
+			}
+		}
+	}
+	return FitMaxText(strings.Join(prefixParts, "\n\n"), text), offered
 }
 
 func (b *Bridge) classifySendFailure(ctx context.Context, acctID, localErr string) (kind, code string, resetAt *time.Time) {
@@ -1624,6 +1644,9 @@ func (b *Bridge) handleSessionInterrupt(ctx context.Context, params json.RawMess
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, &RPCError{Code: "invalid_params", Message: "bad session.interrupt params"}
 	}
+	if b.isChat(p.SessionID) {
+		return b.handleChatInterrupt(ctx, p.SessionID)
+	}
 
 	b.mu.Lock()
 	s := b.sessions[p.SessionID]
@@ -1781,12 +1804,16 @@ func (b *Bridge) handleSessionClose(ctx context.Context, params json.RawMessage)
 	}
 	s.turnEpoch++
 	cancel := s.turnCancel
+	stopRun := b.chatRunLocked(s)
 	delete(b.sessions, p.SessionID)
 	b.persistStateLocked()
 	b.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	if stopRun != nil {
+		_ = stopRun(ctx)
 	}
 	b.syncAssistantSessionsBestEffort(ctx)
 	b.pushSessions()

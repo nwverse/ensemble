@@ -161,6 +161,54 @@ func (c *DirectClient) Subscribe(ctx context.Context) (<-chan protocol.UpdatedEv
 	}
 }
 
+func (c *DirectClient) NewAssistantChatID(ctx context.Context, accountID string) (id, sessionKey string, err error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return "", "", err
+	}
+	return sp.NewAssistantChatID(ctx, accountID)
+}
+
+func (c *DirectClient) StartAssistantChat(ctx context.Context, accountID, id string, m provider.ChatMessage) (provider.ChatRun, error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return sp.StartAssistantChat(ctx, accountID, id, m)
+}
+
+func (c *DirectClient) SendAssistantChat(ctx context.Context, accountID, id, after string, m provider.ChatMessage) (provider.ChatRun, error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return sp.SendAssistantChat(ctx, accountID, id, after, m)
+}
+
+func (c *DirectClient) LatestAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return sp.LatestAssistantRun(ctx, accountID, id)
+}
+
+func (c *DirectClient) WatchAssistantRun(ctx context.Context, accountID, id, runID string, text func(string)) (provider.ChatRun, error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return sp.WatchAssistantRun(ctx, accountID, id, runID, text)
+}
+
+func (c *DirectClient) CancelAssistantRun(ctx context.Context, accountID, id, runID string) error {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return err
+	}
+	return sp.CancelAssistantRun(ctx, accountID, id, runID)
+}
+
 func (c *DirectClient) SupportsTools(ctx context.Context, accountID string) bool {
 	sp, err := c.club.Space(ctx, c.space)
 	if err != nil {

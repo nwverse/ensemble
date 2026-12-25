@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/nwverse/ensemble/internal/protocol"
 )
 
 // Fleet runs one Bridge, so one runtime connection, for every account that may be an assistant. Persona takes only a
@@ -63,7 +61,7 @@ func (f *Fleet) Run(ctx context.Context) error {
 		if st, err := f.opts.Client.Status(ctx); err == nil {
 			want := map[string]bool{}
 			for _, a := range st.Accounts {
-				if a.Status == protocol.AccountPaused || !f.opts.AllAccounts && !a.AssistantBackend {
+				if !mayAssist(f.opts.Client, a, f.opts.AllAccounts) {
 					continue
 				}
 				want[a.AccountID] = true
