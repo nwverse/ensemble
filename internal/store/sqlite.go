@@ -353,7 +353,15 @@ func scanAccount(r scanner) (Account, error) {
 }
 
 func (s *SQLite) ListAccounts(ctx context.Context) ([]Account, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+s.selectAccount+` FROM agent_accounts WHERE status <> 'removed'
+	return s.accountsWhere(ctx, `status <> 'removed'`)
+}
+
+func (s *SQLite) RemovedAccounts(ctx context.Context) ([]Account, error) {
+	return s.accountsWhere(ctx, `status = 'removed'`)
+}
+
+func (s *SQLite) accountsWhere(ctx context.Context, where string) ([]Account, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+s.selectAccount+` FROM agent_accounts WHERE `+where+`
 		ORDER BY created_at, account_id`)
 	if err != nil {
 		return nil, err

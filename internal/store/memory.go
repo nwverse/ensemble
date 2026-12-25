@@ -32,12 +32,16 @@ func NewMemory() *Memory {
 
 var _ Store = (*Memory)(nil)
 
-func (m *Memory) ListAccounts(context.Context) ([]Account, error) {
+func (m *Memory) ListAccounts(context.Context) ([]Account, error) { return m.accountsBy(false) }
+
+func (m *Memory) RemovedAccounts(context.Context) ([]Account, error) { return m.accountsBy(true) }
+
+func (m *Memory) accountsBy(removed bool) ([]Account, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Account
 	for _, a := range m.accounts {
-		if a.Status != AccountRemoved {
+		if (a.Status == AccountRemoved) == removed {
 			out = append(out, a)
 		}
 	}

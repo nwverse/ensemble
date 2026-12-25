@@ -13,6 +13,7 @@ const (
 	watchUp      = "up"      // confirmed, link and node both answering
 	watchDown    = "down"    // confirmed, link or node away
 	watchRecheck = "recheck" // was confirmed, then gone or waiting for confirmation again
+	watchRebound = "rebound" // the owner chose another computer for the task meanwhile
 )
 
 // observeLink records one successful hub read on the watch page. It only describes what this page saw: the hub reports
@@ -20,7 +21,7 @@ const (
 // lives in the page state, grants nothing, and starts over when the owner opens the page again.
 func (st *pageState) observeLink(m machineStatusResult, now time.Time) {
 	switch {
-	case st.WatchSeen == watchRecheck:
+	case st.stopped():
 		// Being confirmed again does not say it is the same computer. Only the owner can settle that.
 	case !m.Exists || m.Pending:
 		if st.WatchSeen == "" || st.WatchSeen == watchNew {
@@ -41,6 +42,24 @@ func (st *pageState) observeLink(m machineStatusResult, now time.Time) {
 	}
 }
 
+// watchFor says which machine the next read is about. Another one than before (the owner changed the binding elsewhere)
+// is no recovery of the first. A bound computer was confirmed when it was bound, so it starts as seen: gone or pending
+// on the very first read is a change, not a first pairing.
+func (st *pageState) watchFor(mid string, bound bool, now time.Time) {
+	switch {
+	case st.WatchID != "" && st.WatchID != mid:
+		st.WatchSeen, st.WatchSinceMs, st.WatchGapMs = watchRebound, now.UnixMilli(), 0
+	case bound && st.WatchSeen == "":
+		st.WatchSeen, st.WatchSinceMs = watchUp, now.UnixMilli()
+	}
+	st.WatchID = mid
+}
+
+// stopped says that the page only asks the owner to verify, whatever the hub reports next.
+func (st *pageState) stopped() bool {
+	return st.WatchSeen == watchRecheck || st.WatchSeen == watchRebound
+}
+
 // linkHistory is the watch page's row for what observeLink recorded, or none while there is nothing to tell. linkOnline:
 // the hub just said the link is up, so only the node is missing and the computer needs no resuming.
 func linkHistory(l lang, st pageState, linkOnline bool) []wire.Component {
@@ -50,6 +69,10 @@ func linkHistory(l lang, st pageState, linkOnline bool) []wire.Component {
 		row.Value = l.t("登记有变化 · 请停下核对", "Registration changed · stop and verify")
 		row.Subtitle = l.t("登记曾失效或重新等待确认，可能已换机。请在原任务和「机器」页核对原机，不要重复添加或重新启动付费任务。核对后返回并重新进入本页。",
 			"The registration disappeared or awaited confirmation again, so the computer may have changed. Verify it in the original task and Machines. Do not add it again or start another paid task. Then go back and reopen this page.")
+	case st.WatchSeen == watchRebound:
+		row.Value = l.t("绑定已更改 · 请停下核对", "Binding changed · stop and verify")
+		row.Subtitle = l.t("查看期间，这个任务改用了另一台机器，之前的记录不再适用。请核对原机后返回并重新进入本页。",
+			"This task was switched to another computer while you watched, so the earlier record no longer applies. Verify the original computer, then go back and reopen this page.")
 	case st.WatchSeen == watchDown:
 		row.Value = l.t("等待恢复 · 首次看到断线 ", "Waiting to recover · interruption first seen ") + cloudTime(st.WatchSinceMs)
 		row.Subtitle = l.t("在供应商处恢复原机后，等待 Link 和节点重连。沿用原登记。", "Resume the original computer with the provider, then wait for Link and its node. Keep the existing registration.")

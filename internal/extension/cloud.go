@@ -134,6 +134,31 @@ func cloudProblem(l lang, err error) string {
 	return l.t("读取失败，请确认账号可用并核实任务权限。", "Read failed. Check the account and task permissions.")
 }
 
+// machineActions says whether a task's computer may be paired or bound now: Grok Bot's only while the account's sandbox
+// runs. sandbox is that sandbox's state in words, "" for the other providers. The page and the actions sent from it both
+// ask here, since the sandbox may stop while the page is open.
+func machineActions(ctx context.Context, l lang, space *core.Space, acct protocol.Account) (allowed bool, sandbox string, err error) {
+	switch acct.Provider {
+	case providerMuse, cursorcloud.Name:
+		return true, "", nil
+	case grokBot:
+		box, supported, err := space.AccountBoxState(ctx, acct.AccountID)
+		if err != nil {
+			return false, "", err
+		}
+		if !supported {
+			return false, l.t("未知", "Unknown"), nil
+		}
+		sandbox, _ = boxStateLabel(l, box.State)
+		return box.State == "running", sandbox, nil
+	}
+	return false, "", nil
+}
+
+func sandboxUnverified(l lang) string {
+	return l.t("无法核实沙箱访问权限，请检查账号后重试。", "Cannot verify sandbox access. Check the account and retry.")
+}
+
 func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *pageState, report *provider.CloudReport) *wire.View {
 	v := &wire.View{Title: l.t("云电脑", "Cloud computer")}
 	unavailable := func() *wire.View {
@@ -151,6 +176,9 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 	v.Title = profile.title
 	intro := wire.Section{Items: []wire.Component{{Type: "text", Text: profile.help}}, Footer: l.t("账号上次同步", "Last account sync") + " · " + cloudTime(acct.LastSyncedAt)}
 	v.Sections = []wire.Section{intro}
+	if st.CloudSession == "" {
+		v.Sections = append(v.Sections, unbindAllSection(ctx, l, space, acct.AccountID)...)
+	}
 	if acct.Status != protocol.AccountActive {
 		v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("账号已暂停或授权不可用。请先回账号页恢复或重新登录。", "Account paused or unavailable. Resume or sign in on the account page.")}}})
 		return v
@@ -234,22 +262,22 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 			v.Sections = []wire.Section{{Title: sec.Title, Items: []wire.Component{{Type: "text", Text: l.t("仅检查 Persona 连接。返回后停止刷新。", "Checking Persona only. Go back to stop refreshing.")}}}, a.taskMachine(ctx, l, acct, s, false, st), machineWatch(l, ui(r), *st)}
 			return v
 		}
-		allowActions := s.Provider == providerMuse || s.Provider == cursorcloud.Name
+		allowActions, sandbox, err := machineActions(ctx, l, space, acct)
+		if err != nil {
+			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: sandboxUnverified(l)}}})
+			return v
+		}
 		if s.Provider == grokBot {
-			value := l.t("未知", "Unknown")
-			if box, supported, err := space.AccountBoxState(ctx, acct.AccountID); err != nil {
-				v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("无法核实沙箱访问权限，请检查账号后重试。", "Cannot verify sandbox access. Check the account and retry.")}}})
-				return v
-			} else if supported {
-				value, _ = boxStateLabel(l, box.State)
-				allowActions = box.State == "running"
-			}
-			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "row", Title: l.t("账号沙箱 · 只读", "Account sandbox · read only"), Value: value, Subtitle: l.t("此状态不能证明任务运行位置。查询不会唤醒机器。", "This does not establish task location. Checking does not wake the machine.")}}})
+			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "row", Title: l.t("账号沙箱 · 只读", "Account sandbox · read only"), Value: sandbox, Subtitle: l.t("此状态不能证明任务运行位置。查询不会唤醒机器。", "This does not establish task location. Checking does not wake the machine.")}}})
 		}
 		if s.Provider == cursorcloud.Name {
 			v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("同一 Agent 恢复后可能更换云机。请核对原机，已添加的电脑直接在「机器」页使用。", "The same agent may resume on a different computer. Verify the original guest. Use Machines for an existing registration.")}}})
 		}
-		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions, nil), machineWatch(l, ui(r), *st))
+		v.Sections = append(v.Sections, a.taskMachine(ctx, l, acct, s, allowActions, nil))
+		if allowActions {
+			v.Sections = append(v.Sections, a.bindMachineSection(ctx, l, acct, s, st.BindMachine)...)
+		}
+		v.Sections = append(v.Sections, machineWatch(l, ui(r), *st))
 		if taskProvider(s.Provider) {
 			v.Sections = append(v.Sections, a.terminalEntrySection(ctx, l, ui(r), acct))
 		}
