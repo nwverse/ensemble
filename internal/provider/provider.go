@@ -780,7 +780,25 @@ type CloudReport struct {
 	AgentID, AgentStatus, RunID, RunStatus string
 	RunStartMs, RunUpdateMs                int64
 	Artifacts                              *CloudArtifacts // nil when the list could not be verified
+	PullRequest                            bool            // the agent has a pull request, possibly from an earlier run
+	Proof                                  string          // one of Proof*, "" when the launch asked for no verification
 }
+
+// Outcomes of the end-to-end verification a launch asked for.
+const (
+	ProofVerified    = "verified"    // finished launch run, fresh tagged media and its own PASS
+	ProofRunning     = "running"     // not finished yet
+	ProofFailed      = "failed"      // the agent reported FAIL
+	ProofBlocked     = "blocked"     // the agent reported BLOCKED
+	ProofMissing     = "missing"     // no tagged screenshot or video
+	ProofStale       = "stale"       // only media from before the run
+	ProofNoReport    = "no_report"   // media, but no closing verdict
+	ProofOtherRun    = "other_run"   // the latest run is not the launched one
+	ProofUnfinished  = "unfinished"  // error, cancelled or expired
+	ProofUnavailable = "unavailable" // artifacts or run time could not be read
+	ProofUntracked   = "untracked"   // the launch was never confirmed
+)
+
 type CloudArtifacts struct {
 	Images, Videos, OlderMedia int
 	LatestMediaMs              int64

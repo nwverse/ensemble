@@ -1,6 +1,7 @@
 # Cursor Cloud in Ensemble
 
 See the [cloud computer guide](cloud-computers.md) for existing tasks, browser evidence and desktop checks.
+See [end-to-end verification](cursor-e2e.md) for asking a new task to record its own evidence.
 
 Ensemble's Cursor Cloud provider is a small integration with the [official
 Cloud Agents API](https://cursor.com/docs/cloud-agent/api/endpoints). It lists

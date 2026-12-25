@@ -83,6 +83,7 @@ type input struct {
 	Title    string `json:"title"`
 	Text     string `json:"text"`
 	Model    string `json:"model"`
+	Verify   bool   `json:"verify"`
 }
 type result struct {
 	Blocked     string `json:"blocked,omitempty"`
@@ -217,7 +218,7 @@ func (f *Flow) Call(ctx context.Context, method string, raw json.RawMessage) (an
 			return result{Blocked: "expired"}, nil
 		}
 		s.AuditCursorWeb(method, p.Account, "confirmed")
-		session, e := s.StartCursor(ctx, protocol.StartSessionParams{AccountID: p.Account, Title: p.Title, Text: p.Text, Model: p.Model}, v.target, v.previous, allowed)
+		session, e := s.StartCursor(ctx, protocol.StartSessionParams{AccountID: p.Account, Title: p.Title, Text: p.Text, Model: p.Model, Verify: p.Verify}, v.target, v.previous, allowed)
 		if e != nil {
 			r.Blocked = failure(e, "unknown")
 		} else {

@@ -82,9 +82,13 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 			var b struct {
 				AgentID string `json:"agentId"`
 				Env     map[string]string
+				Prompt  map[string]string
 			}
 			if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Env["name"] != name || b.Env["type"] != "cloud" || len(b.Env) != 2 {
 				t.Errorf("not the configured environment: %+v", b)
+			}
+			if !strings.Contains(b.Prompt["text"], "Report only guest OS") || !strings.Contains(b.Prompt["text"], "端到端验证要求") {
+				t.Error("verification request not attached")
 			}
 			agent.Store(b.AgentID)
 			body = fmt.Sprintf(`{"agent":{"id":%q,"status":"ACTIVE","name":"Smoke"},"run":{"id":%q,"agentId":%q}}`, b.AgentID, run, b.AgentID)
@@ -127,14 +131,14 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 		t.Fatal("read-only check failed or exposed private setup")
 	}
 	setControl(t, club, id, core.ControlAuto)
-	raw, _ := json.Marshal(map[string]string{"account_id": id, "text": "Report only guest OS", "title": "Smoke"})
+	raw, _ := json.Marshal(map[string]any{"account_id": id, "text": "Report only guest OS", "title": "Smoke", "verify": true})
 	describe := wire.ConnectorCallParams{Contribution: Connector, Name: toolStart, Args: raw, Track: "main", ApprovalProtocol: autoConfirmProtocolV1}
 	var result wire.ConnectorDescribeResult
 	if err := h.Call("connector.actions.describe", describe, &result); err == nil || posts.Load() != 0 {
 		t.Fatalf("unattended allowed: %v", err)
 	}
 	describe.OriginDeviceID = attendedOrigin
-	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, name) || !strings.Contains(result.Action.Name, label) || !strings.Contains(result.Action.Name, "计费") {
+	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, name) || !strings.Contains(result.Action.Name, label) || !strings.Contains(result.Action.Name, "计费") || !strings.Contains(result.Action.Name, "端到端验证") {
 		t.Fatalf("expected target billing confirmation: %+v %v", result, err)
 	}
 	var reply wire.ConnectorCallResult
@@ -171,7 +175,7 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 		t.Fatal("render contacted Cursor or lost agent link")
 	}
 	resultView := cloudJSON(t, act(t, h, detail, actCloudInspect, nil))
-	if !strings.Contains(resultView, run) || !strings.Contains(resultView, "FINISHED") || !strings.Contains(resultView, "早于本次运行") || strings.Contains(resultView, "private-file") || strings.Contains(resultView, key) || artifacts.Load() != 1 {
+	if !strings.Contains(resultView, run) || !strings.Contains(resultView, "FINISHED") || !strings.Contains(resultView, "早于本次运行") || !strings.Contains(resultView, "未验证，只有旧制品") || strings.Contains(resultView, "本轮证据齐全") || strings.Contains(resultView, "private-file") || strings.Contains(resultView, key) || artifacts.Load() != 1 {
 		t.Fatalf("inspection failed %s", resultView)
 	}
 	if act(t, h, page, actCloudInspect, nil).Toast == "" || artifacts.Load() != 1 {

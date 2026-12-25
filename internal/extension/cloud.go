@@ -278,6 +278,32 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 	return v
 }
 
+func proofLabel(l lang, outcome string) string {
+	switch outcome {
+	case provider.ProofVerified:
+		return l.t("已验证，本轮证据齐全", "Verified with evidence from this run")
+	case provider.ProofRunning:
+		return l.t("进行中，尚无结论", "In progress, no result yet")
+	case provider.ProofFailed:
+		return l.t("未通过，Agent 自报验证失败", "Failed, reported by the agent")
+	case provider.ProofBlocked:
+		return l.t("未验证，Agent 自报无法验证", "Unverified, the agent was blocked")
+	case provider.ProofMissing:
+		return l.t("未验证，缺少本轮截图或录屏", "Unverified, no screenshot or video from this run")
+	case provider.ProofStale:
+		return l.t("未验证，只有旧制品", "Unverified, only older artifacts")
+	case provider.ProofNoReport:
+		return l.t("未验证，缺少结果说明", "Unverified, no closing result")
+	case provider.ProofOtherRun:
+		return l.t("未验证，最新运行不是派活的那一轮", "Unverified, the latest run is not the launched one")
+	case provider.ProofUnfinished:
+		return l.t("未验证，运行没有正常完成", "Unverified, the run did not finish")
+	case provider.ProofUntracked:
+		return l.t("未验证，启动结果未确认", "Unverified, the launch was never confirmed")
+	}
+	return l.t("未验证，无法读取证据", "Unverified, evidence unavailable")
+}
+
 func cloudReportSection(l lang, c provider.CloudReport) wire.Section {
 	sec := wire.Section{Title: l.t("Cursor 查询结果", "Cursor snapshot"), Footer: l.t("制品跨运行保留。按文件扩展名统计非空文件，时间接近也无法证明制品来自本次运行。", "Artifacts persist across runs. Counts use extensions of nonempty files. Timing alone cannot establish attribution.")}
 	add := func(title, value string) {
@@ -289,6 +315,15 @@ func cloudReportSection(l lang, c provider.CloudReport) wire.Section {
 		add(l.t("执行状态", "Run status"), c.RunStatus)
 		add(l.t("开始", "Started"), cloudTime(c.RunStartMs))
 		add(l.t("更新", "Updated"), cloudTime(c.RunUpdateMs))
+	}
+	if c.Proof != "" {
+		pr := l.t("未发现", "None found")
+		if c.PullRequest {
+			pr = l.t("已有，是否草稿请在 GitHub 核对", "Present. Check its draft state on GitHub")
+		}
+		add(l.t("端到端验证", "End-to-end verification"), proofLabel(l, c.Proof))
+		add("PR", pr)
+		sec.Footer = l.t("「已验证」要求本次派活的运行已完成，有带本轮编号且在运行开始后写入的截图或录屏，并由 Agent 自报通过。画面内容和 PR 仍需本人查看。", "Verified requires the launched run to have finished, tagged media written after it started, and the agent's own pass. Review the media and PR yourself.")
 	}
 	if m := c.Artifacts; m != nil {
 		add(l.t("图片 / 视频", "Images / videos"), fmt.Sprintf("%d / %d", m.Images, m.Videos))

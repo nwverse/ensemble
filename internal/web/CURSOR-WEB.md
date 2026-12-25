@@ -18,6 +18,10 @@ The password field is cleared when protection begins. Web Crypto seals up to 190
 
 Use the Go build and Node commands in VVT-170.md. The dual suite builds the same staged JavaScript with the Persona guest and an isolated MessageChannel test host. The Cursor adapter's HTTP transport never forwards traffic. The test verifies sealed pairing, a saved environment list, OS mismatch, a changed active build, renewed consent, one successful request per owner, and isolation. A real Persona installation and a real, independently authorized Cursor run remain separate acceptance steps.
 
+## End-to-end verification
+
+The optional checkbox sends `verify: true` with `club.cursor.start`. Toggling it clears the launch consent. The server appends the fixed request and stores a per-launch tag before the POST, then the run ID after it. See [the guide](../../docs/cursor-e2e.md) for the rules and an attended pilot.
+
 ## Lost launch response
 
 The Web flow stores the latest client-assigned agent ID and verification flag in the current account's owner/mode-specific SQLite space before the provider POST. A compare-and-swap against the preview revision prevents concurrent stale previews from overwriting an attempt. A store without this durable operation cannot launch. No prompt or key goes into this record.

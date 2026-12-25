@@ -1,0 +1,145 @@
+# Cursor 云 Agent 端到端验证
+
+派 Cursor Cloud 任务时可选「做端到端验证」。云 Agent 会在自己的云电脑上运行改动、录屏或截图，并把步骤和结果写进同一个草稿 PR。Ensemble 随后只读核对本轮证据。资料查阅日期为 2026-12-25 UTC。
+
+## 研究结论
+
+直接复用 Cursor 自带的桌面操作、录屏和制品存储。Ensemble 只负责提要求和核对证据，不需要再做录制工具，也没有使用 Capture 的代码或素材。
+
+### Codex Capture 怎么做
+
+| 项目 | 查到的内容 | 出处 |
+| --- | --- | --- |
+| 用途 | 可选插件。为运行中的应用截图、做前后对比或录短视频 | [官方帮助][help] |
+| 手动触发 | 在 Codex 对话里提到 @Capture 并说明要展示什么 | [官方帮助][help]、[官方代码审查文档][review] |
+| 从 PR 触发 | 打开有可见变化的 PR 后可能主动询问。代码审查的 Summary 里可能出现 Record a demo | [官方帮助][help]、[官方代码审查文档][review] |
+| 自动录制偏好 | 每次询问、总是录制、从不询问。总是录制时，分享前仍要本人看过 | [官方帮助][help]。默认值为「每次询问」只见于[第三方实测][sulat] |
+| 放进 PR | 先在本地检查，再让 Codex 附到 GitHub PR 或 GitLab MR。附件链接可能在私有仓库之外也能打开 | [官方帮助][help] |
+| 录制工具 | 自带录制和剪辑工具 Cirro，Linux 上录 X11 屏幕 | 仅[第三方实测][sulat] |
+
+第三方文章列出八个技能。[另一篇报道][arex]列出的名称与此一致，但也有[报道][alpha]只写了三个。
+
+| 技能 | 分工 |
+| --- | --- |
+| plan-demo | 只写演示步骤或镜头清单 |
+| capture-screenshot | 截图、标注和前后对比 |
+| capture-demo-video | 录制应用或屏幕 |
+| create-demo-video | 剪辑，加字幕、缩放和隐私遮挡 |
+| share-demo-video | 发到 GitHub、GitLab 或指定位置 |
+| offer-pr-demo | 打开 PR 后，有可见变化时询问是否录制 |
+| check-auto-capture | 读取自动录制偏好 |
+| cirro-setup | 检查录制工具是否就绪 |
+
+没查到的部分：
+
+- 官方帮助和文档没有列出八个技能，也没有提到 Cirro 和 X11。插件页的内容需要在应用内加载，未能核对。
+- 没有找到 Cirro 的公开源码、许可，或上传 PR 附件的具体接口。第三方实测也没有测试上传。
+
+### Cursor 自带什么
+
+Cursor 文档现在跳转到 docs.grok.com，页面里的产品名混用 Cursor 和 Grok Build。
+
+| 能力 | 官方说明 | 这里怎么用 |
+| --- | --- | --- |
+| 桌面操作 | 每个云 Agent 有独立虚机和完整桌面，可用鼠标、键盘和浏览器。[能力页][cap] | 直接复用 |
+| 截图、录屏 | Agent 会生成截图、视频和日志引用来展示工作。[能力页][cap] | 直接复用。录制工具、分辨率和时长上限没有查到 |
+| 制品 | 按 Agent 保存，跨运行保留。接口返回路径、大小和更新时间，下载地址 15 分钟有效。[接口文档][api] | 只读列表，不下载 |
+| 嵌进 GitHub PR 描述 | 需要自行打开 **Post artifacts to GitHub**。[能力页][cap] | 由用户决定是否打开 |
+| 用户接管桌面 | 可以随时接管，再交还给 Agent。[能力页][cap] | 需要时在 Cursor 里操作 |
+
+开关属于自行选择开启，所以可以认定默认关闭。打开后，PR 描述里的图片和视频使用很长且难猜的网址，**无需登录就能查看**，私有仓库也一样。
+
+### 是否额外收费
+
+云 Agent 按所选模型扣套餐用量，与编辑器里的 Agent 相同（[云 Agent 说明][usage]）。云 Agent 需要 Premium 及以上、Teams、Enterprise 或符合条件的旧套餐。
+
+计费文档没有列出虚机、录屏或制品存储的单独价格，也没有写明它们免费。验证会多用模型用量，因为 Agent 要运行应用、看截图并操作桌面。第三方模型在 X 订阅上从预付余额扣费。
+
+## 使用
+
+1. 网页端：在「新建任务」里选择 Cursor 账号并检查环境，勾选「做端到端验证」，再确认启动。默认不勾选。
+2. 助手端：调用 club_agent_start 时传 verify: true。确认卡会写明要录屏或截图、推送分支和更新草稿 PR。其他账号传这个参数会被拒绝。
+3. 任务结束后，打开「账号 → 云电脑 → 任务」，点「只读查询运行和制品」。
+
+附加的要求固定在 [proof.go](../internal/provider/cursorcloud/proof.go)，每次派活生成一个新编号。Ensemble 自身不推送代码，也不修改 PR。autoCreatePR 仍为关闭，因为官方没有说明它开出的是不是草稿。
+
+## 怎样算已验证
+
+以下条件必须全部满足。
+
+- 最新运行就是这次派活启动的那一轮，并且状态为 FINISHED。
+- 至少有一个非空的图片或视频，文件名带本次编号，更新时间不早于这一轮的开始时间。
+- 这一轮最终回复的最后一行写着本次编号和 PASS。
+
+| 情况 | 显示 |
+| --- | --- |
+| 只有旧图或旧视频 | 未验证，只有旧制品 |
+| 没有图、空文件、只有日志，或文件名没有本次编号 | 未验证，缺少本轮截图或录屏 |
+| 有图但没有结果行 | 未验证，缺少结果说明 |
+| 之后又追问，产生了新的一轮 | 未验证，最新运行不是派活的那一轮 |
+| 运行出错、取消或过期 | 未验证，运行没有正常完成 |
+| 制品列表或时间读不到 | 未验证，无法读取证据 |
+| 启动结果未确认 | 未验证，启动结果未确认 |
+| Agent 自报失败或无法验证 | 未通过，或未验证 |
+
+「已验证」说明本轮证据齐全，且 Agent 自报通过。Ensemble 不看画面内容，也不核对 PR 是否为草稿、描述是否写全或图片是否真的嵌入。合并前仍要本人查看。
+
+## 真实云机试跑
+
+尚未执行。试跑会消耗用量，并向所选仓库推送一个分支、开一个草稿 PR，需要用户先同意。
+
+### 用户先确认
+
+1. 在 [Usage](https://grok.com/dashboard/usage) 查看套餐、剩余用量和重置日期。旧套餐查看 [Billing](https://grok.com/dashboard/billing)。设好额外消费上限。
+2. 准备一个已保存的 Ubuntu 环境，写明平台为 ubuntu，包含测试仓库且最新构建已生效。仓库里不能有覆盖它的 .cursor/environment.json，否则 Ensemble 会拒绝启动。
+3. 确认 Cursor 对测试仓库有推送和开 PR 的权限。
+4. 决定是否在 [Cloud Agents 设置](https://grok.com/dashboard/cloud-agents/preferences)打开 **Post artifacts to GitHub**。打开后媒体无需登录就能查看。保持关闭也能试跑，证据留在 Cursor 任务里。
+5. Enterprise 团队还要确认管理员没有关闭 **Computer use**。
+
+### 步骤
+
+1. 在 Ensemble 选 Cursor 账号、上述环境和 Ubuntu，点「只读检查系统和构建」。
+2. 模型选套餐包含的一种，例如 Grok 4.7。
+3. 填入下面的任务，勾选「做端到端验证」，核对后确认启动一次。结果未知时先点「只读复查上次启动」，不要重发。
+
+   ```text
+   只改一处文案：把 Ensemble 网页「新建任务」弹窗里首条任务指令输入框的占位文字改成「写下要做的事」。
+   用 go run ./cmd/personal-agent-club serve -demo -listen 127.0.0.1:7655 -socket none 启动演示页，打开弹窗确认新文字。不要改其他内容。
+   ```
+
+4. 运行超过 30 分钟就在 Cursor 里取消，不追加第二次。
+5. 结束后在「云电脑」读取结果，并在 Cursor 和 GitHub 核对以下各项。
+   - Agent ID 和运行 ID 与 Ensemble 显示的一致。
+   - 画面确实是新文字，没有私人信息。
+   - 只有一个 PR，且为草稿。描述写了步骤、结果和没测的部分。
+   - 打开开关时，图片或视频出现在 PR 描述里。
+6. 记录用量页前后的差值。也可以用 GET /v1/agents/{id}/usage 读取本任务的 token 数。
+
+### 预计用量
+
+没有实测数据。下面按一次小改动的假设估算，不能当作报价。
+
+| 假设 | 数量 | Grok 4.7 标价 | 折合 |
+| --- | --- | --- | --- |
+| 新输入 | 30 万 token | 每百万 2 美元 | 0.60 美元 |
+| 缓存读取 | 500 万 token | 每百万 0.5 美元 | 2.50 美元 |
+| 输出 | 4 万 token | 每百万 6 美元 | 0.24 美元 |
+
+合计约 3.3 美元，建议按 1 到 6 美元的等值用量预留。Grok 4.7 在 X 订阅里从每周包含用量扣除，用量足够时不另外付费。单价来自[模型和定价][price]。
+
+## 没测的部分
+
+- 真实 Cursor 账号启动、桌面操作、录屏质量和实际用量。
+- 云 Agent 能否按要求保存带编号的文件、开出草稿 PR 并写回结果行。
+- **Post artifacts to GitHub** 在 autoCreatePR 关闭时是否生效。
+- 追问轮次的验证。目前只能在新派活时选择。
+
+[help]: https://help.openai.com/en/articles/20001731-capturing-screenshots-and-videos-in-codex
+[review]: https://learn.chatgpt.com/docs/code-review
+[sulat]: https://news.sulat.com/2026/12/08/codex-capture/
+[arex]: https://www.arex-research.com/articles/0e26b47c-de8f-4c11-93c1-c5860a56bd20
+[alpha]: https://alphasignal.ai/news/openai-s-capture-plugin-turns-codex-sessions-into-pull-request-videos
+[cap]: https://docs.grok.com/build/agents-window/cloud-agent/capabilities
+[api]: https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints
+[usage]: https://docs.grok.com/build/agents-window/help/ai-features/cloud-agents
+[price]: https://docs.grok.com/build/agents-window/models-and-pricing

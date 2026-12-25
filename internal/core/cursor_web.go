@@ -102,7 +102,12 @@ func (s *Space) StartCursor(ctx context.Context, p protocol.StartSessionParams, 
 		}
 		return nil
 	})
-	session, err := s.startSession(ctx, p, scoped)
+	var session protocol.Session
+	if p.Verify {
+		session, err = s.startWithProof(ctx, p, scoped)
+	} else {
+		session, err = s.startSession(ctx, p, scoped)
+	}
 	if err == nil && pending != "" {
 		// A failed local commit leaves the durable state unknown, never retry a write.
 		if !s.swapAttempt(ctx, p.AccountID, pending, encodeAttempt(agentID, true)) {
