@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/ensemble/internal/names"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/store"
 )
 
@@ -649,6 +650,9 @@ func (s *Space) CheckStart(ctx context.Context, id string) (provider.StartTarget
 
 // StartSession opens a new session with its first message on a provider implementing provider.SessionCreator.
 func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams) (protocol.Session, error) {
+	if p.Verify {
+		return s.startWithProof(ctx, p, nil)
+	}
 	return s.startSession(ctx, p, nil)
 }
 
@@ -972,6 +976,17 @@ func (s *Space) InspectCloud(ctx context.Context, account, key string) (provider
 	}
 	if !ok {
 		return empty, &provider.Error{Code: provider.CodeAuthFailed}
+	}
+	if cursor, ok := adapter.(*cursorcloud.Adapter); ok {
+		proof, followed, err := s.settleProof(ctx, cursor, cred, account, session.ExternalID)
+		if err != nil {
+			return empty, err
+		}
+		report, err := cursor.InspectProof(ctx, cred, session.ExternalID, proof)
+		if err == nil && followed {
+			report.Proof = provider.ProofOtherRun
+		}
+		return report, err
 	}
 	return inspector.InspectCloud(ctx, cred, session.ExternalID)
 }

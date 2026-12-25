@@ -306,6 +306,32 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 	return v
 }
 
+func proofLabel(l lang, outcome string) string {
+	switch outcome {
+	case provider.ProofReported:
+		return l.t("Agent 自报通过，有本轮截图或录屏（内容未核对）", "Agent reported a pass, with media from this run (content not checked)")
+	case provider.ProofRunning:
+		return l.t("进行中，尚无结论", "In progress, no result yet")
+	case provider.ProofFailed:
+		return l.t("未通过，Agent 自报验证失败", "Failed, reported by the agent")
+	case provider.ProofBlocked:
+		return l.t("未验证，Agent 自报无法验证", "Unverified, the agent was blocked")
+	case provider.ProofMissing:
+		return l.t("未验证，缺少本轮截图或录屏", "Unverified, no screenshot or video from this run")
+	case provider.ProofStale:
+		return l.t("未验证，只有旧制品", "Unverified, only older artifacts")
+	case provider.ProofNoReport:
+		return l.t("未验证，缺少结果说明", "Unverified, no closing result")
+	case provider.ProofOtherRun:
+		return l.t("未验证，最新运行不是派活的那一轮", "Unverified, the latest run is not the launched one")
+	case provider.ProofUnfinished:
+		return l.t("未验证，运行没有正常完成", "Unverified, the run did not finish")
+	case provider.ProofUntracked:
+		return l.t("未验证，还不能确认首轮运行，请稍后再查", "Unverified, the launched run is not confirmed yet. Check again later")
+	}
+	return l.t("未验证，无法读取证据", "Unverified, evidence unavailable")
+}
+
 func cloudReportSection(l lang, c provider.CloudReport) wire.Section {
 	sec := wire.Section{Title: l.t("Cursor 查询结果", "Cursor snapshot"), Footer: l.t("制品跨运行保留。按文件扩展名统计非空文件，时间接近也无法证明制品来自本次运行。", "Artifacts persist across runs. Counts use extensions of nonempty files. Timing alone cannot establish attribution.")}
 	add := func(title, value string) {
@@ -317,6 +343,15 @@ func cloudReportSection(l lang, c provider.CloudReport) wire.Section {
 		add(l.t("执行状态", "Run status"), c.RunStatus)
 		add(l.t("开始", "Started"), cloudTime(c.RunStartMs))
 		add(l.t("更新", "Updated"), cloudTime(c.RunUpdateMs))
+	}
+	if c.Proof != "" {
+		pr := l.t("未发现", "None found")
+		if c.PullRequest {
+			pr = l.t("已有，是否草稿请在 GitHub 核对", "Present. Check its draft state on GitHub")
+		}
+		add(l.t("端到端验证", "End-to-end verification"), proofLabel(l, c.Proof))
+		add("PR", pr)
+		sec.Footer = l.t("Ensemble 只检查运行、文件名编号和写入时间，没有看过画面。通过与否是 Agent 自己说的，画面内容和 PR 请本人查看。", "Ensemble checks only the run, the tag in file names and write times, never the picture. The result is the agent's own claim. Review the media and PR yourself.")
 	}
 	if m := c.Artifacts; m != nil {
 		add(l.t("图片 / 视频", "Images / videos"), fmt.Sprintf("%d / %d", m.Images, m.Videos))
