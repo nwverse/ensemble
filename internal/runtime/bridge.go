@@ -107,6 +107,7 @@ type Bridge struct {
 	log      *slog.Logger
 	now      func() time.Time
 
+	listMu       sync.Mutex // held while the list of sessions is sent; taken before mu
 	mu           sync.Mutex
 	rootCtx      context.Context
 	peer         *Peer
@@ -386,6 +387,7 @@ func (b *Bridge) connectOnce(ctx context.Context) (err error, conflict bool) {
 	}()
 
 	if err := b.handshakeAndPush(serveCtx, peer); err != nil {
+		b.dropPeer(peer)
 		var re *RPCError
 		isConflict := errors.As(err, &re) && re.Code == "runtime_conflict"
 		peer.Close(err)
@@ -393,13 +395,14 @@ func (b *Bridge) connectOnce(ctx context.Context) (err error, conflict bool) {
 		return err, isConflict
 	}
 
-	b.mu.Lock()
-	b.peer = peer
-	b.mu.Unlock()
-
 	err = <-serveDone
+	b.dropPeer(peer)
+	return err, false
+}
 
+func (b *Bridge) dropPeer(peer *Peer) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.peer == peer {
 		b.peer = nil
 		b.hubConnected = false
@@ -407,8 +410,6 @@ func (b *Bridge) connectOnce(ctx context.Context) (err error, conflict bool) {
 			s.watched = false
 		}
 	}
-	b.mu.Unlock()
-	return err, false
 }
 
 func (b *Bridge) handshakeAndPush(ctx context.Context, peer *Peer) error {
@@ -452,11 +453,13 @@ func (b *Bridge) handshakeAndPush(ctx context.Context, peer *Peer) error {
 		hub = *res.Hub
 	}
 	b.mu.Lock()
+	// Before the first list goes out: a change made after that list was read would otherwise reach nobody.
+	b.peer = peer
 	b.hubConnected = hub
 	b.nodeFeatures = res.Features
 	b.mu.Unlock()
 
-	if err := peer.Notify("runtime.sessions", map[string]any{"sessions": b.sessionRows()}); err != nil {
+	if err := b.notifySessions(peer); err != nil {
 		return err
 	}
 	b.emitUsageWindows(peer)
@@ -567,7 +570,14 @@ func (b *Bridge) pushSessions() {
 	if p == nil {
 		return
 	}
-	_ = p.Notify("runtime.sessions", map[string]any{"sessions": b.sessionRows()})
+	_ = b.notifySessions(p)
+}
+
+// notifySessions sends the whole list. One at a time, so that an older list never arrives after a newer one.
+func (b *Bridge) notifySessions(p *Peer) error {
+	b.listMu.Lock()
+	defer b.listMu.Unlock()
+	return p.Notify("runtime.sessions", map[string]any{"sessions": b.sessionRows()})
 }
 
 func (b *Bridge) emitUsageWindows(p *Peer) {
