@@ -40,8 +40,27 @@ type ChatBinding struct {
 	Awaiting bool `json:"awaiting,omitempty"`
 	// Unsure is the request that got no answer: chatStarting or chatSending, "" for none.
 	Unsure string `json:"unsure,omitempty"`
-	// Posted are the client_msg_ids of the last messages that went out, or may have.
+	// UnsureMsg is that request's client_msg_id, "" for a tool's result. Before is the newest run there was when it went
+	// out: a newer one is this request's.
+	UnsureMsg string `json:"unsure_msg,omitempty"`
+	Before    string `json:"before,omitempty"`
+	// Posted are the client_msg_ids of the last messages that went out, or may have. Lost are those of them that nothing
+	// was ever seen of, and that a later message has followed: they stay unconfirmed.
 	Posted []string `json:"posted,omitempty"`
+	Lost   []string `json:"lost,omitempty"`
+	// Stopped: the owner pressed Stop, and it is not confirmed yet. Closed: the conversation is gone from Persona, and
+	// is kept only until its run is known to have stopped.
+	Stopped bool `json:"stopped,omitempty"`
+	Closed  bool `json:"closed,omitempty"`
+	// How the last turn failed, "" when it did not.
+	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"error_kind,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+}
+
+// open says whether something may be running, or waits to be read, at the service.
+func (c *ChatBinding) open() bool {
+	return c != nil && c.ID != "" && (c.Awaiting || c.Unsure != "")
 }
 
 type stateEnvelope struct {

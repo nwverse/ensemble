@@ -29,7 +29,8 @@ type multiNode struct {
 	allow  bool
 	hold   bool // a card is not answered
 	cancel int
-	deltas []string // every session.delta's text
+	gate   chan struct{} // a card is answered once this is closed
+	deltas []string      // every session.delta's text
 }
 
 func startMultiNode(t *testing.T, sock string) *multiNode {
@@ -73,8 +74,11 @@ func (n *multiNode) serve(ctx context.Context, c net.Conn) {
 		case "interaction.create":
 			n.mu.Lock()
 			n.asks++
-			allow, hold := n.allow, n.hold
+			allow, hold, gate := n.allow, n.hold, n.gate
 			n.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			if hold {
 				<-rctx.Done()
 				return nil, rctx.Err()

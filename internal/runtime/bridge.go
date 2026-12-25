@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -91,9 +92,11 @@ type sessionState struct {
 	pendingOutboxID string
 	sentIDs         map[string]sentRecord
 
-	resume   bool   // a chat turn cut off by a restart, to be followed again
-	liveText string // of a chat turn: written so far
-	liveSent bool   // liveText is on Persona's screen
+	resume   bool          // a chat turn cut off by a restart, to be followed again
+	posting  chan struct{} // closed when the chat request on its way is dealt with, nil when there is none
+	askClose bool          // closing was refused once, because the run could not be stopped
+	liveText string        // of a chat turn: written so far
+	liveSent bool          // liveText is on Persona's screen
 }
 
 type toolCapableClient interface {
@@ -115,6 +118,7 @@ type Bridge struct {
 	nodeFeatures []string
 	accounts     []accountTarget
 	sessions     map[string]*sessionState
+	closing      []*sessionState // closed chats whose run is not known to have stopped (chat.go)
 	turnWG       sync.WaitGroup
 }
 
@@ -240,12 +244,19 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 			}
 		}
 		s.rev = int64(s.nextSeq)
-		if c := sb.Chat; c != nil {
-			// Its answer is at the service still: read it. A request that got no answer is looked for the same way.
-			s.resume = sb.Working && c.ID != "" && (c.Awaiting || c.Unsure != "")
+		c := sb.Chat
+		if c != nil && c.Closed {
+			b.closing = append(b.closing, s)
+			continue
 		}
-		if s.resume {
+		// Its answer is at the service still: read it. A request that got no answer is looked for the same way. That it
+		// was not being waited for does not matter: an orderly exit ends the turn before it is saved.
+		if s.resume = c.open(); s.resume && !c.Stopped {
 			s.status = "working"
+		} else if c != nil && sb.Working {
+			s.turnError, s.turnErrorKind = "Ensemble 重启时正在处理它要用的工具，没有做完，结果也没有发给它。没有自动重发，需要的话请再说一次。", "transient"
+		} else if c != nil {
+			s.turnError, s.turnErrorKind, s.turnErrorCode = c.Error, c.ErrorKind, c.ErrorCode
 		} else if sb.Working {
 			// The message went out and its answer was not seen: said, never sent again.
 			s.turnError, s.turnErrorKind = "等回复时 Ensemble 重启了。消息已经发出，回复可能在原网页里；没有自动重发。", "transient"
@@ -262,7 +273,13 @@ func (b *Bridge) persistStateLocked() error {
 		sb := s.binding
 		sb.Working = s.status == "working"
 		sb.Items = s.items[max(0, len(s.items)-maxStoredItems):]
+		if sb.Chat != nil {
+			sb.Chat.Error, sb.Chat.ErrorKind, sb.Chat.ErrorCode = s.turnError, s.turnErrorKind, s.turnErrorCode
+		}
 		bindings = append(bindings, sb)
+	}
+	for _, s := range b.closing {
+		bindings = append(bindings, s.binding)
 	}
 	path := b.opts.StatePath
 	// Best effort write; avoid blocking long while holding locks by copying slice first.
@@ -375,6 +392,11 @@ func (b *Bridge) connectOnce(ctx context.Context) (err error, conflict bool) {
 	if err != nil {
 		return err, false
 	}
+	return b.serveConn(ctx, conn)
+}
+
+// serveConn is one connection to Persona, from the handshake to its end.
+func (b *Bridge) serveConn(ctx context.Context, conn io.ReadWriteCloser) (err error, conflict bool) {
 	peer := NewPeer("r", conn)
 	peer.OnRequest = b.handleRequest
 	peer.OnEvent = b.handleEvent
@@ -1806,6 +1828,9 @@ func (b *Bridge) handleSessionClose(ctx context.Context, params json.RawMessage)
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, &RPCError{Code: "invalid_params", Message: "bad session.close params"}
 	}
+	if b.isChat(p.SessionID) {
+		return b.handleChatClose(ctx, p.SessionID)
+	}
 	b.mu.Lock()
 	s := b.sessions[p.SessionID]
 	if s == nil {
@@ -1814,16 +1839,12 @@ func (b *Bridge) handleSessionClose(ctx context.Context, params json.RawMessage)
 	}
 	s.turnEpoch++
 	cancel := s.turnCancel
-	stopRun := b.chatRunLocked(s)
 	delete(b.sessions, p.SessionID)
 	b.persistStateLocked()
 	b.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
-	}
-	if stopRun != nil {
-		_ = stopRun(ctx)
 	}
 	b.syncAssistantSessionsBestEffort(ctx)
 	b.pushSessions()

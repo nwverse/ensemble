@@ -16,6 +16,8 @@ type AssistantChatter interface {
 	SendChat(ctx context.Context, credential, id, after string, m ChatMessage) (ChatRun, error)
 	// LatestRun reads the conversation's newest run. It changes nothing.
 	LatestRun(ctx context.Context, credential, id string) (ChatRun, error)
+	// ReadRun reads one run. It changes nothing.
+	ReadRun(ctx context.Context, credential, id, runID string) (ChatRun, error)
 	// WatchRun follows a run until it ended, over lost connections too, and changes nothing. text gets everything written
 	// so far, each time there is more.
 	WatchRun(ctx context.Context, credential, id, runID string, text func(string)) (ChatRun, error)

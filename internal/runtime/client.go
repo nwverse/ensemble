@@ -193,6 +193,14 @@ func (c *DirectClient) LatestAssistantRun(ctx context.Context, accountID, id str
 	return sp.LatestAssistantRun(ctx, accountID, id)
 }
 
+func (c *DirectClient) ReadAssistantRun(ctx context.Context, accountID, id, runID string) (provider.ChatRun, error) {
+	sp, err := c.club.Space(ctx, c.space)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return sp.ReadAssistantRun(ctx, accountID, id, runID)
+}
+
 func (c *DirectClient) WatchAssistantRun(ctx context.Context, accountID, id, runID string, text func(string)) (provider.ChatRun, error) {
 	sp, err := c.club.Space(ctx, c.space)
 	if err != nil {

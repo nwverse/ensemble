@@ -161,6 +161,13 @@ func (a *Adapter) LatestRun(ctx context.Context, key, id string) (provider.ChatR
 	return a.chatRun(ctx, key, id, rid)
 }
 
+func (a *Adapter) ReadRun(ctx context.Context, key, id, rid string) (provider.ChatRun, error) {
+	if !agentID(id) || !runID(rid) {
+		return provider.ChatRun{}, &provider.Error{Code: provider.CodeChatGone}
+	}
+	return a.chatRun(ctx, key, id, rid)
+}
+
 func (a *Adapter) chatRun(ctx context.Context, key, id, rid string) (provider.ChatRun, error) {
 	m, err := a.chatRead(ctx, key, "/v1/agents/"+id+"/runs/"+rid)
 	if err != nil {

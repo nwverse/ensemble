@@ -299,7 +299,7 @@ func TestCloudStopWhileSending(t *testing.T) {
 	go func() { sent <- c.send("hi") }()
 	<-arrived
 	if c.stopTurn() {
-		t.Fatal("settled before anything could be stopped")
+		t.Error("settled before anything could be stopped") // not Fatal: the server is still held
 	}
 	close(release)
 	if err := <-sent; err != nil {
@@ -385,6 +385,7 @@ func TestCloudUnknownStartIsNeverRepeated(t *testing.T) {
 	c.failed("不会再开一个")
 	c.writes(1)
 	c.restart(nil)
+	c.failed("不会再开一个")
 	if err := c.send("third"); rpcCode(err) != "send_failed" {
 		t.Fatalf("after a restart: %v", err)
 	}
@@ -418,8 +419,9 @@ func TestCloudRestartWithAnUnansweredRequest(t *testing.T) {
 				c.srv.Auto(nil)
 				n = 2
 			}
-			c.srv.Hide(true)
-			c.srv.Fault(func(cursortest.Request) cursortest.Fault { return cursortest.Fault{Lose: arrived, Drop: !arrived} })
+			c.srv.Fault(func(cursortest.Request) cursortest.Fault {
+				return cursortest.Fault{Lose: arrived, Drop: !arrived, Hide: true}
+			})
 			_ = c.send("hi")
 			c.srv.Fault(nil)
 			c.fleetEnv.stop()
@@ -636,7 +638,7 @@ func TestCloudAgentDeleted(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	c.failed("归档或删除")
-	c.writes(2)
+	c.writes(1)
 }
 
 type noChats struct{ ClubClient }

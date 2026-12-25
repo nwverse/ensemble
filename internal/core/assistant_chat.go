@@ -103,6 +103,17 @@ func (s *Space) LatestAssistantRun(ctx context.Context, accountID, id string) (p
 	})
 }
 
+// ReadAssistantRun reads one run of conversation id.
+func (s *Space) ReadAssistantRun(ctx context.Context, accountID, id, runID string) (provider.ChatRun, error) {
+	adapter, chat, cred, err := s.chatAccess(ctx, accountID, false)
+	if err != nil {
+		return provider.ChatRun{}, err
+	}
+	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
+		return chat.ReadRun(ctx, c, id, runID)
+	})
+}
+
 // WatchAssistantRun follows a run until it ended.
 func (s *Space) WatchAssistantRun(ctx context.Context, accountID, id, runID string, text func(string)) (provider.ChatRun, error) {
 	adapter, chat, cred, err := s.chatAccess(ctx, accountID, false)

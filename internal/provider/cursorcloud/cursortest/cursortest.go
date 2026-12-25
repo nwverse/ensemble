@@ -41,6 +41,7 @@ type Fault struct {
 	Code   string // the error's code
 	Lose   bool   // it is done, and the connection ends before the answer
 	Drop   bool   // it is not done, and the connection ends
+	Hide   bool   // reads find no agent from now on, as after Hide
 }
 
 type event struct{ id, name, data string }
@@ -172,6 +173,15 @@ func (s *Server) Latest() *Run {
 	return nil
 }
 
+// Outside is what the owner starting a run of an agent in Cursor itself does.
+func (s *Server) Outside(id string) *Run {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := &Run{s: s, ID: "run-" + uuid.NewString(), Agent: id, Status: "RUNNING"}
+	s.runs[r.ID], s.latest[id] = r, r
+	return r
+}
+
 // Forget deletes an agent, as its owner can in Cursor.
 func (s *Server) Forget(id string) { s.set(func() { delete(s.latest, id) }) }
 
@@ -248,6 +258,7 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 		if s.fault != nil {
 			f = s.fault(req)
 		}
+		s.hidden = s.hidden || f.Hide
 		if f.Drop {
 			panic(http.ErrAbortHandler)
 		}
