@@ -1412,7 +1412,12 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
-	_, _ = s.ClearTaskMachines(ctx, p.AccountID)
+	// Only once the account is gone: a removal that fails before keeps its bindings. A failure here does not undo the
+	// removal, which could not be asked for again. The bindings left name an account that is never paired again, and
+	// SetTaskMachine drops them when another account binds the computer.
+	if _, err := s.ClearTaskMachines(ctx, p.AccountID); err != nil {
+		s.log().Warn("clear machine bindings of a removed account failed", "space", s.name, "err", err)
+	}
 	s.clearAccountModels(ctx, p.AccountID)
 	var cancels []context.CancelFunc
 	s.mu.Lock()

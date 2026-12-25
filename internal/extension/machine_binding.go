@@ -220,7 +220,12 @@ func (a *accounts) machineBindingAction(ctx context.Context, r *ext.UIRequest, l
 	if othersTask(ctx, space, acct, candidate) {
 		return refuse(l.t("这个编号属于另一个账号的任务，或无法确认它原来属于本账号，不能绑定。", "This ID belongs to a task of another account, or cannot be confirmed as this account’s own from before. It cannot be bound."))
 	}
-	// The hub is asked again on the bind itself: what the page showed may be old.
+	// The sandbox and the hub are asked again on the bind itself: what the page showed may be old.
+	if allowed, sandbox, err := machineActions(ctx, l, space, acct); err != nil {
+		return refuse(sandboxUnverified(l))
+	} else if !allowed {
+		return refuse(l.t("账号沙箱未在运行（"+sandbox+"），现在不能绑定。请在原应用恢复后重试。", "The account sandbox is not running ("+sandbox+"), so nothing can be bound now. Resume it in the original app and try again."))
+	}
 	if own, ok := a.machineState(ctx, scope); !ok || own.Exists {
 		return refuse(l.t("这个任务已有登记或暂时无法核实，请刷新后使用原登记。", "This task already has a registration, or it cannot be verified now. Refresh and use the existing one."))
 	}

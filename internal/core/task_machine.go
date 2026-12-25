@@ -89,10 +89,16 @@ func (s *Space) SetTaskMachine(ctx context.Context, accountID, scope, machineID 
 		delete(m, scope)
 		return s.writeTaskMachines(ctx, m)
 	}
-	for _, b := range m {
-		if b.Machine == machineID && b.Account != accountID {
+	for held, b := range m {
+		if b.Machine != machineID || b.Account == accountID {
+			continue
+		}
+		if _, paired, err := s.store.Account(ctx, b.Account); err != nil {
+			return err
+		} else if paired {
 			return ErrMachineBoundElsewhere
 		}
+		delete(m, held) // left by a removed account whose bindings could not be cleared (RemoveAccount)
 	}
 	m[scope] = taskMachine{Account: accountID, Machine: machineID}
 	return s.writeTaskMachines(ctx, m)

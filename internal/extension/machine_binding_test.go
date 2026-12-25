@@ -235,7 +235,7 @@ func TestBindMachineOfAccountPairedAgain(t *testing.T) {
 	for _, p := range []string{grokBot, providerMuse, cursorcloud.Name} {
 		t.Run(p, func(t *testing.T) {
 			ctx := t.Context()
-			fake := &perCredentialProvider{termBoxProvider{quotaTestProvider: quotaTestProvider{name: p}}}
+			fake := &perCredentialProvider{termBoxProvider{quotaTestProvider: quotaTestProvider{name: p}, box: provider.BoxState{State: "running"}}}
 			club := core.New(core.Options{Registry: provider.NewRegistry(fake), FollowUps: []time.Duration{}, WatchLimit: -1})
 			dir := t.TempDir()
 			h := exttest.StartWith(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), func(params *wire.InitializeParams) {
@@ -418,6 +418,88 @@ func TestOthersTaskOnlyTrustsWhatItCanRead(t *testing.T) {
 	nameless.ExternalAccountID = ""
 	if !othersTask(ctx, sp, nameless, oldID) {
 		t.Fatal("allowed without knowing whose account it is")
+	}
+}
+
+// A page shown earlier still has its buttons after the sandbox stopped. The lookup and the bind are refused then, as the
+// page would no longer offer them; letting a computer go is not.
+func TestBindMachineNeedsTheSandboxRunning(t *testing.T) {
+	const task = "bc-11111111-1111-4111-8111-111111111111"
+	ctx := t.Context()
+	fake := &perCredentialProvider{termBoxProvider{quotaTestProvider: quotaTestProvider{name: grokBot}, box: provider.BoxState{State: "running"}}}
+	club := core.New(core.Options{Registry: provider.NewRegistry(fake), FollowUps: []time.Duration{}, WatchLimit: -1})
+	dir := t.TempDir()
+	h := exttest.StartWith(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), func(params *wire.InitializeParams) {
+		params.Extension.DataDir = dir
+		params.Hub.Scopes = []string{"machines.read"}
+	})
+	sp, err := club.Space(ctx, core.DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Answer(methodMachinesStatus, func(raw json.RawMessage) (any, error) {
+		var req machineStatusParams
+		_ = json.Unmarshal(raw, &req)
+		return machineStatusResult{MachineID: req.MachineID, Exists: req.MachineID == "my-mac", Online: true, Name: "Studio Mac"}, nil
+	})
+	acct, s, scope := pairTask(t, sp, grokBot, "mine-fixture", task)
+	page := pageState{Page: pageCloud, Account: acct.AccountID, CloudSession: s.SessionKey}
+	bound := func() string {
+		t.Helper()
+		id, err := sp.TaskMachine(ctx, acct.AccountID, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	var shown pageState
+	found := act(t, h, page, actMachineFind, map[string]string{fieldHubMachine: "my-mac"}).View
+	if err := json.Unmarshal([]byte(found.State), &shown); err != nil || buttonAction(found, actMachineBind) == nil {
+		t.Fatalf("no bind offered while the sandbox runs: %v", err)
+	}
+	for _, c := range []struct {
+		name string
+		box  provider.BoxState
+		err  error
+		want string
+	}{
+		{"stopped", provider.BoxState{State: "stopped"}, nil, "已停止"},
+		{"paused", provider.BoxState{State: "paused"}, nil, "已休眠"},
+		{"unknown", provider.BoxState{}, nil, "状态未知"},
+		{"unreadable", provider.BoxState{}, errors.New("private-detail"), "无法核实沙箱"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake.box, fake.boxErr = c.box, c.err
+			for id, res := range map[string]*wire.ActionResult{
+				actMachineFind: act(t, h, page, actMachineFind, map[string]string{fieldHubMachine: "my-mac"}),
+				actMachineBind: act(t, h, shown, actMachineBind, nil),
+			} {
+				if data := cloudJSON(t, res); !strings.Contains(res.Toast, c.want) || strings.Contains(data, "private-detail") {
+					t.Errorf("%s said %q, want %q", id, res.Toast, c.want)
+				}
+			}
+			if got := bound(); got != "" {
+				t.Errorf("bound to %q", got)
+			}
+
+			for _, unbind := range []struct {
+				id   string
+				page pageState
+			}{{actMachineUnbind, page}, {actMachineUnbindAll, pageState{Page: pageCloud, Account: acct.AccountID}}} {
+				if err := sp.SetTaskMachine(ctx, acct.AccountID, scope, "my-mac"); err != nil {
+					t.Fatal(err)
+				}
+				if act(t, h, unbind.page, unbind.id, nil); bound() != "" {
+					t.Errorf("%s did not let the computer go", unbind.id)
+				}
+			}
+		})
+	}
+
+	fake.box, fake.boxErr = provider.BoxState{State: "running"}, nil
+	if act(t, h, shown, actMachineBind, nil); bound() != "my-mac" {
+		t.Fatal("the same page does not bind once the sandbox runs again")
 	}
 }
 
