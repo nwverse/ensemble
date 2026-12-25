@@ -46,8 +46,8 @@ type Config struct {
 	HubID  string   // from the hub itself, over a channel the owner trusts
 	Pin    string   // the hub's public-key fingerprint, "" to trust the system's CAs
 	Proxy  *url.URL // http(s) CONNECT proxy, nil to connect directly
-	Closed []string // host:port targets the network must not reach
-	// Timeout bounds each connection with its request.
+	Closed []string // host:port targets that must not be reachable from here, through the proxy or directly
+	// Timeout bounds each connection with its request. A closed target takes up to two connections, three with a proxy.
 	Timeout time.Duration
 
 	roots *x509.CertPool // tests
@@ -363,12 +363,13 @@ func (c Config) link(ctx context.Context) Step {
 	return *fail("link", "upgrade_blocked", "The hub answers, but Link's WebSocket address does not. A proxy on the way may not forward that path or its upgrade.")
 }
 
-// closed checks the other half of a narrow access rule: a target that must not be reachable from here. It says so only
-// when nothing else explains the failure, that is for an address (a proxy does not tell a name it cannot resolve from a
-// refusal) and while the same route still reaches the hub.
+// closed checks the other half of a narrow access rule: a target that must not be reachable from here. With a proxy it
+// also tries without it, since the proxy's rules do not bind other programs here: one open way is enough to fail. It
+// says the target was not reached only when nothing else explains the failure, that is for an address (a proxy does not
+// tell a name it cannot resolve from a refusal) and while Link's own route still reaches the hub.
 func (c Config) closed(ctx context.Context, target string) Step {
 	host, targetPort, _ := net.SplitHostPort(target)
-	try := func(host, port string) *Step {
+	try := func(c Config, host, port string) *Step {
 		ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 		defer cancel()
 		conn, bad := c.route(ctx, host, port)
@@ -378,9 +379,18 @@ func (c Config) closed(ctx context.Context, target string) Step {
 		return bad
 	}
 	untested := Step{"closed", Unverified, "target_not_tested", "The target could not be tested, so this proves nothing. Use its address instead of a name, and check that the route still works."}
-	bad := try(host, targetPort)
+	bad := try(c, host, targetPort)
 	if bad == nil {
 		return *fail("closed", "target_reachable", "A target that must stay closed is reachable. Narrow the access rule before pairing.")
+	}
+	notReached := "The target was not reached. This means something only if a service listens there."
+	if c.Proxy != nil {
+		direct := c
+		direct.Proxy = nil
+		if try(direct, host, targetPort) == nil {
+			return *fail("closed", "target_reachable", "A target that must stay closed is reachable directly, without the proxy. The access rule for the proxy's network does not cover that way: close it in this computer's own network before pairing.")
+		}
+		notReached = "The target was not reached, neither through the proxy nor directly. This means something only if a service listens there."
 	}
 	switch bad.Code {
 	case "connect_failed":
@@ -391,8 +401,8 @@ func (c Config) closed(ctx context.Context, target string) Step {
 	default:
 		return untested
 	}
-	if try(c.Hub.Hostname(), port(c.Hub)) != nil {
+	if try(c, c.Hub.Hostname(), port(c.Hub)) != nil {
 		return untested
 	}
-	return Step{"closed", OK, "target_not_reached", "The target was not reached. This means something only if a service listens there."}
+	return Step{"closed", OK, "target_not_reached", notReached}
 }

@@ -4,7 +4,7 @@
 
 ## 先检查，再配对
 
-`link-check` 是独立的小程序，在云机上回答一个问题：从这里能不能连到指定的 Hub。它不带任何凭据，不配对，不改设置，也不读取代理环境变量。每次运行向 Hub 发两个匿名请求（每个 `-closed` 目标再多一次连接），其中 Link 地址的请求预期会被 Hub 拒绝，请勿循环运行，以免触发 Hub 的限流。
+`link-check` 是独立的小程序，在云机上回答一个问题：从这里能不能连到指定的 Hub。它不带任何凭据，不配对，不改设置，也不读取代理环境变量。每次运行向 Hub 发两个匿名请求（每个 `-closed` 目标还可能让它多连一次 Hub，只建立连接，不发请求），其中 Link 地址的请求预期会被 Hub 拒绝，请勿循环运行，以免触发 Hub 的限流。
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o link-check ./cmd/link-check   # 也可用 darwin、windows
@@ -14,6 +14,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o link-check ./cmd/lin
 - `-hub-id` 和 `-fp` 请从 Hub 本机或已登录的可信页面抄写，不要使用检查过程中对方返回的值。Hub 使用自签证书时必须提供指纹；经受信任证书的反向代理访问时不填。
 - 不要把配对链接填进来。带查询参数、用户名或密码的地址会被直接拒绝。
 - 输出只有结果代码和说明，不含地址、跳转目标或返回内容，可以用于排查。`-json` 输出同样的内容。
+- `-closed` 检查的是这台云机能不能到达目标，不只是代理放不放行。使用 `-proxy` 时，先经代理试一次，不通再不经代理直连一次，任意一条路能通就算可达。对 Hub 的检查仍然只走代理。
+- `-timeout`（默认 10 秒）限制的是每一次连接。每个 `-closed` 目标最多连接两次，使用 `-proxy` 时最多三次，最后一次用来确认到 Hub 的路仍然通。丢弃数据包的网络会让每次都等满时限。
 - 退出码 0 表示没有失败项，1 表示有失败项，2 表示参数不对。
 
 | 代码 | 含义 | 下一步 |
@@ -32,7 +34,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o link-check ./cmd/lin
 | `rate_limited` | Hub 正在限制这个来源 | 等待后再试 |
 | `link_open_without_credential` | 不带凭据也能连上 | 停止并检查是谁在响应 |
 | `link_refused_without_credential` | Link 地址有响应，并按预期要求凭据 | 可以准备配对。Hub 在处理升级之前就会拒绝匿名请求，所以这不能证明反向代理会转发 WebSocket 升级，也不能证明长连接能保持，两者都要配对后才能验证 |
-| `target_not_reached`、`target_reachable`、`target_not_tested` | `-closed` 指定的目标不可达、可达，或没能测试 | 可达时先收窄规则。请用地址而不是名称，并选确实有服务在监听的端口，否则不可达说明不了问题。没能测试不能当作不可达 |
+| `target_not_reached`、`target_reachable`、`target_not_tested` | `-closed` 指定的目标不可达、可达，或没能测试。使用 `-proxy` 时，不可达表示经代理和直连都没连上 | 可达时先处理再配对：经代理可达就收窄访问规则；说明里写着 directly 的是绕过代理直连可达，访问规则管不到，要在云机所在的网络或防火墙里关闭。请用地址而不是名称，并选确实有服务在监听的端口，否则不可达说明不了问题。没能测试不能当作不可达 |
 
 ## 直连不通时使用用户态 Tailscale
 
@@ -63,7 +65,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o link-check ./cmd/lin
    tailscaled --tun=userspace-networking --outbound-http-proxy-listen=localhost:1055
    ```
 
-4. 用 `-proxy http://localhost:1055` 运行 `link-check`，并用 `-closed` 指定至少一个不该连到的目标。
+4. 用 `-proxy http://localhost:1055` 运行 `link-check`，并用 `-closed` 指定至少一个不该连到的目标。经代理不通时，它会再直连试一次：访问规则只约束经代理的连接，如果云机和目标本来就在同一个内网，规则写对了也可能直接连通。
 5. 检查通过后，再按[云电脑指南](cloud-computers.md)由主人私下配对。Link 的代理保存在它自己的设置里，服务通常读不到环境变量：
 
    ```sh

@@ -297,9 +297,9 @@ func TestThroughAProxy(t *testing.T) {
 	defer open.Close()
 
 	proxy, opened := fakeProxy(t, "hub.invalid:"+hubPort)
-	c.Proxy, c.Closed = proxy, []string{open.Addr().String()}
+	c.Proxy, c.Closed = proxy, []string{"127.0.0.1:9"} // nothing listens there
 	steps := Run(t.Context(), c)
-	if got := codes(steps); got != good+" target_not_reached" || !Passed(steps) || opened.Load() != 3 {
+	if got := codes(steps); got != good+" target_not_reached" || !Passed(steps) || opened.Load() != 3 || !strings.Contains(steps[3].Text, "nor directly") {
 		t.Errorf("narrow rule: %s, %d connections", got, opened.Load())
 	}
 	c.Closed = []string{"other.invalid:22"} // the proxy does not say whether the name or the rule is at fault
@@ -308,7 +308,7 @@ func TestThroughAProxy(t *testing.T) {
 	}
 	c.Closed = []string{open.Addr().String()}
 	c.Proxy, _ = fakeProxy(t, "hub.invalid:"+hubPort, open.Addr().String())
-	if steps = Run(t.Context(), c); codes(steps) != good+" target_reachable" || Passed(steps) {
+	if steps = Run(t.Context(), c); codes(steps) != good+" target_reachable" || Passed(steps) || strings.Contains(steps[3].Text, "directly") {
 		t.Errorf("wide rule: %s", codes(steps))
 	}
 	c.Proxy, _ = fakeProxy(t)
@@ -319,6 +319,80 @@ func TestThroughAProxy(t *testing.T) {
 	if got := codes(Run(t.Context(), c)); got != "proxy_unreachable" {
 		t.Error(got)
 	}
+}
+
+// A proxy's refusal says nothing about the computer's own network, which other programs here use.
+func TestClosedTargetReachableAroundTheProxy(t *testing.T) {
+	srv, c := fakeHub(t, "", healthy, refusing)
+	hub := srv.Listener.Addr().String()
+	open, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	_, openPort, _ := net.SplitHostPort(open.Addr().String())
+	refuses, _ := fakeProxy(t, hub)
+	for _, tc := range []struct {
+		name, target string
+		proxy        *url.URL
+	}{
+		{"refused by the proxy", open.Addr().String(), refuses},
+		{"a name the proxy refuses", "localhost:" + openPort, refuses},
+		{"no answer from the proxy in time", open.Addr().String(), stallingProxy(t, hub)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := c
+			c.Proxy, c.Closed, c.Timeout = tc.proxy, []string{tc.target}, time.Second
+			steps := Run(t.Context(), c)
+			if codes(steps) != good+" target_reachable" || Passed(steps) {
+				t.Fatal(codes(steps))
+			}
+			if text := steps[3].Text; !strings.Contains(text, "directly, without the proxy") || strings.Contains(text, "127.0.0.1") {
+				t.Error(text)
+			}
+		})
+	}
+}
+
+// The direct attempt is for closed targets only: a hub that only a direct connection reaches still fails.
+func TestHubIsNeverTriedAroundTheProxy(t *testing.T) {
+	_, c := fakeHub(t, "", healthy, refusing)
+	c.Proxy, _ = fakeProxy(t)
+	c.Closed = []string{"127.0.0.1:9"}
+	if got := codes(Run(t.Context(), c)); got != "proxy_refused" {
+		t.Error(got)
+	}
+}
+
+// stallingProxy opens the hub and leaves every other CONNECT unanswered.
+func stallingProxy(t *testing.T, hub string) *url.URL {
+	t.Helper()
+	opens, _ := fakeProxy(t, hub)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != hub {
+			<-release
+			return
+		}
+		up, err := net.Dial("tcp", opens.Host)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = r.Write(up)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		go func() { _, _ = io.Copy(up, conn); up.Close() }()
+		_, _ = io.Copy(conn, up)
+		conn.Close()
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) }) // before Close, which waits for the handlers
+	u, _ := ParseProxy(srv.Listener.Addr().String())
+	return u
 }
 
 func TestSilentServerEndsInTime(t *testing.T) {

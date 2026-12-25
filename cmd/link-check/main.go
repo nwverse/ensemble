@@ -27,7 +27,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 10*time.Second, "limit for each connection")
 	asJSON := fs.Bool("json", false, "print the findings as JSON")
 	var closed []string
-	fs.Func("closed", "host:port that must not be reachable from here (repeatable)", func(v string) error {
+	fs.Func("closed", "host:port that must not be reachable from here, through the proxy or directly (repeatable)", func(v string) error {
 		closed = append(closed, v)
 		return nil
 	})
