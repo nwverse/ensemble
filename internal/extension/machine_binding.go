@@ -69,8 +69,10 @@ func unbindAllSection(ctx context.Context, l lang, space *core.Space, accountID 
 // Every ID taskMachineID makes looks like this.
 var derivedMachineID = regexp.MustCompile(`^link-(grok|muse|cursor)-[0-9a-f]{24}$`)
 
-// othersTask says whether id is made for a task that is not among this account's: a computer registered under it
-// already serves another account, though no binding says so. Tasks of one account may share a computer.
+// othersTask says whether id is made for a task that is not known to be this account's: a computer registered under it
+// may already serve another account, though no binding says so. Tasks of one account may share a computer. Pairing an
+// account again changes the IDs made for its tasks, so those of its removed predecessors are its own too, as far as
+// their kept data shows it. An ID that nothing accounts for is refused: whose it was cannot be told.
 func othersTask(ctx context.Context, space *core.Space, acct protocol.Account, id string) bool {
 	if !derivedMachineID.MatchString(id) {
 		return false
@@ -79,7 +81,42 @@ func othersTask(ctx context.Context, space *core.Space, acct protocol.Account, i
 	if err != nil {
 		return true
 	}
-	return !slices.ContainsFunc(rows, func(s store.Session) bool { return taskMachineID(acct, s) == id })
+	if slices.ContainsFunc(rows, func(s store.Session) bool { return taskMachineID(acct, s) == id }) {
+		return false
+	}
+	removed, err := space.Store().RemovedAccounts(ctx)
+	if err != nil {
+		return true
+	}
+	for _, r := range removed {
+		if r.Provider != acct.Provider || r.ExternalAccountID == "" || r.ExternalAccountID != acct.ExternalAccountID {
+			continue
+		}
+		before, err := space.Store().AccountSessions(ctx, r.AccountID)
+		if err != nil {
+			return true
+		}
+		if acct.Provider == providerMuse && !shareThread(rows, before) {
+			continue
+		}
+		was := protocol.Account{AccountID: r.AccountID, Provider: r.Provider, ExternalAccountID: r.ExternalAccountID, Status: protocol.AccountActive}
+		if slices.ContainsFunc(before, func(s store.Session) bool {
+			s.IsHidden = false
+			return taskMachineID(was, s) == id
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// shareThread says whether two pairings of Muse list the same side chat. Muse's external account ID names the computer
+// of the browser, not who is signed in there, and every account has a "main" chat: only a side chat's ID tells that
+// both are one Muse account.
+func shareThread(a, b []store.Session) bool {
+	return slices.ContainsFunc(a, func(x store.Session) bool {
+		return x.ExternalID != "main" && slices.ContainsFunc(b, func(y store.Session) bool { return y.ExternalID == x.ExternalID })
+	})
 }
 
 // bindMachineSection offers to use an existing computer while the task has none; candidate is one already looked up.
@@ -181,7 +218,7 @@ func (a *accounts) machineBindingAction(ctx context.Context, r *ext.UIRequest, l
 		return refuse(l.t("请只填机器编号，不要填配对链接。", "Enter only the machine ID, not a pairing link."))
 	}
 	if othersTask(ctx, space, acct, candidate) {
-		return refuse(l.t("这个编号属于另一个账号的任务，不能跨账号共用。", "This ID belongs to a task of another account and cannot be shared across accounts."))
+		return refuse(l.t("这个编号属于另一个账号的任务，或无法确认它原来属于本账号，不能绑定。", "This ID belongs to a task of another account, or cannot be confirmed as this account’s own from before. It cannot be bound."))
 	}
 	// The hub is asked again on the bind itself: what the page showed may be old.
 	if own, ok := a.machineState(ctx, scope); !ok || own.Exists {

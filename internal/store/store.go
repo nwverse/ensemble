@@ -248,6 +248,8 @@ type Import struct {
 type Store interface {
 	// ListAccounts are the paired accounts (not removed), oldest first.
 	ListAccounts(ctx context.Context) ([]Account, error)
+	// RemovedAccounts are the accounts removed with their data kept, oldest first; AccountSessions still answers for them.
+	RemovedAccounts(ctx context.Context) ([]Account, error)
 	// Account is a paired account; a removed one is not found.
 	Account(ctx context.Context, accountID string) (Account, bool, error)
 	InsertAccount(ctx context.Context, a Account) error

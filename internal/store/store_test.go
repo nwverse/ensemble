@@ -102,9 +102,20 @@ func TestAccounts(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		if gone, err := s.RemovedAccounts(ctx); err != nil || len(gone) != 0 {
+			t.Fatalf("nothing is removed yet: %+v %v", gone, err)
+		}
 		must(t, s.RemoveAccount(ctx, acct, false, now+7))
 		if _, ok, _ := s.Account(ctx, acct); ok {
 			t.Fatal("a removed account is listed")
+		}
+		gone, err := s.RemovedAccounts(ctx)
+		must(t, err)
+		if len(gone) != 1 || gone[0].AccountID != acct || gone[0].ExternalAccountID != "manus" {
+			t.Fatalf("removed accounts: %+v", gone)
+		}
+		if kept, err := s.AccountSessions(ctx, acct); err != nil || len(kept) != 2 {
+			t.Fatalf("kept sessions: %+v %v", kept, err)
 		}
 		if _, ok, _ := s.Session(ctx, key); ok {
 			t.Fatal("a removed account's session is listed")
@@ -118,6 +129,9 @@ func TestAccounts(t *testing.T) {
 		must(t, s.RemoveAccount(ctx, acct, true, now+8))
 		if c, _ := s.Counts(ctx, acct); c != (Counts{}) {
 			t.Fatalf("deleted data: %+v", c)
+		}
+		if gone, err := s.RemovedAccounts(ctx); err != nil || len(gone) != 0 {
+			t.Fatalf("deleted data leaves the account: %+v %v", gone, err)
 		}
 		if err := s.RemoveAccount(ctx, acct, true, now); err != ErrNotFound {
 			t.Fatal(err)

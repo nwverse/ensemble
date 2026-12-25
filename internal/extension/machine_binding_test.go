@@ -1,8 +1,10 @@
 package extension
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/store"
+	"github.com/nwverse/ensemble/internal/vault"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -21,7 +24,7 @@ func TestBindExistingMachine(t *testing.T) {
 	for _, p := range []string{grokBot, providerMuse, cursorcloud.Name} {
 		t.Run(p, func(t *testing.T) {
 			ctx := t.Context()
-			fake := &termBoxProvider{quotaTestProvider: quotaTestProvider{name: p}, box: provider.BoxState{State: "running"}}
+			fake := &perCredentialProvider{termBoxProvider{quotaTestProvider: quotaTestProvider{name: p}, box: provider.BoxState{State: "running"}}}
 			club := core.New(core.Options{Registry: provider.NewRegistry(fake), FollowUps: []time.Duration{}, WatchLimit: -1})
 			dir := t.TempDir()
 			h := exttest.StartWith(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), func(params *wire.InitializeParams) {
@@ -44,9 +47,7 @@ func TestBindExistingMachine(t *testing.T) {
 			}
 			scope := taskMachineID(acct, s)
 			// Another account's task, paired the usual way: registered in the hub under its derived ID, with no binding.
-			elsewhere := acct
-			elsewhere.ExternalAccountID += "other"
-			othersID := taskMachineID(elsewhere, s)
+			_, _, othersID := pairTask(t, sp, p, "theirs-fixture", s.ExternalID)
 			machines := map[string]machineStatusResult{
 				othersID:  {Exists: true, Online: true, NodeOnline: true, Name: "Other"},
 				"my-mac":  {Exists: true, Online: true, NodeOnline: true, Name: "Studio Mac"},
@@ -198,6 +199,225 @@ func TestBindExistingMachine(t *testing.T) {
 				t.Error("binding sent a message")
 			}
 		})
+	}
+}
+
+// perCredentialProvider has one remote account per credential, so that a test can pair two accounts, or one twice.
+type perCredentialProvider struct{ termBoxProvider }
+
+func (p *perCredentialProvider) Verify(_ context.Context, cred string) (provider.RemoteAccount, error) {
+	return provider.RemoteAccount{ExternalAccountID: p.name + "-" + cred}, nil
+}
+
+// pairTask pairs the remote account behind cred and gives it one task; it returns both and the machine ID made for it.
+func pairTask(t *testing.T, sp *core.Space, p, cred, externalID string) (protocol.Account, store.Session, string) {
+	t.Helper()
+	acct, err := sp.AddAccount(t.Context(), protocol.AddAccountParams{Provider: p, Credential: cred})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.Session{AccountID: acct.AccountID, Provider: p, ExternalID: externalID, Title: "My task", Kind: protocol.KindTask}
+	s.SessionKey = core.SessionKey(p, acct.AccountID, s.ExternalID)
+	if _, err = sp.Store().UpsertSessions(t.Context(), []store.Session{s}, 1); err != nil {
+		t.Fatal(err)
+	}
+	id := taskMachineID(acct, s)
+	if id == "" {
+		t.Fatal("no machine ID for the task")
+	}
+	return acct, s, id
+}
+
+// Pairing an account again changes its local ID and with it the machine IDs of its tasks. The computer registered under
+// the old one is still its own, and stays out of reach of every other account.
+func TestBindMachineOfAccountPairedAgain(t *testing.T) {
+	const task, othersTaskID = "bc-11111111-1111-4111-8111-111111111111", "bc-22222222-2222-4222-8222-222222222222"
+	for _, p := range []string{grokBot, providerMuse, cursorcloud.Name} {
+		t.Run(p, func(t *testing.T) {
+			ctx := t.Context()
+			fake := &perCredentialProvider{termBoxProvider{quotaTestProvider: quotaTestProvider{name: p}}}
+			club := core.New(core.Options{Registry: provider.NewRegistry(fake), FollowUps: []time.Duration{}, WatchLimit: -1})
+			dir := t.TempDir()
+			h := exttest.StartWith(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), func(params *wire.InitializeParams) {
+				params.Extension.DataDir = dir
+				params.Hub.Scopes = []string{"machines.read"}
+			})
+			sp, err := club.Space(ctx, core.DefaultSpace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registered := map[string]bool{}
+			h.Answer(methodMachinesStatus, func(raw json.RawMessage) (any, error) {
+				var req machineStatusParams
+				_ = json.Unmarshal(raw, &req)
+				return machineStatusResult{MachineID: req.MachineID, Exists: registered[req.MachineID], Online: true, Name: "Original"}, nil
+			})
+			// bind goes through the page as the owner does, and says what the account's task is bound to afterwards.
+			bind := func(acct protocol.Account, s store.Session, id string) (got, toast string) {
+				t.Helper()
+				page := pageState{Page: pageCloud, Account: acct.AccountID, CloudSession: s.SessionKey}
+				toast = act(t, h, page, actMachineFind, map[string]string{fieldHubMachine: id}).Toast
+				page.BindMachine = id // a bind sent without the lookup is checked as well
+				act(t, h, page, actMachineBind, nil)
+				got, err := sp.TaskMachine(ctx, acct.AccountID, taskMachineID(acct, s))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got, toast
+			}
+			refused := func(when string, acct protocol.Account, s store.Session, id string) {
+				t.Helper()
+				if got, toast := bind(acct, s, id); got != "" || !strings.Contains(toast, "属于另一个账号") {
+					t.Errorf("%s: bound to %q, said %q", when, got, toast)
+				}
+				if _, err := sp.ClearTaskMachines(ctx, acct.AccountID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			remove := func(id string, purge bool) {
+				t.Helper()
+				if err := sp.RemoveAccount(ctx, protocol.RemoveAccountParams{AccountID: id, DeleteData: purge}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			first, _, oldID := pairTask(t, sp, p, "mine-fixture", task)
+			other, otherTask, otherID := pairTask(t, sp, p, "theirs-fixture", othersTaskID)
+			registered[oldID] = true // the other's own is not: that would refuse it a second computer whatever its ID
+			refused("in use by a paired account", other, otherTask, oldID)
+
+			remove(first.AccountID, false)
+			refused("its account is removed, but this is another one", other, otherTask, oldID)
+
+			again, s, newID := pairTask(t, sp, p, "mine-fixture", task)
+			if again.AccountID == first.AccountID || newID == oldID {
+				t.Fatal("pairing again kept the machine ID")
+			}
+			refused("its account is back, and this is another one", other, otherTask, oldID)
+
+			// What another account holds stays its own, whether or not its task can be opened now.
+			registered[otherID] = true
+			refused("another account", again, s, otherID)
+			hidden := otherTask
+			hidden.ExternalID = "bc-33333333-3333-4333-8333-333333333333"
+			hidden.SessionKey = core.SessionKey(p, other.AccountID, hidden.ExternalID)
+			hiddenID := taskMachineID(other, hidden)
+			registered[hiddenID] = true
+			hidden.IsHidden = true
+			if _, err := sp.Store().UpsertSessions(ctx, []store.Session{hidden}, 2); err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := sp.Store().AccountSessions(ctx, other.AccountID); err != nil || !slices.ContainsFunc(rows, func(x store.Session) bool { return x.IsHidden }) {
+				t.Fatalf("the task is not hidden: %v", err)
+			}
+			refused("another account's hidden task", again, s, hiddenID)
+			paused := protocol.AccountPaused
+			if err := sp.Store().UpdateAccount(ctx, other.AccountID, store.AccountPatch{Status: &paused}, 4); err != nil {
+				t.Fatal(err)
+			}
+			refused("another account, paused", again, s, otherID)
+			remove(other.AccountID, false)
+			refused("another account, removed", again, s, otherID)
+
+			if got, toast := bind(again, s, oldID); got != oldID {
+				t.Fatalf("its own computer from before: bound to %q, said %q", got, toast)
+			}
+
+			// With its data deleted, nothing tells whose computer it was.
+			remove(again.AccountID, true)
+			if err := sp.Store().RemoveAccount(ctx, first.AccountID, true, 5); err != nil {
+				t.Fatal(err)
+			}
+			last, s, _ := pairTask(t, sp, p, "mine-fixture", task)
+			refused("no record of the account it was made for", last, s, oldID)
+		})
+	}
+}
+
+// unreadableStore fails to list the removed accounts, or the sessions of one account.
+type unreadableStore struct {
+	store.Store
+	noRemoved  bool
+	noSessions string
+}
+
+func (s *unreadableStore) RemovedAccounts(ctx context.Context) ([]store.Account, error) {
+	if s.noRemoved {
+		return nil, errors.New("unreadable")
+	}
+	return s.Store.RemovedAccounts(ctx)
+}
+
+func (s *unreadableStore) AccountSessions(ctx context.Context, id string) ([]store.Session, error) {
+	if id == s.noSessions {
+		return nil, errors.New("unreadable")
+	}
+	return s.Store.AccountSessions(ctx, id)
+}
+
+func TestOthersTaskOnlyTrustsWhatItCanRead(t *testing.T) {
+	const task = "bc-11111111-1111-4111-8111-111111111111"
+	ctx := t.Context()
+	st := &unreadableStore{Store: store.NewMemory()}
+	open := func(string) (store.Store, vault.Vault, error) { return st, vault.NewMemory(), nil }
+	registry := provider.NewRegistry(&perCredentialProvider{termBoxProvider{quotaTestProvider: quotaTestProvider{name: providerMuse}}})
+	club := core.New(core.Options{Registry: registry, OpenSpace: open, FollowUps: []time.Duration{}, WatchLimit: -1})
+	t.Cleanup(club.Close)
+	sp, err := club.Space(ctx, core.DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, s, oldID := pairTask(t, sp, providerMuse, "mine-fixture", task)
+	hidden := s
+	hidden.ExternalID = "bc-33333333-3333-4333-8333-333333333333"
+	hidden.SessionKey = core.SessionKey(providerMuse, first.AccountID, hidden.ExternalID)
+	hiddenID := taskMachineID(first, hidden)
+	main := s
+	main.ExternalID = "main" // every Muse account has it
+	main.SessionKey = core.SessionKey(providerMuse, first.AccountID, main.ExternalID)
+	mainID := taskMachineID(first, main)
+	hidden.IsHidden = true
+	if _, err := sp.Store().UpsertSessions(ctx, []store.Session{hidden, main}, 2); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(id string) {
+		t.Helper()
+		if err := sp.RemoveAccount(ctx, protocol.RemoveAccountParams{AccountID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove(first.AccountID)
+
+	// The browser on that computer is signed in to another Muse account now: the external account ID is the same.
+	swapped, _, _ := pairTask(t, sp, providerMuse, "mine-fixture", "bc-22222222-2222-4222-8222-222222222222")
+	if swapped.ExternalAccountID != first.ExternalAccountID {
+		t.Fatal("not the same external account ID")
+	}
+	for _, id := range []string{oldID, hiddenID, mainID} {
+		if !othersTask(ctx, sp, swapped, id) {
+			t.Fatal("another Muse account in the same browser got the computer")
+		}
+	}
+	remove(swapped.AccountID)
+
+	again, _, _ := pairTask(t, sp, providerMuse, "mine-fixture", task)
+	for _, id := range []string{oldID, hiddenID, mainID} {
+		if othersTask(ctx, sp, again, id) {
+			t.Fatal("the account does not get its own computer back")
+		}
+	}
+	for what, broken := range map[string]unreadableStore{"removed accounts": {noRemoved: true}, "its sessions before": {noSessions: first.AccountID}, "its sessions": {noSessions: again.AccountID}} {
+		st.noRemoved, st.noSessions = broken.noRemoved, broken.noSessions
+		if !othersTask(ctx, sp, again, oldID) {
+			t.Fatalf("allowed without reading %s", what)
+		}
+	}
+	st.noRemoved, st.noSessions = false, ""
+
+	nameless := again
+	nameless.ExternalAccountID = ""
+	if !othersTask(ctx, sp, nameless, oldID) {
+		t.Fatal("allowed without knowing whose account it is")
 	}
 }
 
