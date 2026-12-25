@@ -935,11 +935,15 @@ func (s *Space) InspectCloud(ctx context.Context, account, key string) (provider
 		return empty, &provider.Error{Code: provider.CodeAuthFailed}
 	}
 	if cursor, ok := adapter.(*cursorcloud.Adapter); ok {
-		proof, err := s.cursorProof(ctx, account, session.ExternalID)
+		proof, followed, err := s.settleProof(ctx, cursor, cred, account, session.ExternalID)
 		if err != nil {
 			return empty, err
 		}
-		return cursor.InspectProof(ctx, cred, session.ExternalID, proof)
+		report, err := cursor.InspectProof(ctx, cred, session.ExternalID, proof)
+		if err == nil && followed {
+			report.Proof = provider.ProofOtherRun
+		}
+		return report, err
 	}
 	return inspector.InspectCloud(ctx, cred, session.ExternalID)
 }

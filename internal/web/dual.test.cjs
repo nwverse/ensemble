@@ -255,6 +255,7 @@ test('Cursor Web uses scoped vaults, verified builds and one confirmed launch pe
     await state(/bld-/);
     assert(await el('#modal-start .modal-card').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
     assert(!await el('#cursor-verify').isChecked());
+    assert.match(await el('#cursor-verify-field').textContent(),/无需登录|without signing in/);
     await el('#cursor-confirm').check();
     if(owner){
       await el('#cursor-verify').check();

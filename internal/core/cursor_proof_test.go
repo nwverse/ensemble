@@ -25,6 +25,8 @@ type proofCursor struct {
 	latest             string
 	at                 string
 	lose               bool
+	runs               []string // newest first, nil when the list is unreadable
+	next               string
 	body               map[string]any
 }
 
@@ -68,6 +70,15 @@ func (c *proofCursor) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, io.ErrUnexpectedEOF
 		}
 		body = obj{"id": c.agent, "status": "IDLE", "latestRunId": c.latest}
+	case c.agent != "" && p == "/v1/agents/"+c.agent+"/runs":
+		if c.runs == nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		items := []obj{}
+		for _, id := range c.runs {
+			items = append(items, obj{"id": id, "agentId": c.agent, "status": "FINISHED"})
+		}
+		body = obj{"items": items, "nextCursor": c.next}
 	case c.agent != "" && strings.HasPrefix(p, "/v1/agents/"+c.agent+"/runs/"):
 		body = obj{"id": c.latest, "agentId": c.agent, "status": "FINISHED", "createdAt": "2026-04-13T18:30:00Z", "updatedAt": "2026-04-13T18:45:00Z", "result": "ok\nENSEMBLE_E2E " + c.tag + " PASS"}
 	case c.agent != "" && p == "/v1/agents/"+c.agent+"/artifacts":
@@ -127,7 +138,7 @@ func TestCursorLaunchWithVerification(t *testing.T) {
 	if c.tag == "" || c.body["autoCreatePR"] != false {
 		t.Fatalf("tag %q, body %v", c.tag, c.body)
 	}
-	if got := verdict(s, first.SessionKey); got != provider.ProofVerified {
+	if got := verdict(s, first.SessionKey); got != provider.ProofReported {
 		t.Fatal(got)
 	}
 	// The expectation survives a restart, and old evidence does not pass.
@@ -158,28 +169,96 @@ func TestCursorLaunchWithVerification(t *testing.T) {
 	}
 }
 
-func TestCursorLostLaunchStaysUnverified(t *testing.T) {
-	c := &proofCursor{at: "2026-04-13T18:40:00Z", lose: true}
-	s := proofSpace(t, c, filepath.Join(t.TempDir(), "club.db"))
-	acct := store.Account{AccountID: "local", Provider: cursorcloud.Name, Status: protocol.AccountActive}
-	if err := s.store.InsertAccount(t.Context(), acct); err != nil {
-		t.Fatal(err)
+// A launch whose answer was lost is settled only by a complete list holding a
+// single run, which creation always starts. Anything else stays unattributed.
+func TestCursorLostLaunchSettlesOnlyOnProvenFirstRun(t *testing.T) {
+	yes := func() bool { return true }
+	lost := func(t *testing.T) (*proofCursor, *Space, func() string) {
+		t.Helper()
+		c := &proofCursor{at: "2026-04-13T18:40:00Z", lose: true}
+		s := proofSpace(t, c, filepath.Join(t.TempDir(), "club.db"))
+		acct := store.Account{AccountID: "local", Provider: cursorcloud.Name, Status: protocol.AccountActive}
+		if err := s.store.InsertAccount(t.Context(), acct); err != nil {
+			t.Fatal(err)
+		}
+		target, err := s.CheckCursor(t.Context(), "local", "box", "ubuntu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.StartCursor(t.Context(), protocol.StartSessionParams{AccountID: "local", Text: "x", Verify: true}, target, "", yes); err == nil {
+			t.Fatal("lost launch reported as started")
+		}
+		c.lose = false
+		rows := sessionRows(acct, []provider.RemoteSession{{ExternalID: c.agent, Kind: protocol.KindTask}})
+		if _, err := s.store.UpsertSessions(t.Context(), rows, 1); err != nil {
+			t.Fatal(err)
+		}
+		return c, s, func() string {
+			t.Helper()
+			r, err := s.InspectCloud(t.Context(), "local", rows[0].SessionKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r.Proof
+		}
 	}
-	target, err := s.CheckCursor(t.Context(), "local", "box", "ubuntu")
-	if err != nil {
-		t.Fatal(err)
+	recheck := func(t *testing.T, s *Space) {
+		t.Helper()
+		if r, _, err := s.CursorReceipt(t.Context(), "local", true, yes); err != nil || !r.Verified {
+			t.Fatalf("receipt %+v %v", r, err)
+		}
 	}
-	if _, err = s.StartCursor(t.Context(), protocol.StartSessionParams{AccountID: "local", Text: "x", Verify: true}, target, "", func() bool { return true }); err == nil {
-		t.Fatal("lost launch reported as started")
+	saved := func(t *testing.T, c *proofCursor, s *Space) string {
+		t.Helper()
+		p, err := s.cursorProof(t.Context(), "local", c.agent)
+		if err != nil || p == nil {
+			t.Fatal(p, err)
+		}
+		return p.Run
 	}
-	c.lose = false
-	rows := sessionRows(acct, []provider.RemoteSession{{ExternalID: c.agent, Kind: protocol.KindTask}})
-	if _, err := s.store.UpsertSessions(t.Context(), rows, 1); err != nil {
-		t.Fatal(err)
-	}
-	r, err := s.InspectCloud(t.Context(), "local", rows[0].SessionKey)
-	if err != nil || r.Proof != provider.ProofUntracked {
-		t.Fatalf("%q %v", r.Proof, err)
+	t.Run("receipt records the only run", func(t *testing.T) {
+		c, s, verdict := lost(t)
+		c.runs = []string{proofRun}
+		recheck(t, s)
+		if got := saved(t, c, s); got != proofRun {
+			t.Fatalf("run %q", got)
+		}
+		if got := verdict(); got != provider.ProofReported {
+			t.Fatal(got)
+		}
+	})
+	t.Run("a later read can still settle it", func(t *testing.T) {
+		c, s, verdict := lost(t)
+		recheck(t, s) // the list is unreadable
+		if got := verdict(); got != provider.ProofUntracked {
+			t.Fatal(got)
+		}
+		c.runs = []string{proofRun}
+		if got := verdict(); got != provider.ProofReported || saved(t, c, s) != proofRun {
+			t.Fatal(got)
+		}
+	})
+	t.Run("a follow-up is never taken for the launch", func(t *testing.T) {
+		c, s, verdict := lost(t)
+		c.runs, c.latest = []string{proofNext, proofRun}, proofNext
+		recheck(t, s)
+		if got := verdict(); got != provider.ProofOtherRun || saved(t, c, s) != "" {
+			t.Fatal(got)
+		}
+	})
+	for name, set := range map[string]func(*proofCursor){
+		"incomplete list": func(c *proofCursor) { c.runs, c.next = []string{proofRun}, "more" },
+		"empty list":      func(c *proofCursor) { c.runs = []string{} },
+		"malformed run":   func(c *proofCursor) { c.runs = []string{"../bad"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, s, verdict := lost(t)
+			set(c)
+			recheck(t, s)
+			if got := verdict(); got != provider.ProofUntracked || saved(t, c, s) != "" {
+				t.Fatal(got)
+			}
+		})
 	}
 }
 

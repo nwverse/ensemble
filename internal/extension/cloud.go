@@ -280,8 +280,8 @@ func (a *accounts) cloudView(ctx context.Context, r *ext.UIRequest, l lang, st *
 
 func proofLabel(l lang, outcome string) string {
 	switch outcome {
-	case provider.ProofVerified:
-		return l.t("已验证，本轮证据齐全", "Verified with evidence from this run")
+	case provider.ProofReported:
+		return l.t("Agent 自报通过，有本轮截图或录屏（内容未核对）", "Agent reported a pass, with media from this run (content not checked)")
 	case provider.ProofRunning:
 		return l.t("进行中，尚无结论", "In progress, no result yet")
 	case provider.ProofFailed:
@@ -299,7 +299,7 @@ func proofLabel(l lang, outcome string) string {
 	case provider.ProofUnfinished:
 		return l.t("未验证，运行没有正常完成", "Unverified, the run did not finish")
 	case provider.ProofUntracked:
-		return l.t("未验证，启动结果未确认", "Unverified, the launch was never confirmed")
+		return l.t("未验证，还不能确认首轮运行，请稍后再查", "Unverified, the launched run is not confirmed yet. Check again later")
 	}
 	return l.t("未验证，无法读取证据", "Unverified, evidence unavailable")
 }
@@ -323,7 +323,7 @@ func cloudReportSection(l lang, c provider.CloudReport) wire.Section {
 		}
 		add(l.t("端到端验证", "End-to-end verification"), proofLabel(l, c.Proof))
 		add("PR", pr)
-		sec.Footer = l.t("「已验证」要求本次派活的运行已完成，有带本轮编号且在运行开始后写入的截图或录屏，并由 Agent 自报通过。画面内容和 PR 仍需本人查看。", "Verified requires the launched run to have finished, tagged media written after it started, and the agent's own pass. Review the media and PR yourself.")
+		sec.Footer = l.t("Ensemble 只检查运行、文件名编号和写入时间，没有看过画面。通过与否是 Agent 自己说的，画面内容和 PR 请本人查看。", "Ensemble checks only the run, the tag in file names and write times, never the picture. The result is the agent's own claim. Review the media and PR yourself.")
 	}
 	if m := c.Artifacts; m != nil {
 		add(l.t("图片 / 视频", "Images / videos"), fmt.Sprintf("%d / %d", m.Images, m.Videos))

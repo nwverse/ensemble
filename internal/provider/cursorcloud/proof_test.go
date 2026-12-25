@@ -21,9 +21,9 @@ func TestProofNeedsEvidenceFromTheLaunchedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, result, items, run, want string
 	}{
-		{"screenshot", "FINISHED", pass, shot, testRun, provider.ProofVerified},
-		{"video", "FINISHED", "`ENSEMBLE_E2E " + tag + " PASS`", art("demo/e2e-"+tag+"-flow.mp4", 9, "18:40:00"), testRun, provider.ProofVerified},
-		{"older media beside fresh", "FINISHED", pass, art("old.png", 9, "18:00:00") + "," + shot, testRun, provider.ProofVerified},
+		{"screenshot", "FINISHED", pass, shot, testRun, provider.ProofReported},
+		{"video", "FINISHED", "`ENSEMBLE_E2E " + tag + " PASS`", art("demo/e2e-"+tag+"-flow.mp4", 9, "18:40:00"), testRun, provider.ProofReported},
+		{"older media beside fresh", "FINISHED", pass, art("old.png", 9, "18:00:00") + "," + shot, testRun, provider.ProofReported},
 		{"no media", "FINISHED", pass, "", testRun, provider.ProofMissing},
 		{"empty file", "FINISHED", pass, art("e2e-"+tag+"-after.png", 0, "18:40:00"), testRun, provider.ProofMissing},
 		{"only a log", "FINISHED", pass, art("e2e-"+tag+"-run.log", 9, "18:40:00"), testRun, provider.ProofMissing},

@@ -138,7 +138,7 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 		t.Fatalf("unattended allowed: %v", err)
 	}
 	describe.OriginDeviceID = attendedOrigin
-	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, name) || !strings.Contains(result.Action.Name, label) || !strings.Contains(result.Action.Name, "计费") || !strings.Contains(result.Action.Name, "端到端验证") {
+	if err := h.Call("connector.actions.describe", describe, &result); err != nil || result.AutoConfirm != nil || !strings.Contains(result.Action.Name, name) || !strings.Contains(result.Action.Name, label) || !strings.Contains(result.Action.Name, "计费") || !strings.Contains(result.Action.Name, "端到端验证") || !strings.Contains(result.Action.Name, "无需登录") {
 		t.Fatalf("expected target billing confirmation: %+v %v", result, err)
 	}
 	var reply wire.ConnectorCallResult
@@ -175,7 +175,7 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 		t.Fatal("render contacted Cursor or lost agent link")
 	}
 	resultView := cloudJSON(t, act(t, h, detail, actCloudInspect, nil))
-	if !strings.Contains(resultView, run) || !strings.Contains(resultView, "FINISHED") || !strings.Contains(resultView, "早于本次运行") || !strings.Contains(resultView, "未验证，只有旧制品") || strings.Contains(resultView, "本轮证据齐全") || strings.Contains(resultView, "private-file") || strings.Contains(resultView, key) || artifacts.Load() != 1 {
+	if !strings.Contains(resultView, run) || !strings.Contains(resultView, "FINISHED") || !strings.Contains(resultView, "早于本次运行") || !strings.Contains(resultView, "未验证，只有旧制品") || strings.Contains(resultView, "自报通过") || strings.Contains(resultView, "private-file") || strings.Contains(resultView, key) || artifacts.Load() != 1 {
 		t.Fatalf("inspection failed %s", resultView)
 	}
 	if act(t, h, page, actCloudInspect, nil).Toast == "" || artifacts.Load() != 1 {

@@ -34,8 +34,8 @@ func (s *Space) startWithProof(ctx context.Context, p protocol.StartSessionParam
 		scoped = a.ForTask(name, platform, nil)
 	}
 	tag := cursorcloud.NewProofTag()
-	// The record precedes the POST. If the run is never filled in, the evidence
-	// stays unattributed and can never read as verified.
+	// The record precedes the POST. Until the run is filled in, the evidence
+	// stays unattributed and can never read as a pass.
 	scoped.OnLaunch(func(agent, run string) error {
 		b, _ := json.Marshal(cursorcloud.Proof{Tag: tag, Run: run})
 		return s.store.PutSetting(context.WithoutCancel(ctx), proofKey(acct.AccountID, agent), string(b))
@@ -55,4 +55,20 @@ func (s *Space) cursorProof(ctx context.Context, account, agent string) (*cursor
 		return &cursorcloud.Proof{}, nil // unreadable, judged as untracked
 	}
 	return p, nil
+}
+
+// settleProof fills in the run of a launch whose answer was lost, only when
+// Cursor's run list proves it. followed means a later run already exists.
+func (s *Space) settleProof(ctx context.Context, a *cursorcloud.Adapter, key, account, agent string) (p *cursorcloud.Proof, followed bool, err error) {
+	p, err = s.cursorProof(ctx, account, agent)
+	if err != nil || p == nil || p.Tag == "" || p.Run != "" {
+		return p, false, err
+	}
+	run, followed := a.FirstRun(ctx, key, agent)
+	if run == "" {
+		return p, followed, nil
+	}
+	p.Run = run
+	b, _ := json.Marshal(p)
+	return p, false, s.store.PutSetting(ctx, proofKey(account, agent), string(b))
 }

@@ -1,6 +1,7 @@
 package cursorcloud
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"path"
@@ -37,6 +38,35 @@ func ProofRequest(tag string) string {
 最终回复的最后单独占一行，写 %[2]s %[1]s 加一个结果词。全部走通且有本轮证据写 PASS，验证未通过写 FAIL，无法验证写 BLOCKED。`, tag, proofLine)
 }
 
+// FirstRun finds the run a launch started when its answer was lost. Creation
+// always starts one run, so a complete list with a single run proves it. With
+// more, it only reports that the newest run is a later one.
+func (a *Adapter) FirstRun(ctx context.Context, key, id string) (run string, followed bool) {
+	if !agentID(id) {
+		return "", false
+	}
+	m, err := a.read(ctx, key, "/v1/agents/"+id+"/runs?limit=2")
+	if err != nil {
+		return "", false
+	}
+	items, err := records(m)
+	if err != nil {
+		return "", false
+	}
+	for _, item := range items {
+		if !runID(field(item, "id")) || field(item, "agentId") != id {
+			return "", false
+		}
+	}
+	switch {
+	case len(items) == 2 && items[0]["id"] != items[1]["id"]:
+		return "", true
+	case len(items) == 1 && field(m, "nextCursor") == "":
+		return field(items[0], "id"), false
+	}
+	return "", false
+}
+
 // reported reads the verdict only from the last line of this run's own reply.
 func reported(result, tag string) string {
 	lines := strings.Split(strings.TrimSpace(result), "\n")
@@ -48,7 +78,8 @@ func reported(result, tag string) string {
 }
 
 // judgeProof fails closed. Only a finished run that is still the launched one,
-// with tagged media written since it started and its own PASS, is verified.
+// with tagged media written since it started and its own PASS, reads as reported.
+// That is the agent's claim plus the presence of media. Nobody looked inside.
 func judgeProof(r provider.CloudReport, p Proof, result string, artifacts map[string]any) string {
 	switch {
 	case p.Tag == "" || p.Run == "":
@@ -87,5 +118,5 @@ func judgeProof(r provider.CloudReport, p Proof, result string, artifacts map[st
 	case said != "PASS":
 		return provider.ProofNoReport
 	}
-	return provider.ProofVerified
+	return provider.ProofReported
 }

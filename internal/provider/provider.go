@@ -786,7 +786,7 @@ type CloudReport struct {
 
 // Outcomes of the end-to-end verification a launch asked for.
 const (
-	ProofVerified    = "verified"    // finished launch run, fresh tagged media and its own PASS
+	ProofReported    = "reported"    // finished launch run, fresh tagged media and the agent's own PASS, contents unchecked
 	ProofRunning     = "running"     // not finished yet
 	ProofFailed      = "failed"      // the agent reported FAIL
 	ProofBlocked     = "blocked"     // the agent reported BLOCKED
@@ -796,7 +796,7 @@ const (
 	ProofOtherRun    = "other_run"   // the latest run is not the launched one
 	ProofUnfinished  = "unfinished"  // error, cancelled or expired
 	ProofUnavailable = "unavailable" // artifacts or run time could not be read
-	ProofUntracked   = "untracked"   // the launch was never confirmed
+	ProofUntracked   = "untracked"   // the launched run is not known yet
 )
 
 type CloudArtifacts struct {

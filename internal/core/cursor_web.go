@@ -186,6 +186,8 @@ func (s *Space) CursorReceipt(ctx context.Context, account string, recheck bool,
 			r.Verified = true
 			raw = next
 			s.AuditCursorWeb("club.cursor.receipt", account, "verified")
+			// Best effort before a follow-up makes the first run unprovable. Inspection tries again.
+			_, _, _ = s.settleProof(ctx, a, key, account, r.ID)
 		}
 	}
 	return r, raw, nil
