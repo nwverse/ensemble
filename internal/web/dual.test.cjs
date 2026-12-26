@@ -254,10 +254,19 @@ test('Cursor Web uses scoped vaults, verified builds and one confirmed launch pe
     await click('#cursor-check');
     await state(/bld-/);
     assert(await el('#modal-start .modal-card').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    assert(!await el('#cursor-verify').isChecked());
+    assert.match(await el('#cursor-verify-field').textContent(),/无需登录|without signing in/);
     await el('#cursor-confirm').check();
+    if(owner){
+      await el('#cursor-verify').check();
+      assert(!await el('#cursor-confirm').isChecked());
+      assert(await el(start).isDisabled());
+      await el('#cursor-confirm').check();
+    }
     await click(start);
     await el('#modal-start').waitFor({state:'hidden',timeout:5000});
     assert.equal(await count(),prior+1);
+    assert.equal((await host.call({kind:'verified'})).data,!!owner);
     assert(!await page.evaluate(k=>JSON.stringify([sessionStorage,localStorage,location.href]).includes(k),testKey));
     await page.close();
     t.diagnostic('checked mismatch, rename, build drift, consent and one synthetic POST at '+width+' '+(owner?'SDK':'HTTP'));

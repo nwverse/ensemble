@@ -680,6 +680,8 @@ type StartSessionParams struct {
 	// branch to start from. Refused by a provider that cannot start in a chosen repository.
 	Repo   string `json:"repo,omitempty"`
 	Branch string `json:"branch,omitempty"`
+	// Verify asks a Cursor Cloud task to run its change end to end and leave evidence. Refused elsewhere.
+	Verify bool `json:"verify,omitempty"`
 }
 
 // AssistantSessionsParams are club.assistant_sessions.set's: active Persona main-assistant backing sessions.

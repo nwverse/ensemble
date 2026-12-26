@@ -42,6 +42,7 @@ type cursorFixture struct {
 	launches atomic.Int32
 	changed  atomic.Bool
 	renamed  atomic.Bool
+	verified atomic.Bool
 }
 
 func (f *cursorFixture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -79,9 +80,10 @@ func (f *cursorFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 				Env     struct{ Name string }
 				Prompt  struct{ Text string }
 			}
-			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Env.Name != "mac-smoke" || in.Prompt.Text != "fixture task" {
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Env.Name != "mac-smoke" || (in.Prompt.Text != "fixture task" && !(strings.HasPrefix(in.Prompt.Text, "fixture task\n") && strings.Contains(in.Prompt.Text, "端到端验证要求"))) {
 				return nil, errors.New("unexpected task")
 			}
+			f.verified.Store(in.Prompt.Text != "fixture task")
 			if f.lost.Load() {
 				f.accepted.Store(in.AgentID)
 				return nil, io.ErrUnexpectedEOF
@@ -158,6 +160,8 @@ func main() {
 			data, _ = json.Marshal(map[string]any{"id": fixture.accepted.Load(), "reads": fixture.reads.Load(), "posts": fixture.launches.Load()})
 		case "count":
 			data, _ = json.Marshal(fixture.launches.Load())
+		case "verified":
+			data, _ = json.Marshal(fixture.verified.Load())
 		case "rename":
 			fixture.renamed.Store(in.Name == "on")
 		case "change":

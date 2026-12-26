@@ -7,6 +7,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
   const name = byId('cursor-environment');
   const os = byId('cursor-os');
   const confirm = byId('cursor-confirm');
+  const verify = byId('cursor-verify');
   const message = byId('cursor-state');
   const pair = byId('cursor-pair');
   const list = byId('cursor-list');
@@ -38,6 +39,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
     const add = adding(), cursor = active();
     byId('cursor-add').hidden = !add;
     byId('cursor-target').hidden = !cursor;
+    byId('cursor-verify-field').hidden = !cursor;
     byId('cursor-panel').hidden = !(add || cursor);
     byId('cursor-consent').hidden = !review;
     byId('modal-start').classList.toggle('pairing', add);
@@ -52,7 +54,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
     submit.disabled = busy || add || (cursor ? !review || !confirm.checked : companion || !select.value);
     submit.classList.toggle('hidden',add);
     select.disabled = busy;
-    for (const el of [name, os, confirm]) el.disabled = busy;
+    for (const el of [name, os, confirm, verify]) el.disabled = busy;
   }
   function invalidate() {
     ++epoch;
@@ -68,6 +70,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
     saved.replaceChildren();
     saved.hidden = true;
     name.value = os.value = '';
+    verify.checked = false;
     invalidate();
     if (state.demo || !window.isSecureContext) message.textContent = tr('需要安全连接的正式工作台。演示模式不支持此操作。','Use a secure, non-demo workspace.');
   }
@@ -80,6 +83,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
   key.oninput = draw;
   os.onchange = invalidate;
   confirm.onchange = draw;
+  verify.onchange = () => { confirm.checked = false; draw(); };
   for (const id of ['start-title-input','start-text-input','start-model-select']) {
     byId(id).addEventListener('input', () => { confirm.checked = false; draw(); });
   }
@@ -185,7 +189,7 @@ function createCursorTask({byId, state, rpc, refreshAll, companion}) {
     draw();
     message.textContent = tr('正在重新核对并启动…','Rechecking and launching…');
     try {
-      const request = {...params,...target(),ticket,confirm:true};
+      const request = {...params,...target(),ticket,verify:verify.checked,confirm:true};
       if (companion && new TextEncoder().encode(JSON.stringify(request)).length > 15000) {
         message.textContent = tr('任务超过 Persona 消息限制，请缩短后重新检查。','Shorten the task to fit the Persona message limit, then check again.');
         return;

@@ -31,6 +31,8 @@ type Adapter struct {
 	environment atomic.Pointer[selection]
 	// Compare metadata before POST. Cursor still resolves the environment by name.
 	beforeCreate func(provider.StartTarget, string) error
+	// Called with an empty run before the POST and with the launched run after it.
+	onLaunch func(agent, run string) error
 }
 
 func New(client *http.Client, environment string) *Adapter {
@@ -68,6 +70,10 @@ func (a *Adapter) ForTask(name, platform string, beforeCreate func(provider.Star
 	task.SetTarget(name, platform)
 	return task
 }
+
+// OnLaunch reports the agent and run of a launch made by a ForTask adapter.
+// An error before the POST stops the launch. Later errors are the caller's.
+func (a *Adapter) OnLaunch(f func(agent, run string) error) { a.onLaunch = f }
 
 func (a *Adapter) Target() (string, string) {
 	v := a.environment.Load()
@@ -342,6 +348,13 @@ func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string
 		return provider.RemoteSession{}, provider.SendResult{}, err
 	}
 	id := "bc-" + uuid.NewString()
+	launched := func(string) error { return nil }
+	if a.onLaunch != nil {
+		launched = func(run string) error { return a.onLaunch(id, run) }
+	}
+	if err := launched(""); err != nil {
+		return provider.RemoteSession{}, provider.SendResult{}, err
+	}
 	if a.beforeCreate != nil {
 		if err := a.beforeCreate(target, id); err != nil {
 			return provider.RemoteSession{}, provider.SendResult{}, err
@@ -363,10 +376,12 @@ func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string
 	m := web.Record(r.Data)
 	ag, sr := web.Record(m["agent"]), web.Record(m["run"])
 	if r.OK && field(ag, "id") == id && runID(field(sr, "id")) && field(sr, "agentId") == id {
+		_ = launched(field(sr, "id"))
 		return session(ag), provider.SendResult{Status: provider.Sent, Model: o.Model}, nil
 	}
 	// Reconcile only by the client-assigned id; no second POST even if the reconciliation read also fails.
 	if found, err := a.agent(ctx, key, id); err == nil && runID(field(found, "latestRunId")) {
+		_ = launched(field(found, "latestRunId"))
 		return session(found), provider.SendResult{Status: provider.Sent, Model: o.Model}, nil
 	}
 	return provider.RemoteSession{}, provider.SendResult{}, &provider.Error{Code: provider.CodeStartUnconfirmed}

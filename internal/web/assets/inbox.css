@@ -82,7 +82,7 @@ button:disabled { opacity:.48; cursor:default }
 #modal-start.pairing .modal-body > label:not(:first-child) { display:none }
 #cursor-panel { border:1px solid var(--border); border-radius:10px; padding:12px; overflow-wrap:anywhere }
 #cursor-panel .form-field { margin-bottom:10px }
-#cursor-panel p, #cursor-consent { font-size:13px; line-height:1.5 }
+#cursor-panel p, #cursor-consent, #cursor-verify-field { font-size:13px; line-height:1.5 }
 #cursor-panel p:empty { display:none }
 #cursor-panel button { white-space:normal }
 #cursor-state { margin-bottom:0 }

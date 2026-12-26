@@ -18,6 +18,10 @@ The password field is cleared when protection begins. Web Crypto seals up to 190
 
 Use the Go build and Node commands in VVT-170.md. The dual suite builds the same staged JavaScript with the Persona guest and an isolated MessageChannel test host. The Cursor adapter's HTTP transport never forwards traffic. The test verifies sealed pairing, a saved environment list, OS mismatch, a changed active build, renewed consent, one successful request per owner, and isolation. A real Persona installation and a real, independently authorized Cursor run remain separate acceptance steps.
 
+## End-to-end verification
+
+The optional checkbox sends `verify: true` with `club.cursor.start`. Toggling it clears the launch consent. The server appends the fixed request and stores a per-launch tag before the POST, then the run ID after it. See [the guide](../../docs/cursor-e2e.md) for the rules and an attended pilot.
+
 ## Lost launch response
 
 The Web flow stores the latest client-assigned agent ID and verification flag in the current account's owner/mode-specific SQLite space before the provider POST. A compare-and-swap against the preview revision prevents concurrent stale previews from overwriting an attempt. A store without this durable operation cannot launch. No prompt or key goes into this record.
@@ -25,3 +29,5 @@ The Web flow stores the latest client-assigned agent ID and verification flag in
 If the provider response and immediate GET are lost, reopen New Task, select the same account and choose Recheck last launch. The server obtains the ID from its own record. Only a matching agent and a valid latest run ID can resolve uncertainty through GET. The result verifies launch only. A rejected or missing read never implies that a second POST is safe. An unresolved reservation blocks new Web launches on this account, even after restart. If a process dies before sending or no matching record can ever be verified, manual investigation is required. There is no automatic expiry, retry or override.
 
 The client ID identifies an agent. Cursor accepts the environment name in the creation request. The last metadata check compares the reviewed environment ID, name, platform and active build before dispatch. A change after this check and before provider resolution remains possible. No provider-side build pin or guest identity is implied.
+
+A successful recheck may also settle the run of a launch that asked for end-to-end verification. It reads the run list and records the run only when the complete list holds exactly one.
