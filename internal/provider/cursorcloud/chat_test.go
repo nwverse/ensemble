@@ -21,10 +21,6 @@ func start(t *testing.T, a *cursorcloud.Adapter, text string) (string, provider.
 	return id, run
 }
 
-func sentAfter(run string) provider.ChatSent {
-	return provider.ChatSent{After: run, Until: time.Now().Add(time.Minute)}
-}
-
 // What a conversation is created and continued with: no repository, no environment, nothing that could carry a credential
 // or a tool server, even when an environment is saved for ordinary jobs.
 func TestChatRequestsCarryNoRepoEnvOrCredential(t *testing.T) {
@@ -32,12 +28,11 @@ func TestChatRequestsCarryNoRepoEnvOrCredential(t *testing.T) {
 	a := srv.Adapter("saved-environment")
 	id := a.NewChatID()
 	msg := provider.ChatMessage{Text: "hi", Model: "composer-2", Images: []provider.ChatImage{{Mime: "image/png", Data: "aGk="}}}
-	run, err := a.StartChat(t.Context(), cursortest.Key, id, msg)
-	if err != nil {
+	if _, err := a.StartChat(t.Context(), cursortest.Key, id, msg); err != nil {
 		t.Fatal(err)
 	}
 	srv.Latest().End("FINISHED", "hello")
-	if _, err := a.SendChat(t.Context(), cursortest.Key, id, sentAfter(run.ID), provider.ChatMessage{Text: "more", ReadOnly: true}); err != nil {
+	if _, err := a.SendChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "more", ReadOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	posts := srv.Posts()
@@ -181,27 +176,30 @@ func TestChatNeverRepeatsAWrite(t *testing.T) {
 		} {
 			srv := cursortest.New(t)
 			a := srv.Adapter("")
-			id, after, code := a.NewChatID(), "", provider.CodeStartUnconfirmed
+			id, code := a.NewChatID(), provider.CodeStartUnconfirmed
 			if !first {
-				var run provider.ChatRun
-				id, run = start(t, a, "hi")
+				id, _ = start(t, a, "hi")
 				srv.Latest().End("FINISHED", "ok")
-				after, code = run.ID, provider.CodeSendUnconfirmed
+				// A start is found by the id made for it. A further message has nothing that names its run.
+				c.found, code = false, provider.CodeSendUnconfirmed
 			}
-			before := len(srv.Posts())
+			before, reads := len(srv.Posts()), len(srv.Reads())
 			srv.Fault(func(cursortest.Request) cursortest.Fault { return c.fault })
 			var run provider.ChatRun
 			var err error
 			if first {
 				run, err = a.StartChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
 			} else {
-				run, err = a.SendChat(t.Context(), cursortest.Key, id, sentAfter(after), provider.ChatMessage{Text: "x"})
+				run, err = a.SendChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
 			}
 			if c.found && (err != nil || run.ID != srv.Latest().ID) || !c.found && provider.CodeOf(err) != code {
 				t.Errorf("first=%v %s: %+v, %v", first, name, run, err)
 			}
 			if n := len(srv.Posts()) - before; n != 1 {
 				t.Errorf("first=%v %s: %d writes", first, name, n)
+			}
+			if n := len(srv.Reads()) - reads; !first && n != 0 {
+				t.Errorf("%s: %d reads that could only find somebody's run", name, n)
 			}
 		}
 	}
@@ -226,10 +224,10 @@ func TestChatRefusalsAreNamed(t *testing.T) {
 	} {
 		srv := cursortest.New(t)
 		a := srv.Adapter("")
-		id, run := start(t, a, "hi")
+		id, _ := start(t, a, "hi")
 		srv.Latest().End("FINISHED", "ok")
 		srv.Fault(func(cursortest.Request) cursortest.Fault { return cursortest.Fault{Status: c.status, Code: c.code} })
-		_, err := a.SendChat(t.Context(), cursortest.Key, id, sentAfter(run.ID), provider.ChatMessage{Text: "x"})
+		_, err := a.SendChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
 		if provider.CodeOf(err) != c.want || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%d %s = %v, want %s", c.status, c.code, err, c.want)
 		}

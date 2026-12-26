@@ -98,25 +98,27 @@ func TestCloudOwnersLaterRunIsNotTheLostMessage(t *testing.T) {
 	})
 }
 
-// Persona's run did arrive, and the owner began another after it: Persona's is found by when it began, not by being last.
-func TestCloudLateFindIsTheMessagesOwnRun(t *testing.T) {
+// Persona's run did arrive, and only its answer was lost. Nothing tells it from one its owner began, so it is not shown and
+// the message stays unconfirmed: its owner is sent to Cursor. (It used to be taken for Persona's by when it began.)
+func TestCloudLostAnswerOfAFollowUpStaysUnconfirmed(t *testing.T) {
 	c := newCloudEnv(t)
 	c.ready("ok")
-	c.lose(cursortest.Fault{Lose: true, Hide: true})
-	if err := c.send("hi"); rpcCode(err) != "send_unconfirmed" {
+	c.lose(cursortest.Fault{Lose: true})
+	if err := c.send("hi"); rpcCode(err) != "send_unconfirmed" || !strings.Contains(err.Error(), "请到 Cursor 里查看") {
 		t.Fatal(err)
 	}
 	c.srv.Fault(nil)
-	c.srv.Latest().End("FINISHED", "mine")
-	c.srv.Advance(10 * time.Minute)
-	theirs := c.srv.Outside(c.srv.Agents()[0])
-	c.srv.Hide(false)
-	if err := c.send("hi"); err != nil {
+	mine := c.srv.Latest()
+	if err := c.send("next"); rpcCode(err) != "busy" { // the service says so: the agent has a run
 		t.Errorf("err = %v", err)
 	}
-	c.says("text:mine")
-	if theirs.State() != "RUNNING" {
-		t.Error("the owner's run was stopped")
+	c.says("认不出它对应 Cursor 里的哪次运行")
+	mine.End("FINISHED", "mine")
+	if err := c.send("hi"); rpcCode(err) != "send_unconfirmed" {
+		t.Errorf("err = %v", err)
+	}
+	if got := strings.Join(c.texts(), "|"); strings.Contains(got, "mine") {
+		t.Errorf("conversation = %s", got)
 	}
 }
 

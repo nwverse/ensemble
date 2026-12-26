@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/store"
 )
 
 // Persona's assistant conversations on a provider.AssistantChatter. They never go through StartSession: that one runs
@@ -75,6 +76,10 @@ func (s *Space) StartAssistantChat(ctx context.Context, accountID, id string, m 
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
+	// Before anything can run: without this, nobody would know later that something may.
+	if err := s.store.PutSetting(ctx, cloudChatKey(accountID), "1"); err != nil {
+		return provider.ChatRun{}, err
+	}
 	m.Model = s.AccountDefaultModel(ctx, accountID)
 	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
 		return chat.StartChat(ctx, c, id, m)
@@ -82,35 +87,24 @@ func (s *Space) StartAssistantChat(ctx context.Context, accountID, id string, m 
 }
 
 // SendAssistantChat sends a further message to conversation id.
-func (s *Space) SendAssistantChat(ctx context.Context, accountID, id string, sent provider.ChatSent, m provider.ChatMessage) (provider.ChatRun, error) {
+func (s *Space) SendAssistantChat(ctx context.Context, accountID, id string, m provider.ChatMessage) (provider.ChatRun, error) {
 	adapter, chat, cred, err := s.chatAccess(ctx, accountID, true)
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
 	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
-		return chat.SendChat(ctx, c, id, sent, m)
+		return chat.SendChat(ctx, c, id, m)
 	})
 }
 
-// LatestAssistantRun reads the newest run of conversation id.
-func (s *Space) LatestAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error) {
+// OpeningAssistantRun reads the run that opened conversation id.
+func (s *Space) OpeningAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error) {
 	adapter, chat, cred, err := s.chatAccess(ctx, accountID, false)
 	if err != nil {
 		return provider.ChatRun{}, err
 	}
 	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
-		return chat.LatestRun(ctx, c, id)
-	})
-}
-
-// FindAssistantRun looks for the run of a request that got no answer.
-func (s *Space) FindAssistantRun(ctx context.Context, accountID, id string, sent provider.ChatSent) (provider.ChatRun, error) {
-	adapter, chat, cred, err := s.chatAccess(ctx, accountID, false)
-	if err != nil {
-		return provider.ChatRun{}, err
-	}
-	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
-		return chat.FindRun(ctx, c, id, sent)
+		return chat.OpeningRun(ctx, c, id)
 	})
 }
 
@@ -163,12 +157,33 @@ func (c *Club) OnAccountOff(space string, f AccountOff) {
 	c.accountOff[space] = f
 }
 
-func (s *Space) turnOff(ctx context.Context, accountID string) (stopped bool, done func(removed, deleteData bool)) {
+// cloudChatKey is the setting that says an account began an assistant conversation in the cloud, ever.
+func cloudChatKey(accountID string) string { return "assistant.cloud.v1." + accountID }
+
+// mayRunInCloud says whether an account may have something running in the cloud. What cannot be read may.
+func (s *Space) mayRunInCloud(ctx context.Context, a store.Account) bool {
+	if !s.hasAssistantChat(a.Provider) {
+		return false
+	}
+	v, _, err := s.store.Setting(ctx, cloudChatKey(a.AccountID))
+	return err != nil || v != ""
+}
+
+// MayRunInCloud is mayRunInCloud for an account id. One that is not there runs nothing that is known.
+func (s *Space) MayRunInCloud(ctx context.Context, accountID string) bool {
+	a, ok, err := s.store.Account(ctx, accountID)
+	return err != nil || ok && s.mayRunInCloud(ctx, a)
+}
+
+// turnOff asks AccountOff. With nobody to ask, only an account that never began a conversation is known to run nothing.
+func (s *Space) turnOff(ctx context.Context, a store.Account) (stopped bool, done func(removed, deleteData bool)) {
+	may := s.mayRunInCloud(ctx, a)
 	s.club.mu.Lock()
 	f := s.club.accountOff[s.name]
 	s.club.mu.Unlock()
 	if f == nil {
-		return true, func(bool, bool) {}
+		return !may, func(bool, bool) {}
 	}
-	return f(ctx, accountID)
+	stopped, done = f(ctx, a.AccountID)
+	return stopped || !may, done
 }

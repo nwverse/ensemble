@@ -16,32 +16,49 @@ import (
 // accountOffTimeout bounds how long pausing, switching off or removing an account waits for its runs to stop.
 const accountOffTimeout = 15 * time.Second
 
+const stopOverdueText = "一天内都没能确认云端已经停下，不再自动尝试。它可能还在运行并消耗用量，请到 Cursor 的网页里停止，名字是「Persona」。"
+
 // accountOffer is a client that says beforehand when an account is about to go.
 type accountOffer interface{ OnAccountOff(core.AccountOff) }
 
-// accountOff is core.AccountOff for the conversations of this Bridge.
+// keepsUnreadLocked says that the file of saved conversations must not be written over: it could not be read, and may
+// name cloud runs that go on. Accounts that have none begin a new file, as they always did. b.mu is held.
+func (b *Bridge) keepsUnreadLocked() bool {
+	return b.loadErr != nil && (len(b.accounts) == 0 || slices.ContainsFunc(b.accounts, func(t accountTarget) bool { return t.account.AssistantChat }))
+}
+
+// accountOff is core.AccountOff for the conversations of this Bridge. What it cannot know has not stopped: it says so
+// when the saved conversations were not read in time, or could not be read.
 func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(removed, deleteData bool)) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountOffTimeout)
 	defer cancel()
+	known := false
 	select {
-	case <-b.loaded: // before, a run that goes on would not be known
+	case <-b.loaded:
+		known = true
 	case <-ctx.Done():
 	}
+	type cut struct {
+		s            *sessionState
+		req          *chatRequest
+		busy, ran    bool
+		tool, asking string
+		items        []Item
+	}
+	var chats []*cut
 	b.mu.Lock()
+	known = known && b.loadErr == nil && !b.forgot
 	if b.off == nil {
 		b.off = map[string]bool{}
 	}
 	b.off[accountID] = true
-	var chats, busy []*sessionState
-	ran := map[*sessionState]bool{}
-	var posting []chan struct{}
 	for _, s := range b.sessions {
 		if s.binding.AccountID != accountID || s.binding.Chat == nil {
 			continue
 		}
-		chats = append(chats, s)
-		if s.status == "working" {
-			busy = append(busy, s)
+		c := &cut{s: s, req: s.req, busy: s.status == "working", ran: s.binding.Chat.open() || s.req != nil}
+		chats = append(chats, c)
+		if c.busy {
 			s.turnEpoch++
 			if s.turnCancel != nil {
 				s.turnCancel()
@@ -49,37 +66,56 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 			}
 			s.status = "idle"
 		}
-		if s.posting != nil {
-			posting = append(posting, s.posting)
-		}
-		ran[s] = s.binding.Chat.open() || s.posting != nil
-		s.binding.Chat.Stopped = s.binding.Chat.open()
+		s.binding.Chat.askStop(b.now())
+		c.items, c.tool, c.asking = b.interruptedLocked(s)
 	}
 	for _, s := range b.closing {
 		if s.binding.AccountID == accountID {
-			chats = append(chats, s)
+			chats = append(chats, &cut{s: s})
 		}
 	}
 	if len(chats) > 0 {
 		_ = b.persistStateLocked()
 	}
 	b.mu.Unlock()
-	for _, s := range busy {
-		b.endLive(s)
-	}
-	for _, p := range posting {
-		select {
-		case <-p:
-		case <-ctx.Done():
+	for _, c := range chats {
+		b.pushNewItems(c.s.binding.SessionID, c.items)
+		if c.busy {
+			b.endLive(c.s)
 		}
 	}
-	stopped := true
-	for _, s := range chats {
-		err := b.stopChat(ctx, s)
+	for _, c := range chats {
+		if c.req != nil {
+			select {
+			case <-c.req.done:
+			case <-ctx.Done():
+			}
+		}
+	}
+	stopped := known
+	for _, c := range chats {
+		err := b.stopChat(ctx, c.s)
 		stopped = stopped && err == nil
-		if err != nil || slices.Contains(busy, s) {
-			b.noteOff(s, ran[s], err == nil)
+		if err == nil && !c.busy {
+			continue
 		}
+		text := ""
+		if c.tool != "" {
+			text = toolMayHaveRun(c.tool)
+		}
+		switch {
+		case errors.Is(err, errUntraceable):
+			text += "账号被暂停或关掉时，没能确认云端已经停下：上一条" + untraceableText + "。它可能还在运行并消耗用量。"
+		case err != nil:
+			text += "账号被暂停或关掉时，没能确认云端已经停下，它可能还在运行并消耗用量。从第一次要求停止起的一天内，Ensemble 会继续尝试停止，也可以到 Cursor 的网页里停止，名字是「Persona」。"
+		case c.asking != "":
+			text += "账号被暂停或关掉时，工具「" + c.asking + "」还在等你确认，没有执行。"
+		case c.ran:
+			text += offStoppedText
+		case c.tool == "":
+			text += "账号被暂停或关掉时，这一轮已经中断，没有再发出新的请求。"
+		}
+		b.noteOff(c.s, text)
 	}
 	b.pushSessions()
 	return stopped, func(removed, deleteData bool) {
@@ -95,28 +131,19 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 			}
 		}
 		b.closing = slices.DeleteFunc(b.closing, func(s *sessionState) bool { return s.binding.AccountID == accountID })
+		if b.opts.AccountID == accountID {
+			b.loadErr = nil // the file is this account's alone, and its owner wants it gone
+		}
 		_ = b.persistStateLocked()
 	}
 }
 
-// noteOff says, where the conversation is read again once the account is back, what became of its run. Not ran: it had
-// ended, and a tool it asked for was being dealt with.
-func (b *Bridge) noteOff(s *sessionState, ran, stopped bool) {
+const offStoppedText = "账号被暂停或关掉时，这次运行已经停止，没有写完。没有自动重发。"
+
+// noteOff says, where the conversation is read again once the account is back, what became of its run.
+func (b *Bridge) noteOff(s *sessionState, text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	text := "账号被暂停或关掉时，这次运行已经停止，没有写完。没有自动重发。"
-	if !ran {
-		text = "账号被暂停或关掉时，它要用的工具还在等你确认，没有执行。"
-	} else if !stopped {
-		text = "账号被暂停或关掉时，没能确认云端已经停下，它可能还在运行并消耗用量。Ensemble 会继续尝试停止，也可以到 Cursor 的网页里停止，名字是「Persona」。"
-	}
-	if c := s.binding.Chat; c.Tool != "" {
-		if ran {
-			text = toolMayHaveRun(c.Tool) + text
-		} else {
-			text = toolMayHaveRun(c.Tool)
-		}
-	}
 	s.turnError, s.turnErrorKind, s.turnErrorCode, s.turnErrorReset = text, "transient", "", nil
 	_ = b.persistStateLocked()
 }
@@ -131,7 +158,6 @@ func (b *Bridge) stopLeftovers(ctx context.Context) {
 			if s.status == "working" {
 				s.status = "idle" // cut off by a crash: it is not followed while the account is off
 			}
-			s.binding.Chat.Stopped = true
 			b.goStoppingLocked(ctx, s)
 		}
 	}
@@ -142,42 +168,62 @@ func (b *Bridge) stopLeftovers(ctx context.Context) {
 	b.waitTurns()
 }
 
+// stopOverdueLocked says whether the day in which a run is tried to be stopped is over. b.mu is held.
+func (b *Bridge) stopOverdueLocked(s *sessionState) bool {
+	since := s.binding.Chat.StopSince
+	return !since.IsZero() && !b.now().Before(since.Add(chatClosingFor))
+}
+
 // goStoppingLocked goes on trying to stop a run its owner wants stopped: that of a conversation that was closed, or of an
 // account that is off. b.mu is held.
 func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 	if b.rootCtx != nil {
 		ctx = b.rootCtx
 	}
+	s.binding.Chat.askStop(b.now())
+	_ = b.persistStateLocked()
 	b.turnWG.Add(1)
 	go func() {
 		defer b.turnWG.Done()
 		for gap := b.opts.PollInterval; ; gap = min(gap*2, chatClosingGap) {
-			err := b.stopChat(ctx, s)
-			var pe *protocol.Error
-			if errors.Is(err, errNoChats) || errors.As(err, &pe) {
-				return // kept for a start that can, or the account is gone
-			}
 			b.mu.Lock()
-			// Gone with a run that was known to be there: its owner deleted it.
-			gone := provider.CodeOf(err) == provider.CodeChatGone && s.binding.Chat.Awaiting
-			late := b.now().Sub(s.binding.UpdatedAt) > chatClosingFor
+			overdue, closed := b.stopOverdueLocked(s), s.binding.Chat.Closed
 			b.mu.Unlock()
-			if err == nil || gone || late {
-				if err != nil {
-					b.log.Warn("a cloud conversation was not confirmed to have stopped", "account", s.binding.AccountID, "code", provider.CodeOf(err))
-				}
-				if !s.binding.Chat.Closed && !late {
-					b.noteOff(s, true, true)
+			var err error
+			text := stopOverdueText
+			if !overdue {
+				err = b.stopChat(ctx, s)
+				var pe *protocol.Error
+				if errors.Is(err, errNoChats) || errors.Is(err, errUntraceable) || errors.As(err, &pe) {
+					return // kept: for a start that can, or as what is not confirmed; or the account is gone
 				}
 				b.mu.Lock()
-				b.closing = slices.DeleteFunc(b.closing, func(x *sessionState) bool { return x == s })
-				_ = b.persistStateLocked()
+				gone := provider.CodeOf(err) == provider.CodeChatGone && s.binding.Chat.Awaiting
 				b.mu.Unlock()
+				switch {
+				case err == nil:
+					text = offStoppedText
+				case gone:
+					text = "没能确认云端已经停下：这个云端对话在 Cursor 那边已经归档或删除，没法再停止它。"
+				default:
+					if !sleep(ctx, gap) {
+						return
+					}
+					continue
+				}
+			}
+			if overdue || err != nil {
+				b.log.Warn("a cloud conversation was not confirmed to have stopped", "account", s.binding.AccountID, "overdue", overdue, "code", provider.CodeOf(err))
+			}
+			if !closed {
+				b.noteOff(s, text)
 				return
 			}
-			if !sleep(ctx, gap) {
-				return
-			}
+			b.mu.Lock()
+			b.closing = slices.DeleteFunc(b.closing, func(x *sessionState) bool { return x == s })
+			_ = b.persistStateLocked()
+			b.mu.Unlock()
+			return
 		}
 	}()
 }

@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,11 +41,11 @@ type ChatBinding struct {
 	Awaiting bool `json:"awaiting,omitempty"`
 	// Unsure is the request that got no answer: chatStarting or chatSending, "" for none.
 	Unsure string `json:"unsure,omitempty"`
-	// UnsureMsg is that request's client_msg_id, "" for a tool's result. Before is the newest run there was when it went
-	// out, and Until when, in the service's time, its own run must have begun (provider.ChatSent).
-	UnsureMsg string    `json:"unsure_msg,omitempty"`
-	Before    string    `json:"before,omitempty"`
-	Until     time.Time `json:"until,omitzero"`
+	// UnsureMsg is that request's client_msg_id, "" for a tool's result.
+	UnsureMsg string `json:"unsure_msg,omitempty"`
+	// Req names the request all of the above is about. What a request writes back, takes back or stops is its own only
+	// while this is still its name.
+	Req string `json:"req,omitempty"`
 	// Tool is a tool that was started and whose result did not reach the service yet: it may have done its work.
 	Tool string `json:"tool,omitempty"`
 	// Posted are the client_msg_ids of the last messages that went out, or may have. Lost are those of them that nothing
@@ -55,6 +56,8 @@ type ChatBinding struct {
 	// is kept only until its run is known to have stopped.
 	Stopped bool `json:"stopped,omitempty"`
 	Closed  bool `json:"closed,omitempty"`
+	// StopSince is when stopping what is open now was first asked for. Trying ends a day after it (chatClosingFor).
+	StopSince time.Time `json:"stop_since,omitzero"`
 	// How the last turn failed, "" when it did not.
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"error_kind,omitempty"`
@@ -64,6 +67,24 @@ type ChatBinding struct {
 // open says whether something may be running, or waits to be read, at the service.
 func (c *ChatBinding) open() bool {
 	return c != nil && c.ID != "" && (c.Awaiting || c.Unsure != "")
+}
+
+// askStop notes that what is open is to be stopped. Asking again does not begin the time anew.
+func (c *ChatBinding) askStop(now time.Time) {
+	c.Stopped = c.open()
+	if !c.Stopped {
+		c.StopSince = time.Time{}
+	} else if c.StopSince.IsZero() {
+		c.StopSince = now.UTC()
+	}
+}
+
+func (c *ChatBinding) endStop() { c.Stopped, c.StopSince = false, time.Time{} }
+
+// restore takes back what a request that was refused had written over.
+func (c *ChatBinding) restore(b ChatBinding) {
+	c.ID, c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Req = b.ID, b.RunID, b.Awaiting, b.Unsure, b.UnsureMsg, b.Req
+	c.Tool, c.Posted, c.Lost, c.Stopped, c.StopSince = b.Tool, b.Posted, b.Lost, b.Stopped, b.StopSince
 }
 
 type stateEnvelope struct {
@@ -87,7 +108,7 @@ func loadState(path string) ([]SessionBinding, error) {
 		return nil, err
 	}
 	if env.Version != stateFileVersion {
-		return nil, nil
+		return nil, fmt.Errorf("runtime state of version %d", env.Version)
 	}
 	return env.Bindings, nil
 }

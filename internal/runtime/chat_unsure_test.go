@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,12 +24,11 @@ func (c *cloudEnv) lose(f cursortest.Fault) {
 // holdPost makes the next write wait at the server. arrived says it is there; release lets it go on with f.
 func (c *cloudEnv) holdPost(f cursortest.Fault) (arrived <-chan struct{}, release func()) {
 	at, free := make(chan struct{}), make(chan struct{})
-	held := false
+	var held atomic.Bool
 	c.srv.Fault(func(q cursortest.Request) cursortest.Fault {
-		if held || strings.HasSuffix(q.Path, "/cancel") {
+		if strings.HasSuffix(q.Path, "/cancel") || held.Swap(true) {
 			return cursortest.Fault{}
 		}
-		held = true
 		close(at)
 		<-free
 		return f
@@ -190,7 +190,7 @@ func TestCloudOrderlyExitWhileSending(t *testing.T) {
 				c.restart(func() { release(); c.srv.Fault(nil) })
 				eventually(t, "the write", func() bool { return len(c.srv.Posts()) == want })
 				switch {
-				case arrives:
+				case arrives && what == "first": // a further message's run cannot be told from its owner's
 					c.srv.Latest().End("FINISHED", "read on")
 					c.answered("read on")
 				case what == "tool result":
@@ -372,7 +372,7 @@ func TestCloudPausedAccountSendsNothing(t *testing.T) {
 	if _, err := dc.StartAssistantChat(t.Context(), c.acct.AccountID, "bc-00000000-0000-0000-0000-000000000001", chatText("x")); err == nil || !strings.Contains(err.Error(), "paused") {
 		t.Errorf("start: %v", err)
 	}
-	if _, err := dc.SendAssistantChat(t.Context(), c.acct.AccountID, id, provider.ChatSent{}, chatText("x")); err == nil || !strings.Contains(err.Error(), "paused") {
+	if _, err := dc.SendAssistantChat(t.Context(), c.acct.AccountID, id, chatText("x")); err == nil || !strings.Contains(err.Error(), "paused") {
 		t.Errorf("send: %v", err)
 	}
 	c.writes(1)

@@ -43,6 +43,8 @@ type Fault struct {
 	Lose   bool   // it is done, and the connection ends before the answer
 	Drop   bool   // it is not done, and the connection ends
 	Hide   bool   // reads find no agent from now on, as after Hide
+	// Hold: it is done, and its answer, or with Lose the lost connection, waits until this is closed.
+	Hold <-chan struct{}
 }
 
 type event struct{ id, name, data string }
@@ -120,7 +122,7 @@ func (s *Server) set(f func()) {
 	s.changed.Broadcast()
 }
 
-// Fault decides, per write, what goes wrong.
+// Fault decides, per write, what goes wrong. f may block: other requests go on meanwhile.
 func (s *Server) Fault(f func(Request) Fault) { s.set(func() { s.fault = f }) }
 
 // Auto answers every prompt at once. "" leaves the run going.
@@ -267,8 +269,10 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 		_ = json.Unmarshal(raw, &req.Body)
 		s.posts = append(s.posts, req)
 		var f Fault
-		if s.fault != nil {
-			f = s.fault(req)
+		if fault := s.fault; fault != nil {
+			s.mu.Unlock()
+			f = fault(req)
+			s.mu.Lock()
 		}
 		s.hidden = s.hidden || f.Hide
 		if f.Drop {
@@ -278,7 +282,7 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 			fail(w, f.Status, f.Code)
 			return
 		}
-		s.write(w, parts, req, f.Lose)
+		s.write(w, parts, req, f)
 		return
 	}
 	s.reads = append(s.reads, q.URL.Path)
@@ -315,9 +319,14 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 	}
 }
 
-func (s *Server) write(w http.ResponseWriter, parts []string, req Request, lose bool) {
+func (s *Server) write(w http.ResponseWriter, parts []string, req Request, f Fault) {
 	answer := func(status int, body string) {
-		if lose {
+		if f.Hold != nil {
+			s.mu.Unlock()
+			<-f.Hold
+			s.mu.Lock()
+		}
+		if f.Lose {
 			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(status)

@@ -437,7 +437,7 @@ func TestCloudRestartWithAnUnansweredRequest(t *testing.T) {
 			}
 			c.restart(func() { c.srv.Hide(false) })
 			switch {
-			case arrived:
+			case arrived && first: // a further message's run cannot be told from its owner's
 				c.srv.Latest().End("FINISHED", "found")
 				c.answered("found")
 			case first:
@@ -638,7 +638,7 @@ func TestCloudAgentDeleted(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	c.failed("归档或删除")
-	c.writes(1)
+	c.writes(2) // refused by the service: its newest run is not read first, as that may be its owner's
 }
 
 type noChats struct{ ClubClient }

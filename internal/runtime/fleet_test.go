@@ -144,6 +144,7 @@ type fleetEnv struct {
 	space *core.Space
 	node  *multiNode
 	opts  Options
+	fleet *Fleet // the one that runs
 	stop  func()
 }
 
@@ -166,7 +167,9 @@ func newFleetEnv(t *testing.T, providers ...provider.Adapter) *fleetEnv {
 func (e *fleetEnv) run() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); _ = NewFleet(e.opts).Run(ctx) }()
+	f := NewFleet(e.opts)
+	e.fleet = f
+	go func() { defer close(done); _ = f.Run(ctx) }()
 	var once sync.Once
 	e.stop = func() { once.Do(func() { cancel(); <-done }) }
 	e.t.Cleanup(e.stop)
@@ -270,9 +273,10 @@ func TestFleetGivesEveryAccountItsOwnConnection(t *testing.T) {
 
 	e.set(d, false)
 	eventually(t, "Dot to disconnect", func() bool { return e.node.get(func() bool { return len(e.node.peers) == 1 }) })
-	if keys, _ := e.space.AssistantSessionKeys(context.Background()); len(keys) != 1 {
-		t.Fatalf("backing chats after switching Dot off = %v", keys)
-	}
+	eventually(t, "Dot's chat to be left out", func() bool { // the step after the disconnect
+		keys, err := e.space.AssistantSessionKeys(context.Background())
+		return err == nil && len(keys) == 1
+	})
 }
 
 // A tool call in a reply runs only after the owner's Allow, once per call.

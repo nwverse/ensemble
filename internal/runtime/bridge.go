@@ -92,11 +92,15 @@ type sessionState struct {
 	pendingOutboxID string
 	sentIDs         map[string]sentRecord
 
-	resume   bool          // a chat turn cut off by a restart, to be followed again
-	posting  chan struct{} // closed when the chat request on its way is dealt with, nil when there is none
-	askClose bool          // closing was refused once, because the run could not be stopped
-	liveText string        // of a chat turn: written so far
-	liveSent bool          // liveText is on Persona's screen
+	resume   bool         // a chat turn cut off by a restart, to be followed again
+	req      *chatRequest // the chat request on its way, until it and a Stop that met it are dealt with
+	stopping int          // Stops being carried out
+	asking   string       // the tool whose card is open
+	noted    bool         // what Tool says is in the conversation, but that was not saved
+	missed   string       // the request (ChatBinding.Req) that was said to have left no trace
+	askClose bool         // closing was refused once, because the run could not be stopped
+	liveText string       // of a chat turn: written so far
+	liveSent bool         // liveText is on Persona's screen
 }
 
 type toolCapableClient interface {
@@ -120,6 +124,8 @@ type Bridge struct {
 	sessions     map[string]*sessionState
 	closing      []*sessionState // closed chats whose run is not known to have stopped (chat.go)
 	loaded       chan struct{}   // closed once what was saved is read
+	loadErr      error           // what was saved cannot be read, and is not written over (chat_off.go)
+	forgot       bool            // nothing was saved, though the account began cloud conversations before
 	off          map[string]bool // accounts about to be switched off: nothing more is sent (chat_off.go)
 	turnWG       sync.WaitGroup
 }
@@ -224,16 +230,21 @@ func (b *Bridge) waitTurns() {
 func (b *Bridge) loadPersistedState(ctx context.Context) error {
 	defer close(b.loaded)
 	bindings, err := loadState(b.opts.StatePath)
-	if err != nil {
-		return err
+	if err == nil && bindings == nil && b.opts.sharedStatePath != "" {
+		bindings, err = loadState(b.opts.sharedStatePath)
 	}
-	if bindings == nil && b.opts.sharedStatePath != "" {
-		if bindings, err = loadState(b.opts.sharedStatePath); err != nil {
-			return err
-		}
+	forgot := false
+	if m, ok := b.opts.Client.(interface {
+		MayRunInCloud(ctx context.Context, accountID string) bool
+	}); ok && err == nil && bindings == nil && b.opts.AccountID != "" {
+		forgot = m.MayRunInCloud(ctx, b.opts.AccountID)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.loadErr, b.forgot = err, forgot
+	if err != nil {
+		return err
+	}
 	for _, sb := range bindings {
 		if !ValidRuntimeSessionID(sb.SessionID) || b.opts.AccountID != "" && sb.AccountID != b.opts.AccountID {
 			continue
@@ -262,7 +273,7 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 		// was not being waited for does not matter: an orderly exit ends the turn before it is saved.
 		if s.resume = c.open(); s.resume && !c.Stopped {
 			s.status = "working"
-		} else if c != nil && sb.Working && c.Tool != "" {
+		} else if c != nil && c.Tool != "" {
 			s.turnError, s.turnErrorKind = toolMayHaveRun(c.Tool), "transient"
 		} else if c != nil && sb.Working {
 			s.turnError, s.turnErrorKind = "Ensemble 重启时它要用的工具还在等你确认，没有执行。需要的话请再说一次。", "transient"
@@ -291,6 +302,9 @@ func (b *Bridge) persistStateLocked() error {
 	}
 	for _, s := range b.closing {
 		bindings = append(bindings, s.binding)
+	}
+	if b.keepsUnreadLocked() {
+		return errStateUnread
 	}
 	path := b.opts.StatePath
 	// Best effort write; avoid blocking long while holding locks by copying slice first.

@@ -26,9 +26,8 @@ import (
 type chatClient interface {
 	NewAssistantChatID(ctx context.Context, accountID string) (id, sessionKey string, err error)
 	StartAssistantChat(ctx context.Context, accountID, id string, m provider.ChatMessage) (provider.ChatRun, error)
-	SendAssistantChat(ctx context.Context, accountID, id string, sent provider.ChatSent, m provider.ChatMessage) (provider.ChatRun, error)
-	LatestAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error)
-	FindAssistantRun(ctx context.Context, accountID, id string, sent provider.ChatSent) (provider.ChatRun, error)
+	SendAssistantChat(ctx context.Context, accountID, id string, m provider.ChatMessage) (provider.ChatRun, error)
+	OpeningAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error)
 	ReadAssistantRun(ctx context.Context, accountID, id, runID string) (provider.ChatRun, error)
 	WatchAssistantRun(ctx context.Context, accountID, id, runID string, text func(string)) (provider.ChatRun, error)
 	CancelAssistantRun(ctx context.Context, accountID, id, runID string) error
@@ -46,10 +45,7 @@ const (
 	// Lost ids are never dropped, or the message could go out a second time. A conversation with this many takes no more.
 	maxLostIDs      = 200
 	chatStopTimeout = 30 * time.Second
-	// How long after the newest run was read a message's own run can begin: the request's timeout, and a little more.
-	chatClaimFor       = 30 * time.Second
-	chatClaimForImages = 130 * time.Second
-	chatLookTries      = 5 // after a restart, while the service cannot be reached
+	chatLookTries   = 5 // after a restart, while the service cannot be reached
 
 	// A closed conversation whose run could not be stopped is tried again, less and less often, this long.
 	chatClosingFor = 24 * time.Hour
@@ -62,7 +58,13 @@ var (
 	notDelivered     = json.RawMessage(`{"delivered":"none"}`)
 	unknownDelivered = json.RawMessage(`{"delivered":"unknown"}`)
 	errChatStopped   = errors.New("stopped")
-	errNoChats       = errors.New("现在的启动方式用不了 Cursor Cloud 对话，什么都没有发出去。请通过 Persona 里的 Ensemble 扩展使用，或用 runtime -standalone 启动。")
+	errNotPosted     = errors.New("stopped before it went out")
+	// errUntraceable: a further message or a tool's result got no answer. Which run is its own cannot be known, so none
+	// is stopped or read for it.
+	errUntraceable = errors.New("no run can be told to be this request's")
+	errNotSaved    = errors.New("对话状态存不下来，所以没有发。请检查那台电脑的磁盘空间。")
+	errStateUnread = errors.New("以前的对话状态读不出来。为免漏掉还在运行的云端对话，没有覆盖它，也没有发出新的消息。请检查那台电脑上 Ensemble 数据目录里的 runtime-state 文件。")
+	errNoChats     = errors.New("现在的启动方式用不了 Cursor Cloud 对话，什么都没有发出去。请通过 Persona 里的 Ensemble 扩展使用，或用 runtime -standalone 启动。")
 )
 
 // chats is the client as one that holds cloud conversations. Saved ones may meet a client that cannot, when Ensemble is
@@ -136,8 +138,10 @@ func (b *Bridge) handleChatSend(ctx context.Context, p chatSend) (any, error) {
 	c := s.binding.Chat
 	again := p.msgID != "" && (slices.Contains(c.Posted, p.msgID) || slices.Contains(c.Lost, p.msgID) || c.Unsure != "" && c.UnsureMsg == p.msgID)
 	unsure := c.Unsure != "" && c.UnsureMsg == p.msgID
+	// Also after Stop: until the request it met, and the stop itself, are dealt with, nothing new begins.
+	pending := s.status == "working" || s.req != nil || s.stopping > 0
 	switch {
-	case again && (slices.Contains(c.Lost, p.msgID) || unsure && s.status == "working"):
+	case again && (slices.Contains(c.Lost, p.msgID) || unsure && pending):
 		b.mu.Unlock()
 		_, _, text := chatFailure(&provider.Error{Code: provider.CodeSendUnconfirmed})
 		return nil, &RPCError{Code: "send_unconfirmed", Message: text, Data: unknownDelivered}
@@ -149,9 +153,13 @@ func (b *Bridge) handleChatSend(ctx context.Context, p chatSend) (any, error) {
 		b.mu.Unlock()
 		return nil, &RPCError{Code: "echo_unconfirmed", Message: "no unconfirmed send record found"}
 	}
-	if s.status == "working" {
+	if pending {
 		b.mu.Unlock()
 		return nil, busyError()
+	}
+	if b.off[s.binding.AccountID] {
+		b.mu.Unlock()
+		return nil, &RPCError{Code: "send_failed", Message: "这个账号正在暂停或关掉，这条没有发出去。", Data: notDelivered}
 	}
 	base := b.rootCtx
 	if base == nil {
@@ -186,25 +194,40 @@ func (b *Bridge) handleChatSend(ctx context.Context, p chatSend) (any, error) {
 		cancel()
 		return nil, b.refuseChat(ctx, s, epoch, &provider.Error{Code: provider.CodeSendUnconfirmed}, true)
 	case out == lookMissing:
-		b.addNotice(s, epoch, b.missingText(s, "上一条消息"))
+		b.noteMissing(s, epoch)
 	}
 
 	b.mu.Lock()
 	if s.turnEpoch != epoch {
 		b.mu.Unlock()
 		cancel()
-		return map[string]any{"ok": true}, nil
+		return nil, stoppedUnsent()
+	}
+	noted, saved := b.noteToolLocked(s)
+	if !saved {
+		err := b.notSavedLocked()
+		b.mu.Unlock()
+		cancel()
+		b.pushNewItems(p.sessionID, noted)
+		return nil, b.refuseChat(ctx, s, epoch, err, false)
 	}
 	item := b.appendItemLocked(s, "user", "text", shown, p.msgID, "", "", nil, false)
 	first := !s.binding.BootstrapSent
 	b.mu.Unlock()
-	b.pushNewItems(p.sessionID, []Item{item})
+	b.pushNewItems(p.sessionID, append(noted, item))
 
 	outbound, offered := b.outboundText(ctx, p.sessionID, p.context, text, p.assistant, p.readOnly, first)
 	runID, err := b.postChat(ctx, s, epoch, p.msgID, provider.ChatMessage{Text: outbound, Images: images, ReadOnly: p.readOnly})
 	if errors.Is(err, errChatStopped) {
 		cancel()
-		return map[string]any{"ok": true}, nil
+		switch code := provider.CodeOf(err); {
+		case err == errChatStopped:
+			return map[string]any{"ok": true}, nil
+		case code == provider.CodeStartUnconfirmed, code == provider.CodeSendUnconfirmed:
+			_, _, text := chatFailure(err)
+			return nil, &RPCError{Code: "send_unconfirmed", Message: text, Data: unknownDelivered}
+		}
+		return nil, stoppedUnsent()
 	}
 	if err != nil {
 		cancel()
@@ -215,7 +238,11 @@ func (b *Bridge) handleChatSend(ctx context.Context, p chatSend) (any, error) {
 }
 
 func busyError() *RPCError {
-	return &RPCError{Code: "busy", Message: "它还在写上一条的回复。等它写完，或者先按停止，再发这条。这条没有发出去。", Data: notDelivered}
+	return &RPCError{Code: "busy", Message: "它还在写上一条的回复，或者上一条还没停好。等它写完，或者先按停止、稍等一下，再发这条。这条没有发出去。", Data: notDelivered}
+}
+
+func stoppedUnsent() *RPCError {
+	return &RPCError{Code: "send_failed", Message: "你按了停止，这条没有发出去。", Data: notDelivered}
 }
 
 // refuseChat ends a turn whose message did not go out, or may have, and is the answer to Persona. sent: the message is
@@ -250,13 +277,16 @@ const (
 var errChatUnresolved = errors.New("unresolved")
 
 // lookForRun settles what an earlier turn left open, by reading only. A run that is known is read itself: the newest may
-// be one its owner started in Cursor. What left no trace stays as it is, to be looked for again.
+// be one its owner started in Cursor. A further message that got no answer has none that can be told to be its own.
 func (b *Bridge) lookForRun(ctx context.Context, s *sessionState, epoch uint64) (lookOutcome, provider.ChatRun, error) {
 	b.mu.Lock()
 	c, acct := *s.binding.Chat, s.binding.AccountID
 	b.mu.Unlock()
 	if !c.open() {
 		return lookNothing, provider.ChatRun{}, nil
+	}
+	if c.Unsure == chatSending {
+		return lookMissing, provider.ChatRun{}, nil
 	}
 	cc, err := b.chats()
 	if err != nil {
@@ -266,12 +296,9 @@ func (b *Bridge) lookForRun(ctx context.Context, s *sessionState, epoch uint64) 
 	if c.Awaiting {
 		run, err = cc.ReadAssistantRun(ctx, acct, c.ID, c.RunID)
 	} else {
-		run, err = cc.FindAssistantRun(ctx, acct, c.ID, c.sent())
+		run, err = cc.OpeningAssistantRun(ctx, acct, c.ID)
 	}
 	if err != nil {
-		if c.Unsure == chatSending && provider.CodeOf(err) == provider.CodeSendUnconfirmed {
-			return lookMissing, run, nil
-		}
 		if c.Unsure == chatStarting && provider.CodeOf(err) != provider.CodeAuthFailed {
 			err = fmt.Errorf("%w: %w", errChatUnresolved, err)
 		}
@@ -282,8 +309,9 @@ func (b *Bridge) lookForRun(ctx context.Context, s *sessionState, epoch uint64) 
 		out = lookFollow
 	}
 	b.mu.Lock()
-	if s.turnEpoch == epoch {
+	if s.turnEpoch == epoch && s.binding.Chat.Req == c.Req {
 		s.binding.Chat.foundRun(run)
+		s.binding.Chat.endStop() // it is followed again
 		s.binding.BootstrapSent = true
 		_ = b.persistStateLocked()
 	}
@@ -299,25 +327,78 @@ func (b *Bridge) lookForRun(ctx context.Context, s *sessionState, epoch uint64) 
 
 // foundRun notes the run an open request or turn turned out to be.
 func (c *ChatBinding) foundRun(run provider.ChatRun) {
-	c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Stopped, c.Tool = run.ID, run.Active, "", "", false, ""
-}
-
-func (c *ChatBinding) sent() provider.ChatSent {
-	return provider.ChatSent{After: c.Before, Until: c.Until}
+	c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Tool = run.ID, run.Active, "", "", ""
 }
 
 func toolMayHaveRun(name string) string {
 	return "工具「" + name + "」可能已经执行，但结果没能确认发给它。请先核对有没有生效，不要直接让它重做。没有自动重发。"
 }
 
+const untraceableText = "没有收到答复，认不出它对应 Cursor 里的哪次运行，所以没有显示、也没有停止那边的任何运行。请到 Cursor 里查看，名字是「Persona」。没有重发"
+
 // missingText says that a request left no trace. what is what the request was.
 func (b *Bridge) missingText(s *sessionState, what string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if c := s.binding.Chat; c.Tool != "" {
-		return toolMayHaveRun(c.Tool)
+		return toolMayHaveRun(c.Tool) + "这个结果" + untraceableText + "。"
 	}
-	return what + "查不到送达记录，没有重发。需要的话请再说一次。"
+	return what + untraceableText + "，需要的话请再说一次。"
+}
+
+// noteMissing says it in the conversation, once for each request.
+func (b *Bridge) noteMissing(s *sessionState, epoch uint64) {
+	b.mu.Lock()
+	c, what := s.binding.Chat, "上一条消息"
+	said := s.missed == c.Req
+	s.missed = c.Req
+	if c.UnsureMsg == "" {
+		what = "工具的结果"
+	}
+	b.mu.Unlock()
+	if !said {
+		b.addNotice(s, epoch, what+untraceableText+"。")
+	}
+}
+
+// noteToolLocked puts into the conversation that a tool which had started may have done its work, and forgets the tool
+// only once that is saved. saved is false when it is not. b.mu is held.
+func (b *Bridge) noteToolLocked(s *sessionState) (items []Item, saved bool) {
+	c := s.binding.Chat
+	if c.Tool == "" {
+		return nil, true
+	}
+	if !s.noted {
+		items = []Item{b.appendItemLocked(s, "assistant", "notice", toolMayHaveRun(c.Tool), "", "", "", nil, false)}
+		s.noted = true
+	}
+	tool := c.Tool
+	c.Tool = ""
+	if b.persistStateLocked() != nil {
+		c.Tool = tool
+		return items, false
+	}
+	s.noted = false
+	return items, true
+}
+
+// interruptedLocked says what a turn that is cut off now was doing with a tool: one that started may have done its work,
+// one whose card is open did nothing. b.mu is held.
+func (b *Bridge) interruptedLocked(s *sessionState) (items []Item, tool, asking string) {
+	tool, asking = s.binding.Chat.Tool, s.asking
+	s.asking = ""
+	items, _ = b.noteToolLocked(s)
+	if asking != "" {
+		items = append(items, b.appendItemLocked(s, "assistant", "notice", "已停止：工具「"+asking+"」还在等你确认，没有执行。", "", "", "", nil, false))
+	}
+	return items, tool, asking
+}
+
+func (b *Bridge) notSavedLocked() error {
+	if b.keepsUnreadLocked() {
+		return errStateUnread
+	}
+	return errNotSaved
 }
 
 func keepLast(ids []string, id string) []string {
@@ -328,8 +409,14 @@ func keepLast(ids []string, id string) []string {
 	return ids[max(0, len(ids)-maxPostedIDs):]
 }
 
+// chatRequest is one request that sends something, while it is on its way. id is ChatBinding.Req.
+type chatRequest struct {
+	id   string
+	done chan struct{}
+}
+
 // postChat makes the one request that sends a message, opening the conversation when there is none. When the turn was
-// stopped meanwhile, the run it started is stopped too.
+// stopped meanwhile, the run it started is stopped too, and only then may another request begin.
 func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, msgID string, m provider.ChatMessage) (string, error) {
 	cc, err := b.chats()
 	if err != nil {
@@ -342,30 +429,17 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 	}
 	acct, id := s.binding.AccountID, s.binding.Chat.ID
 	b.mu.Unlock()
-	starting, key, newest, until := id == "", "", "", time.Time{}
+	starting, key := id == "", ""
 	if starting {
 		if id, key, err = cc.NewAssistantChatID(ctx, acct); err != nil {
 			return "", err
 		}
-	} else {
-		// The owner may have used the agent in Cursor since: only a run newer than this one can be this message's.
-		run, err := cc.LatestAssistantRun(ctx, acct, id)
-		if err != nil {
-			return "", err
-		}
-		if run.Active {
-			return "", &provider.Error{Code: provider.CodeChatBusy}
-		}
-		newest, until = run.ID, run.SeenAt.Add(chatClaimFor)
-		if len(m.Images) > 0 {
-			until = run.SeenAt.Add(chatClaimForImages)
-		}
 	}
 
 	b.mu.Lock()
-	if s.turnEpoch != epoch {
+	if s.turnEpoch != epoch || s.req != nil {
 		b.mu.Unlock()
-		return "", errChatStopped
+		return "", fmt.Errorf("%w: %w", errChatStopped, errNotPosted)
 	}
 	if b.off[acct] {
 		b.mu.Unlock()
@@ -380,21 +454,21 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 	if c.Unsure != "" && c.UnsureMsg != "" && !slices.Contains(c.Lost, c.UnsureMsg) {
 		c.Lost = append(slices.Clone(c.Lost), c.UnsureMsg)
 	}
-	c.Unsure, c.UnsureMsg, c.Before, c.Until, c.Stopped = chatSending, msgID, newest, until, false
-	if msgID != "" {
-		c.Tool = "" // its owner went on
-	}
+	req := &chatRequest{id: randomUUID(), done: make(chan struct{})}
+	c.Unsure, c.UnsureMsg, c.Req, c.Awaiting = chatSending, msgID, req.id, false
+	c.endStop()
 	if starting {
 		c.ID, c.Unsure, s.binding.SessionKey = id, chatStarting, key
 	}
 	c.Posted = keepLast(c.Posted, msgID)
-	if err := b.persistStateLocked(); err != nil {
-		*c, s.binding.SessionKey = before, beforeKey
+	if b.persistStateLocked() != nil {
+		c.restore(before)
+		s.binding.SessionKey = beforeKey
+		err := b.notSavedLocked()
 		b.mu.Unlock()
-		return "", errors.New("对话状态存不下来，所以没有发。请检查那台电脑的磁盘空间。")
+		return "", err
 	}
-	posting := make(chan struct{})
-	s.posting = posting
+	s.req = req
 	b.mu.Unlock()
 
 	var run provider.ChatRun
@@ -402,46 +476,61 @@ func (b *Bridge) postChat(ctx context.Context, s *sessionState, epoch uint64, ms
 		b.syncAssistantSessionsBestEffort(ctx) // before it exists: it is never offered as an ordinary session
 		run, err = cc.StartAssistantChat(ctx, acct, id, m)
 	} else {
-		run, err = cc.SendAssistantChat(ctx, acct, id, provider.ChatSent{After: newest, Until: until}, m)
+		run, err = cc.SendAssistantChat(ctx, acct, id, m)
 	}
 
 	b.mu.Lock()
-	switch provider.CodeOf(err) {
-	case provider.CodeStartUnconfirmed, provider.CodeSendUnconfirmed:
-	default:
-		if err != nil {
-			*c, s.binding.SessionKey = before, beforeKey
-			break
-		}
-		c.foundRun(run)
-		c.Awaiting = true // also when it ended already: its answer was not shown
-		s.binding.BootstrapSent = true
-	}
 	stopped := s.turnEpoch != epoch
-	c.Stopped = stopped && c.open()
-	_ = b.persistStateLocked()
+	// Not when a close or an account going away found the run by itself meanwhile, or the state is another request's.
+	mine := c.Req == req.id && c.Unsure != ""
+	if mine {
+		switch code := provider.CodeOf(err); {
+		case err == nil:
+			c.foundRun(run)
+			c.Awaiting = true // also when it ended already: its answer was not shown
+			s.binding.BootstrapSent = true
+		case code == provider.CodeStartUnconfirmed, code == provider.CodeSendUnconfirmed:
+		default:
+			c.restore(before)
+			s.binding.SessionKey = beforeKey
+		}
+		if stopped {
+			c.askStop(b.now())
+		}
+		_ = b.persistStateLocked()
+	}
 	if !stopped {
-		// Under the same lock as the look at whether it was stopped: Stop leaves the run to this only while it is marked.
-		s.posting = nil
-		close(posting)
+		b.endRequestLocked(s, req) // under the same lock as the look at whether it was stopped
 	}
 	b.mu.Unlock()
 	if starting && err != nil {
 		b.syncAssistantSessionsBestEffort(ctx)
 	}
-	if stopped {
-		b.saidStop(ctx, s)
-		b.mu.Lock()
-		s.posting = nil
-		close(posting)
-		b.mu.Unlock()
-		return "", errChatStopped
+	if !stopped {
+		return run.ID, err
 	}
-	return run.ID, err
+	if mine {
+		b.saidStop(ctx, s)
+	}
+	b.mu.Lock()
+	b.endRequestLocked(s, req)
+	b.mu.Unlock()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errChatStopped, err)
+	}
+	return "", errChatStopped
 }
 
-// stopChat makes sure that nothing Persona sent is running in the cloud. nil: nothing is. A request that got no answer
-// is looked for first, by reading; one that cannot be found may be running, so that is an error.
+func (b *Bridge) endRequestLocked(s *sessionState, req *chatRequest) {
+	if s.req == req {
+		s.req = nil
+	}
+	close(req.done)
+}
+
+// stopChat makes sure that nothing Persona sent is running in the cloud. nil: nothing is. The run of a start that got no
+// answer is looked for first, by reading. That of a further message cannot be told from its owner's, so it is an error
+// and nothing is touched.
 func (b *Bridge) stopChat(ctx context.Context, s *sessionState) error {
 	b.mu.Lock()
 	c, now, acct := s.binding.Chat, *s.binding.Chat, s.binding.AccountID
@@ -449,20 +538,25 @@ func (b *Bridge) stopChat(ctx context.Context, s *sessionState) error {
 	if !now.open() {
 		return nil
 	}
+	if now.Unsure == chatSending {
+		return errUntraceable
+	}
 	cc, err := b.chats()
 	if err != nil {
 		return err
 	}
 	if now.Unsure != "" {
-		run, err := cc.FindAssistantRun(ctx, acct, now.ID, now.sent())
+		run, err := cc.OpeningAssistantRun(ctx, acct, now.ID)
 		if err != nil {
 			return err
 		}
 		b.mu.Lock()
-		if c.Unsure == now.Unsure && c.Before == now.Before {
+		if c.Req == now.Req && c.Unsure != "" {
 			c.foundRun(run)
 			c.Awaiting = true // also when it ended already: its answer was not shown
-			c.Stopped = run.Active
+			if !run.Active {
+				c.endStop()
+			}
 			_ = b.persistStateLocked()
 		}
 		b.mu.Unlock()
@@ -475,11 +569,12 @@ func (b *Bridge) stopChat(ctx context.Context, s *sessionState) error {
 		return err
 	}
 	b.mu.Lock()
-	if c.RunID == now.RunID {
-		c.Awaiting, c.Stopped = false, false
+	defer b.mu.Unlock()
+	if c.Req == now.Req && c.RunID == now.RunID && c.Unsure == "" {
+		c.Awaiting = false
+		c.endStop()
 		_ = b.persistStateLocked()
 	}
-	b.mu.Unlock()
 	return nil
 }
 
@@ -491,10 +586,15 @@ func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 func (b *Bridge) saidStop(ctx context.Context, s *sessionState) bool {
 	ctx, cancel := stopContext(ctx)
 	defer cancel()
-	if b.stopChat(ctx, s) == nil {
+	err := b.stopChat(ctx, s)
+	if err == nil {
 		return true
 	}
-	b.addNotice(s, b.sessionEpoch(s), "没能确认云端已经停下，它可能还在运行并消耗用量。可以再按一次停止，或者到 Cursor 的网页里看一下，名字是「Persona」。")
+	text := "没能确认云端已经停下，它可能还在运行并消耗用量。可以再按一次停止，或者到 Cursor 的网页里看一下，名字是「Persona」。"
+	if errors.Is(err, errUntraceable) {
+		text = "没能确认云端已经停下。上一条" + untraceableText + "。它可能还在运行并消耗用量。"
+	}
+	b.addNotice(s, b.sessionEpoch(s), text)
 	b.mu.Lock()
 	_ = b.persistStateLocked()
 	b.mu.Unlock()
@@ -511,36 +611,50 @@ func (b *Bridge) handleChatClose(ctx context.Context, sessionID string) (any, er
 		return map[string]any{"ok": true}, nil
 	}
 	s.turnEpoch++
-	cancel, posting, c := s.turnCancel, s.posting, s.binding.Chat
-	s.turnCancel, s.status, c.Stopped = nil, "idle", c.open()
+	cancel, req, c := s.turnCancel, s.req, s.binding.Chat
+	s.turnCancel, s.status = nil, "idle"
+	c.askStop(b.now())
+	items, tool, _ := b.interruptedLocked(s)
+	s.stopping++
 	_ = b.persistStateLocked()
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	b.pushNewItems(sessionID, items)
 	b.endLive(s)
 	sctx, done := stopContext(ctx)
 	defer done()
-	if posting != nil {
+	if req != nil {
 		select {
-		case <-posting:
+		case <-req.done:
 		case <-sctx.Done():
 		}
 	}
 	err := b.stopChat(sctx, s)
 
 	b.mu.Lock()
-	if err != nil && !s.askClose {
+	s.stopping--
+	if (err != nil || tool != "") && !s.askClose {
 		s.askClose = true
 		b.mu.Unlock()
 		b.pushSessions()
-		return nil, &RPCError{Code: "stop_unconfirmed", Message: "没能确认云端已经停下，它可能还在运行并消耗用量，所以还没有关闭。可以再关闭一次：对话会关掉，Ensemble 会在一天内继续尝试停止它。也可以到 Cursor 的网页里停止，名字是「Persona」。"}
+		text := ""
+		if tool != "" {
+			text = toolMayHaveRun(tool)
+		}
+		switch {
+		case errors.Is(err, errUntraceable):
+			text += "没能确认云端已经停下：上一条" + untraceableText + "。它可能还在运行并消耗用量，Ensemble 不会替你停止。"
+		case err != nil:
+			text += "没能确认云端已经停下，它可能还在运行并消耗用量。关闭后，从第一次要求停止起的一天内，Ensemble 会继续尝试停止它。也可以到 Cursor 的网页里停止，名字是「Persona」。"
+		}
+		return nil, &RPCError{Code: "stop_unconfirmed", Message: text + "对话还没有关闭；可以再关闭一次，就会关掉。"}
 	}
 	if b.sessions[sessionID] == s {
 		delete(b.sessions, sessionID)
 		if err != nil {
 			c.Closed = true
-			s.binding.UpdatedAt = b.now().UTC()
 			b.closing = append(b.closing, s)
 			b.goStoppingLocked(ctx, s)
 		}
@@ -608,16 +722,21 @@ func (b *Bridge) runChatTurn(ctx context.Context, s *sessionState, epoch uint64,
 			b.emitUsageWindows(b.currentPeer())
 			return
 		}
+		if !b.setAsking(s, epoch, name) {
+			return
+		}
 		allowed := b.confirmTool(ctx, s, epoch, step, name, args)
 		if ctx.Err() != nil || b.sessionEpoch(s) != epoch {
 			return
 		}
 		if allowed && !b.stillAssistant(ctx, acct) {
+			b.setAsking(s, epoch, "")
 			b.addNotice(s, epoch, "没有执行工具「"+name+"」：这个账号已经暂停，或者不再是主助手。")
 			b.finishTurnDone(s, epoch)
 			return
 		}
 		if !allowed {
+			b.setAsking(s, epoch, "")
 			b.addNotice(s, epoch, "没有执行工具「"+name+"」：你没有同意，或没能问到你。它不会收到任何结果。")
 			b.finishTurnDone(s, epoch)
 			return
@@ -627,7 +746,7 @@ func (b *Bridge) runChatTurn(ctx context.Context, s *sessionState, epoch uint64,
 			b.mu.Unlock()
 			return
 		}
-		s.binding.Chat.Tool = name
+		s.binding.Chat.Tool, s.asking, s.noted = name, "", false
 		err = b.persistStateLocked()
 		if err != nil {
 			s.binding.Chat.Tool = ""
@@ -651,6 +770,17 @@ func (b *Bridge) runChatTurn(ctx context.Context, s *sessionState, epoch uint64,
 			return
 		}
 	}
+}
+
+// setAsking notes the tool whose card is open, "" for none. false: the turn is over.
+func (b *Bridge) setAsking(s *sessionState, epoch uint64, tool string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s.turnEpoch != epoch {
+		return false
+	}
+	s.asking = tool
+	return true
 }
 
 // stillAssistant says whether the owner's consent holds now: a card may have been open for minutes.
@@ -699,10 +829,13 @@ func (b *Bridge) handleChatInterrupt(ctx context.Context, sessionID string) (any
 	s.turnEpoch++
 	epoch, cancel := s.turnEpoch, s.turnCancel
 	s.turnCancel = nil
-	c, live, posting := s.binding.Chat, strings.TrimSpace(s.liveText), s.posting != nil
+	c, live, posting := s.binding.Chat, strings.TrimSpace(s.liveText), s.req != nil
 	open := c.open()
-	s.status, c.Stopped = "idle", open
+	s.status = "idle"
+	c.askStop(b.now())
+	items, _, _ := b.interruptedLocked(s)
 	s.binding.UpdatedAt = b.now().UTC()
+	s.stopping++
 	_ = b.persistStateLocked()
 	b.mu.Unlock()
 	if cancel != nil {
@@ -712,8 +845,12 @@ func (b *Bridge) handleChatInterrupt(ctx context.Context, sessionID string) (any
 		b.showRun(s, epoch, provider.ChatRun{Text: live})
 	}
 	b.endLive(s)
+	b.pushNewItems(sessionID, items)
 	// A request on its way is stopped by who made it, as soon as the run it started is known.
 	settled := !posting && (!open || b.saidStop(ctx, s))
+	b.mu.Lock()
+	s.stopping--
+	b.mu.Unlock()
 	b.pushSessions()
 	if settled {
 		return map[string]any{"ok": true, "settled": true}, nil
@@ -733,12 +870,26 @@ func (b *Bridge) resumeChats(ctx context.Context) {
 			continue
 		}
 		s.resume = false
-		if s.binding.Chat.Stopped {
-			b.turnWG.Add(1)
-			go func() {
-				defer b.turnWG.Done()
-				b.saidStop(ctx, s)
-			}()
+		if c := s.binding.Chat; c.Stopped {
+			switch {
+			case c.Unsure == chatSending:
+				s.turnError, s.turnErrorKind = "没能确认云端已经停下。上一条"+untraceableText+"。它可能还在运行并消耗用量。", "transient"
+				if c.Tool != "" {
+					s.turnError = toolMayHaveRun(c.Tool) + s.turnError
+				}
+			case b.stopOverdueLocked(s):
+				s.turnError, s.turnErrorKind = stopOverdueText, "transient"
+			default:
+				s.stopping++
+				b.turnWG.Add(1)
+				go func() {
+					defer b.turnWG.Done()
+					b.saidStop(ctx, s)
+					b.mu.Lock()
+					s.stopping--
+					b.mu.Unlock()
+				}()
+			}
 			continue
 		}
 		s.turnEpoch++
@@ -858,7 +1009,7 @@ func chatFailure(err error) (kind, code, text string) {
 	case provider.CodeStartUnconfirmed:
 		return "transient", "", "不确定 Cursor 有没有收到：新开对话时没有得到答复。下次发消息会先去查。" + kept
 	case provider.CodeSendUnconfirmed:
-		return "transient", "", "不确定 Cursor 有没有收到这条消息，也查不到它。下次发消息会先去查。" + kept
+		return "transient", "", "不确定 Cursor 有没有收到这条消息，也认不出它对应那边的哪次运行。请到 Cursor 里查看，名字是「Persona」。" + kept
 	case provider.CodeAuthFailed:
 		return "user", "not_logged_in", "Cursor 的 API Key 失效了。请到「我的 AI 助手」打开这个账号，换一个新的 Key 再发。" + kept
 	case provider.CodePlanRequired:

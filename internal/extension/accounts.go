@@ -2030,7 +2030,7 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		case !running:
 			return ""
 		case keepsTrying:
-			return l.t("。没能确认云端已经停下，它可能还在运行并消耗用量；Ensemble 会继续尝试停止，也可以到对方网站上停止", ". Its cloud run was not confirmed to have stopped and may still use your allowance; Ensemble keeps trying, or stop it at the service")
+			return l.t("。没能确认云端已经停下，它可能还在运行并消耗用量；认得出的运行，Ensemble 会继续尝试停止，最多一天；认不出的，请到对方网站上停止", ". Its cloud run was not confirmed to have stopped and may still use your allowance; Ensemble keeps trying for up to a day where it can tell which run it is; otherwise stop it at the service")
 		}
 		return l.t("。没能确认云端已经停下，它可能还在运行并消耗用量；这里已经停不了它，请到对方网站上停止", ". Its cloud run was not confirmed to have stopped and may still use your allowance; it can no longer be stopped from here, so stop it at the service")
 	}

@@ -103,7 +103,7 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 	if (p.Paused != nil && *p.Paused || p.AssistantBackend != nil && !*p.AssistantBackend || p.AssistantConsent != nil && !*p.AssistantConsent) &&
 		s.hasAssistantChat(a.Provider) {
 		var done func(removed, deleteData bool)
-		stopped, done = s.turnOff(ctx, a.AccountID)
+		stopped, done = s.turnOff(ctx, a)
 		defer done(false, false)
 	}
 	if err := s.store.UpdateAccount(ctx, a.AccountID, patch, now); err != nil {

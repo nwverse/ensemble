@@ -1401,7 +1401,7 @@ func (s *Space) removeAccount(ctx context.Context, p protocol.RemoveAccountParam
 	// Before the credential goes: nothing can be stopped without it. An account whose run cannot be stopped is removed all
 	// the same, and that is said.
 	removed := false
-	stopped, done := s.turnOff(ctx, p.AccountID)
+	stopped, done := s.turnOff(ctx, acct)
 	res.CloudRunning = !stopped
 	defer func() { done(removed, p.DeleteData) }()
 	oldCred, _, _ := s.vault.Get(ctx, p.AccountID)
@@ -1426,6 +1426,7 @@ func (s *Space) removeAccount(ctx context.Context, p protocol.RemoveAccountParam
 	_ = s.setAccountFlag(ctx, settingAssistantConsents, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
+	_ = s.store.PutSetting(ctx, cloudChatKey(p.AccountID), "")
 	// Only once the account is gone: a removal that fails before keeps its bindings. A failure here does not undo the
 	// removal, which could not be asked for again. The bindings left name an account that is never paired again, and
 	// SetTaskMachine drops them when another account binds the computer.
