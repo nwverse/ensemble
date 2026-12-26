@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,7 @@ type Server struct {
 	mu      sync.Mutex
 	changed *sync.Cond
 	http    *httptest.Server
+	begun   atomic.Int32
 	latest  map[string]*Run
 	runs    map[string]*Run
 	order   []*Run        // oldest first
@@ -94,13 +96,17 @@ func New(t *testing.T) *Server {
 }
 
 type toServer struct {
-	to   *url.URL
-	base http.RoundTripper
+	to    *url.URL
+	base  http.RoundTripper
+	begun *atomic.Int32
 }
 
 func (r toServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" || req.URL.Host != "api.cursor.com" {
 		return nil, fmt.Errorf("request to %s", req.URL.Host)
+	}
+	if req.Method == http.MethodPost {
+		r.begun.Add(1)
 	}
 	out := req.Clone(req.Context())
 	out.URL.Scheme, out.URL.Host = r.to.Scheme, r.to.Host
@@ -111,7 +117,7 @@ func (r toServer) RoundTrip(req *http.Request) (*http.Response, error) {
 // environment ordinary jobs start in, "" for none.
 func (s *Server) Adapter(environment string) *cursorcloud.Adapter {
 	to, _ := url.Parse(s.http.URL)
-	a := cursorcloud.New(&http.Client{Transport: toServer{to, &http.Transport{}}}, environment)
+	a := cursorcloud.New(&http.Client{Transport: toServer{to, &http.Transport{}, &s.begun}}, environment)
 	a.HurryChat(100)
 	return a
 }
@@ -158,6 +164,9 @@ func (s *Server) Posts() []Request {
 	defer s.mu.Unlock()
 	return append([]Request(nil), s.posts...)
 }
+
+// Begun counts the writes clients began, as they began them: one that is cut off can reach the server, and Posts, later.
+func (s *Server) Begun() int { return int(s.begun.Load()) }
 
 // Reads are the paths read so far.
 func (s *Server) Reads() []string {

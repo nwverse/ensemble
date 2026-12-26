@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,7 +226,7 @@ func TestCloudBridgeAloneGoesOnStopping(t *testing.T) {
 	n := len(c.srv.Posts())
 	err := b.stopChat(ctx, s, "earlier")
 	b.mu.Lock()
-	if err != nil || len(c.srv.Posts()) != n || !s.binding.Chat.Awaiting {
-		t.Errorf("a stop for an earlier request touched a later one: %v", err)
+	if !errors.Is(err, errOtherRequest) || len(c.srv.Posts()) != n || !s.binding.Chat.Awaiting {
+		t.Errorf("a stop for an earlier request touched a later one, or says that it stopped: %v", err)
 	}
 }

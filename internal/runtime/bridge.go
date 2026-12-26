@@ -270,6 +270,11 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 			c.distrust()
 		}
 		if c != nil && c.Closed {
+			// Nothing reads a closed conversation any more, so what it said is not saved again.
+			s.binding.Items, s.binding.Working = nil, false
+			if c.GaveUp {
+				s.reduce()
+			}
 			b.closing = append(b.closing, s)
 			continue
 		}
@@ -1656,6 +1661,9 @@ func (b *Bridge) appendItemLocked(s *sessionState, role, kind, text, clientMsgID
 		ToolName:    toolName,
 		ToolInput:   toolInput,
 		IsError:     isError,
+	}
+	if c := s.binding.Chat; c != nil && c.GaveUp {
+		return it // said too late: nothing is kept of what is closed for good
 	}
 	s.items = append(s.items, it)
 	s.itemByID[it.ID] = it

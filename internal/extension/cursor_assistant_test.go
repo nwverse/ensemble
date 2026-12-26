@@ -41,6 +41,13 @@ func TestCursorCloudAsMainAssistant(t *testing.T) {
 	if v := text(render(t, h, page)); on() || strings.Contains(v, "不能当主助手") || !strings.Contains(v, "不绑仓库的云端 Agent") {
 		t.Fatalf("at first: on=%v %s", on(), v)
 	}
+	// Pausing promises no more than it can do.
+	raw, _ := json.Marshal(render(t, h, page))
+	for _, want := range []string{"最多等 15 秒，不保证能停下", "云端可能继续消耗用量，请到 Cursor 里核对"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("pausing does not say %q", want)
+		}
+	}
 	asked := text(act(t, h, page, actAssistantBackend, map[string]string{fieldAssistantBackend: "on"}).View)
 	if on() {
 		t.Fatal("on before its owner agreed")

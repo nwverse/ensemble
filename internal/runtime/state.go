@@ -107,13 +107,24 @@ func (c *ChatBinding) askStop(now time.Time) {
 	}
 }
 
+// giveUp leaves of a closed conversation only what says that it may still run, and that nothing is to be stopped or sent
+// for it.
+func (c *ChatBinding) giveUp() {
+	*c = ChatBinding{Format: c.Format, ID: c.ID, RunID: c.RunID, Awaiting: c.Awaiting, Unsure: c.Unsure, Req: c.Req,
+		Stopped: c.Stopped, StopSince: c.StopSince, Closed: true, GaveUp: true}
+}
+
 func (c *ChatBinding) endStop() { c.Stopped, c.StopSince = false, time.Time{} }
 
 // restore takes back what a request that was refused had written over. A tool it was to report is as it is now: that it
-// may have run can have been said meanwhile.
+// may have run can have been said meanwhile. Nor does the time in which stopping is tried begin anew.
 func (c *ChatBinding) restore(b ChatBinding) {
 	c.ID, c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Req = b.ID, b.RunID, b.Awaiting, b.Unsure, b.UnsureMsg, b.Req
-	c.Posted, c.Lost, c.Stopped, c.StopSince = b.Posted, b.Lost, b.Stopped, b.StopSince
+	since := c.StopSince
+	if since.IsZero() || !b.StopSince.IsZero() && b.StopSince.Before(since) {
+		since = b.StopSince
+	}
+	c.Posted, c.Lost, c.Stopped, c.StopSince = b.Posted, b.Lost, b.Stopped, since
 }
 
 type stateEnvelope struct {

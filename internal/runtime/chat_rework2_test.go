@@ -117,6 +117,22 @@ func TestCloudOldStateNamesNoRun(t *testing.T) {
 		c.restart(func() { c.oldState(func(chat map[string]any) { chat["tool"] = "mail_send" }) })
 		c.failed("可能已经执行")
 	})
+	t.Run("every message is known", func(t *testing.T) {
+		c := newCloudEnv(t)
+		c.ready("ok")
+		c.srv.Auto(func(p string) string { return "re " + p[strings.LastIndex(p, "\n")+1:] })
+		for _, m := range []string{"first", "second", "third"} {
+			c.mustSend(m)
+			c.answered("re " + m)
+		}
+		c.restart(func() { c.oldState(func(map[string]any) {}) })
+		for _, m := range []string{"first", "second", "third"} {
+			if err := c.send(m); rpcCode(err) != "send_unconfirmed" {
+				t.Errorf("%s again: %v", m, err)
+			}
+		}
+		c.writes(4)
+	})
 	t.Run("a record of now", func(t *testing.T) {
 		c := newCloudEnv(t)
 		c.mustSend("hi")
@@ -225,6 +241,7 @@ func TestCloudSendingKeepsTheStop(t *testing.T) {
 
 // Closed for good while a picture is on its way. It arrives, and its first stop fails: stopping goes on by itself.
 func TestCloudClosedTwiceWhileAPictureIsOnItsWay(t *testing.T) {
+	t.Parallel()
 	c := newCloudEnv(t)
 	c.ready("ok")
 	arrived, hold := make(chan struct{}), make(chan struct{})
@@ -299,7 +316,7 @@ func TestCloudClosedForADayIsStillNotStopped(t *testing.T) {
 	_, _ = c.close(), c.close()
 	c.fleetEnv.stop()
 	ahead.Add(int64(24 * time.Hour))
-	n := len(c.srv.Posts())
+	n := c.srv.Begun()
 	for range 2 { // what is kept outlasts another restart
 		c.run()
 		c.p = c.peer(c.acct)
@@ -314,7 +331,7 @@ func TestCloudClosedForADayIsStillNotStopped(t *testing.T) {
 	if !c.remove(false) {
 		t.Error("said to have stopped when it was removed")
 	}
-	if got := len(c.srv.Posts()); got != n || run.State() != "RUNNING" {
+	if got := c.srv.Begun(); got != n || run.State() != "RUNNING" {
 		t.Errorf("tried %d times after the day", got-n)
 	}
 	if strings.Contains(c.saved(), "private words") {

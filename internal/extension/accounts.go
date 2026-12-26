@@ -1185,8 +1185,12 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		a.mainAssistantSection(l, acct, st.ConfirmMain),
 	)
 
-	pause := wire.Component{Type: "button", Title: l.t("暂停同步", "Pause"), Action: &wire.Action{ID: actPause,
-		Confirm: l.t("暂停后不再拉取它的新对话，也不能给它发消息，随时可以恢复。", "While paused, no new chats are fetched and nothing can be sent; resume any time.")}}
+	pauseWords := l.t("暂停后不再拉取它的新对话，也不能给它发消息，随时可以恢复。", "While paused, no new chats are fetched and nothing can be sent; resume any time.")
+	if a.assistantFit(acct.Provider).Cloud {
+		pauseWords += l.t("如果它当主助手时还在云端运行，会先尝试停止，最多等 15 秒，不保证能停下。没能确认时，云端可能继续消耗用量，请到 Cursor 里核对。",
+			" If it still runs in the cloud as your assistant, stopping it is tried first, for up to 15 seconds, and may not work. When that is not confirmed it may go on using your allowance: check in Cursor.")
+	}
+	pause := wire.Component{Type: "button", Title: l.t("暂停同步", "Pause"), Action: &wire.Action{ID: actPause, Confirm: pauseWords}}
 	if acct.Status == protocol.AccountPaused {
 		pause = wire.Component{Type: "button", Title: l.t("恢复同步", "Resume"), Action: &wire.Action{ID: actResume}}
 	}
@@ -1707,8 +1711,8 @@ func mainConsentItems(l lang, acct protocol.Account, fit provider.AssistantFit) 
 // fitWords says what an account cannot do as an assistant, from its provider's capabilities.
 func fitWords(l lang, fit provider.AssistantFit) string {
 	if fit.Cloud {
-		return l.t("当主助手时：每个 Persona 对话用一个不绑仓库的云端 Agent，和上面的派活环境无关；回复边写边显示；能看图，一次最多 5 张；按停止会让云端也停下；不能直接用 Persona 的工具，每次要用都先问你；Persona 的规则随消息一起发，它不一定照做。",
-			"As an assistant: each Persona conversation is a cloud agent without a repository, apart from the job environment above; replies show while they are written; up to 5 pictures at a time; Stop also stops it in the cloud; no Persona tools of its own, so each use asks you first; Persona's instructions go with the message and may not be followed.")
+		return l.t("当主助手时：每个 Persona 对话用一个不绑仓库的云端 Agent，和上面的派活环境无关；回复边写边显示；能看图，一次最多 5 张；按停止会尝试让云端也停下，没能确认时会告诉你；不能直接用 Persona 的工具，每次要用都先问你；Persona 的规则随消息一起发，它不一定照做。",
+			"As an assistant: each Persona conversation is a cloud agent without a repository, apart from the job environment above; replies show while they are written; up to 5 pictures at a time; Stop tries to stop it in the cloud too and tells you when that is not confirmed; no Persona tools of its own, so each use asks you first; Persona's instructions go with the message and may not be followed.")
 	}
 	parts := []string{l.t("当主助手时：回复写完才一次显示，不能边写边看；不能看图；Persona 的规则随消息一起发，它不一定照做", "As an assistant: a reply shows once it is complete; no pictures; Persona's instructions go with the message and may not be followed")}
 	if fit.NativeTools {

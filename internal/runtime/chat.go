@@ -61,11 +61,12 @@ var (
 	errNotPosted     = errors.New("stopped before it went out")
 	// errUntraceable: a request got no answer. Which run is its own cannot be known, so none
 	// is stopped or read for it.
-	errUntraceable = errors.New("no run can be told to be this request's")
-	errStopPending = errors.New("上一条还没能确认停下，它可能还在云端运行，所以这条没有发出去。可以再按一次停止，或者到 Cursor 的网页里停止，名字是「Persona」。")
-	errNotSaved    = errors.New("对话状态存不下来，所以没有发。请检查那台电脑的磁盘空间。")
-	errStateUnread = errors.New("以前的对话状态读不出来。为免漏掉还在运行的云端对话，没有覆盖它，也没有发出新的消息。请检查那台电脑上 Ensemble 数据目录里的 runtime-state 文件。")
-	errNoChats     = errors.New("现在的启动方式用不了 Cursor Cloud 对话，什么都没有发出去。请通过 Persona 里的 Ensemble 扩展使用，或用 runtime -standalone 启动。")
+	errUntraceable  = errors.New("no run can be told to be this request's")
+	errOtherRequest = errors.New("the conversation is about another request now")
+	errStopPending  = errors.New("上一条还没能确认停下，它可能还在云端运行，所以这条没有发出去。可以再按一次停止，或者到 Cursor 的网页里停止，名字是「Persona」。")
+	errNotSaved     = errors.New("对话状态存不下来，所以没有发。请检查那台电脑的磁盘空间。")
+	errStateUnread  = errors.New("以前的对话状态读不出来。为免漏掉还在运行的云端对话，没有覆盖它，也没有发出新的消息。请检查那台电脑上 Ensemble 数据目录里的 runtime-state 文件。")
+	errNoChats      = errors.New("现在的启动方式用不了 Cursor Cloud 对话，什么都没有发出去。请通过 Persona 里的 Ensemble 扩展使用，或用 runtime -standalone 启动。")
 )
 
 // chats is the client as one that holds cloud conversations. Saved ones may meet a client that cannot, when Ensemble is
@@ -545,12 +546,15 @@ func (b *Bridge) endRequestLocked(s *sessionState, req *chatRequest) {
 
 // stopChat makes sure that nothing Persona sent is running in the cloud. nil: nothing is. The run of a request that got no
 // answer cannot be told from its owner's, so that is an error and nothing is touched. req, when not "", is the request it
-// is about: another one's run is left alone.
+// is about: another one's run is left alone, and that is an error too, as it says nothing of that run.
 func (b *Bridge) stopChat(ctx context.Context, s *sessionState, req string) error {
 	b.mu.Lock()
 	c, now, acct := s.binding.Chat, *s.binding.Chat, s.binding.AccountID
 	b.mu.Unlock()
-	if !now.open() || req != "" && now.Req != req {
+	if req != "" && now.Req != req {
+		return errOtherRequest
+	}
+	if !now.open() {
 		return nil
 	}
 	if now.Unsure != "" {
@@ -630,6 +634,9 @@ func (b *Bridge) handleChatClose(ctx context.Context, sessionID string) (any, er
 
 	b.mu.Lock()
 	s.stopping--
+	if err == nil && c.open() {
+		err = errOtherRequest // something else is open by now
+	}
 	if (err != nil || tool != "") && !s.askClose {
 		s.askClose = true
 		b.mu.Unlock()

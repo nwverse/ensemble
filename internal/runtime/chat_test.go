@@ -21,6 +21,8 @@ type cloudEnv struct {
 	acct protocol.Account
 	p    *Peer
 	sid  string
+	// atService runs in closedInFlight once the service has the request, before it is closed.
+	atService func()
 }
 
 // newCloudEnv is a Cursor Cloud account that is an assistant, with a conversation begun, against a fake Cursor. An

@@ -72,7 +72,7 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 	}
 	for _, s := range b.closing {
 		if s.binding.AccountID == accountID {
-			chats = append(chats, &cut{s: s})
+			chats = append(chats, &cut{s: s, req: s.req})
 		}
 	}
 	if len(chats) > 0 {
@@ -105,8 +105,8 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 			err = b.stopChat(ctx, c.s, "")
 		}
 		stopped = stopped && err == nil
-		if err == nil && closed {
-			b.forgetClosed(c.s)
+		if err == nil && closed && !b.forgetClosed(c.s) {
+			err, stopped = errOtherRequest, false
 		}
 		if err != nil && !gaveUp {
 			again = append(again, c.s)
@@ -208,22 +208,56 @@ func (b *Bridge) stillOpen(ctx context.Context, s *sessionState) error {
 		return err
 	}
 	run, err := cc.ReadAssistantRun(ctx, acct, c.ID, c.RunID)
-	if err == nil && run.Active {
-		err = errStopPending
+	if err != nil {
+		return err
 	}
-	return err
-}
-
-func (b *Bridge) forgetClosed(s *sessionState) {
+	if run.Active {
+		return errStopPending
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if now := s.binding.Chat; now.Req == c.Req && now.RunID == c.RunID {
+		now.Awaiting = false
+		now.endStop()
+	}
+	return nil
+}
+
+// forgetClosed drops what is kept of a closed conversation, but only when nothing of it is open now: whatever was found out
+// before can have been about a request that was taken back since.
+func (b *Bridge) forgetClosed(s *sessionState) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s.binding.Chat.open() {
+		return false
+	}
 	b.closing = slices.DeleteFunc(b.closing, func(x *sessionState) bool { return x == s })
+	_ = b.persistStateLocked()
+	return true
+}
+
+// giveUpLocked ends trying to stop a closed conversation. What it said is dropped, here and in the file, and what is left
+// says that it may still run, and since when it was to be stopped. Only without a request on its way, which could write
+// back into it. b.mu is held.
+func (b *Bridge) giveUpLocked(s *sessionState) {
+	s.reduce()
 	_ = b.persistStateLocked()
 }
 
+// reduce leaves of a closed conversation its names and what ChatBinding.giveUp leaves.
+func (s *sessionState) reduce() {
+	s.binding.Chat.giveUp()
+	s.binding.Cwd, s.binding.Title, s.binding.Launcher, s.binding.SessionKey = "", "", "", ""
+	s.binding.Items, s.binding.Working = nil, false
+	s.items, s.itemByID, s.lastText, s.liveText = nil, map[string]Item{}, "", ""
+	s.turnError, s.turnErrorKind, s.turnErrorCode, s.turnErrorReset = "", "", "", nil
+	s.sentIDs = map[string]sentRecord{}
+}
+
 // goStoppingLocked goes on trying to stop a run its owner wants stopped: that of a conversation that was closed, or of an
-// account that is off. A request that is still on its way is waited for. It is about the request of now only, and ends
-// when another one takes its place. b.mu is held.
+// account that is off. A request that is still on its way is waited for. For an account that is off it is about the request
+// of now only, and ends when another one takes its place. A closed conversation sends nothing more, but a request that is
+// refused gives way to the one before it, so there it is about whichever is open. b.mu is held.
 func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 	if b.rootCtx != nil {
 		ctx = b.rootCtx
@@ -244,33 +278,52 @@ func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 			s.retrying = false
 			b.mu.Unlock()
 		}()
-		for gap := b.opts.PollInterval; ; gap = min(gap*2, chatClosingGap) {
+		for gap := b.opts.PollInterval; ctx.Err() == nil; gap = min(gap*2, chatClosingGap) {
 			b.mu.Lock()
-			moved, overdue, closed := c.Req != name || !c.Stopped, b.stopOverdueLocked(s), c.Closed
+			closed := c.Closed
+			if closed {
+				name = c.Req
+			}
+			moved, overdue := c.Req != name || !c.Stopped, b.stopOverdueLocked(s)
+			req := s.req
 			b.mu.Unlock()
 			if moved && !closed {
 				return
+			}
+			if overdue && req != nil {
+				select {
+				case <-req.done:
+					continue
+				case <-ctx.Done():
+					return
+				}
 			}
 			var err error
 			text := stopOverdueText
 			if !overdue {
 				err = b.stopChat(ctx, s, name)
+				if errors.Is(err, errOtherRequest) {
+					continue // looked at again, as what is open now
+				}
 				if errors.Is(err, errUntraceable) {
 					b.mu.Lock()
-					req, unsure := s.req, c.Unsure != ""
+					req, same := s.req, c.Req == name && c.Unsure != ""
+					if req == nil && same {
+						if closed { // no later time can tell which run it is, so it is not kept for one
+							b.giveUpLocked(s)
+						}
+						b.mu.Unlock()
+						return
+					}
 					b.mu.Unlock()
 					if req != nil {
 						select {
 						case <-req.done:
-							continue
 						case <-ctx.Done():
 							return
 						}
 					}
-					if !unsure {
-						continue // its answer came just now
-					}
-					return // kept, as what is not confirmed
+					continue // its answer came
 				}
 				var pe *protocol.Error
 				if errors.Is(err, errNoChats) || errors.As(err, &pe) {
@@ -300,13 +353,16 @@ func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 				b.noteOff(s, text)
 			case unknown:
 				b.mu.Lock()
-				c.GaveUp = true
-				c.Posted, c.Lost, c.Old, c.UnsureMsg = nil, nil, nil, "" // nothing is sent to it again
-				s.binding.Cwd, s.binding.Title = "", ""
-				_ = b.persistStateLocked()
+				same := c.Req == name && c.open() && s.req == nil
+				if same {
+					b.giveUpLocked(s)
+				}
 				b.mu.Unlock()
-			default:
-				b.forgetClosed(s)
+				if !same {
+					continue
+				}
+			case !b.forgetClosed(s):
+				continue
 			}
 			return
 		}
