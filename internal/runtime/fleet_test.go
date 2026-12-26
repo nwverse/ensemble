@@ -21,14 +21,17 @@ type dotLike struct{ provider.Adapter }
 
 // multiNode is a Persona node that keeps every runtime connection by the account's launcher.
 type multiNode struct {
-	mu     sync.Mutex
-	peers  map[string]*Peer
-	rows   map[string]SessionRow
-	asks   int
-	calls  int
-	allow  bool
-	hold   bool // a card is not answered
-	cancel int
+	mu        sync.Mutex
+	peers     map[string]*Peer
+	rows      map[string]SessionRow
+	asks      int
+	calls     int
+	allow     bool
+	hold      bool // a card is not answered
+	cancel    int
+	toolHangs bool          // a tool never answers
+	gate      chan struct{} // a card is answered once this is closed
+	deltas    []string      // every session.delta's text
 }
 
 func startMultiNode(t *testing.T, sock string) *multiNode {
@@ -72,8 +75,11 @@ func (n *multiNode) serve(ctx context.Context, c net.Conn) {
 		case "interaction.create":
 			n.mu.Lock()
 			n.asks++
-			allow, hold := n.allow, n.hold
+			allow, hold, gate := n.allow, n.hold, n.gate
 			n.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			if hold {
 				<-rctx.Done()
 				return nil, rctx.Err()
@@ -82,7 +88,12 @@ func (n *multiNode) serve(ctx context.Context, c net.Conn) {
 		case "mcp.call":
 			n.mu.Lock()
 			n.calls++
+			hangs := n.toolHangs
 			n.mu.Unlock()
+			if hangs {
+				<-rctx.Done()
+				return nil, rctx.Err()
+			}
 			return MCPCallResult{Content: []MCPContent{{Type: "text", Text: "sent"}}}, nil
 		}
 		return map[string]any{"ok": true}, nil
@@ -99,6 +110,10 @@ func (n *multiNode) serve(ctx context.Context, c net.Conn) {
 			for _, r := range ev.Sessions {
 				n.rows[r.SessionID] = r
 			}
+		case "session.delta":
+			var ev struct{ Text string }
+			_ = json.Unmarshal(params, &ev)
+			n.deltas = append(n.deltas, ev.Text)
 		case "interaction.cancel":
 			n.cancel++
 		}

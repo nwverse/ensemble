@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/nwverse/ensemble/internal/protocol"
 )
 
 // Fleet runs one Bridge, so one runtime connection, for every account that may be an assistant. Persona takes only a
@@ -20,6 +18,8 @@ type Fleet struct {
 
 	mu   sync.Mutex
 	keys map[string][]string // by account: the chats that back assistant conversations
+	// bridges are the accounts' Bridges, those that only stop what an account that is off left running included.
+	bridges map[string]*Bridge
 }
 
 // fleetPoll is how often the accounts are read when no event says they changed.
@@ -30,7 +30,7 @@ func NewFleet(opts Options) *Fleet {
 	if strings.TrimSpace(opts.RuntimeID) == "" {
 		opts.RuntimeID = defaultRuntimeID
 	}
-	return &Fleet{opts: opts, keys: map[string][]string{}}
+	return &Fleet{opts: opts, keys: map[string][]string{}, bridges: map[string]*Bridge{}}
 }
 
 // Run keeps the connections in step with the accounts until ctx ends.
@@ -39,49 +39,85 @@ func (f *Fleet) Run(ctx context.Context) error {
 		cancel context.CancelFunc
 		done   chan struct{}
 	}
-	members := map[string]member{}
-	stop := func(id string) {
-		m := members[id]
+	members, leftovers := map[string]member{}, map[string]member{}
+	begin := func(in map[string]member, id string, run func(context.Context, *Bridge)) {
+		bctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		b := New(f.memberOptions(id))
+		in[id] = member{cancel, done}
+		f.mu.Lock()
+		f.bridges[id] = b
+		f.mu.Unlock()
+		go func() {
+			defer close(done)
+			run(bctx, b)
+		}()
+	}
+	end := func(in map[string]member, id string) {
+		m := in[id]
 		m.cancel()
 		<-m.done
-		delete(members, id)
+		delete(in, id)
+		f.mu.Lock()
+		delete(f.bridges, id)
+		f.mu.Unlock()
+	}
+	stop := func(id string) {
+		end(members, id)
 		f.setKeys(context.WithoutCancel(ctx), id, nil)
 	}
 	defer func() {
-		for _, m := range members {
-			m.cancel()
-		}
-		for _, m := range members {
-			<-m.done
+		for _, in := range []map[string]member{members, leftovers} {
+			for _, m := range in {
+				m.cancel()
+			}
+			for _, m := range in {
+				<-m.done
+			}
 		}
 	}()
+	if h, ok := f.opts.Client.(accountOffer); ok {
+		h.OnAccountOff(f.accountOff)
+		defer h.OnAccountOff(nil)
+	}
 	events, unsubscribe := f.opts.Client.Subscribe(ctx)
 	defer unsubscribe()
 	tick := time.NewTicker(fleetPoll)
 	defer tick.Stop()
 	for {
 		if st, err := f.opts.Client.Status(ctx); err == nil {
-			want := map[string]bool{}
+			want, off := map[string]bool{}, map[string]bool{}
 			for _, a := range st.Accounts {
-				if a.Status == protocol.AccountPaused || !f.opts.AllAccounts && !a.AssistantBackend {
+				if !mayAssist(f.opts.Client, a, f.opts.AllAccounts) {
+					off[a.AccountID] = a.AssistantChat
 					continue
 				}
 				want[a.AccountID] = true
 				if _, on := members[a.AccountID]; on {
 					continue
 				}
-				bctx, cancel := context.WithCancel(ctx)
-				done := make(chan struct{})
-				b := New(f.memberOptions(a.AccountID))
-				members[a.AccountID] = member{cancel, done}
-				go func() {
-					defer close(done)
-					_ = b.Run(bctx)
-				}()
+				if _, on := leftovers[a.AccountID]; on {
+					end(leftovers, a.AccountID)
+				}
+				begin(members, a.AccountID, func(ctx context.Context, b *Bridge) { _ = b.Run(ctx) })
 			}
 			for id := range members {
 				if !want[id] {
 					stop(id)
+				}
+			}
+			for id := range leftovers {
+				if !off[id] {
+					end(leftovers, id)
+				}
+			}
+			for id, chat := range off {
+				if _, on := leftovers[id]; chat && !on {
+					begin(leftovers, id, func(ctx context.Context, b *Bridge) {
+						if b.loadPersistedState(ctx) == nil {
+							b.stopLeftovers(ctx)
+						}
+					})
 				}
 			}
 		}

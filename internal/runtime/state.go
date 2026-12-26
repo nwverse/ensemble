@@ -27,6 +27,43 @@ type SessionBinding struct {
 	// Items and Working are filled for the file only: the transcript, and whether an answer was being waited for.
 	Items   []Item `json:"items,omitempty"`
 	Working bool   `json:"working,omitempty"`
+	// Chat is set for an account that holds assistant conversations on a path of their own (chat.go).
+	Chat *ChatBinding `json:"chat,omitempty"`
+}
+
+// ChatBinding is one Persona conversation's cloud conversation. It is saved before a request that starts something, so
+// that a request whose answer was lost, by a restart too, is looked for and never made again.
+type ChatBinding struct {
+	ID    string `json:"id,omitempty"`
+	RunID string `json:"run_id,omitempty"` // the last run known
+	// Awaiting: RunID's answer was not shown yet.
+	Awaiting bool `json:"awaiting,omitempty"`
+	// Unsure is the request that got no answer: chatStarting or chatSending, "" for none.
+	Unsure string `json:"unsure,omitempty"`
+	// UnsureMsg is that request's client_msg_id, "" for a tool's result. Before is the newest run there was when it went
+	// out, and Until when, in the service's time, its own run must have begun (provider.ChatSent).
+	UnsureMsg string    `json:"unsure_msg,omitempty"`
+	Before    string    `json:"before,omitempty"`
+	Until     time.Time `json:"until,omitzero"`
+	// Tool is a tool that was started and whose result did not reach the service yet: it may have done its work.
+	Tool string `json:"tool,omitempty"`
+	// Posted are the client_msg_ids of the last messages that went out, or may have. Lost are those of them that nothing
+	// was ever seen of, and that a later message has followed: they stay unconfirmed. None is ever dropped (maxLostIDs).
+	Posted []string `json:"posted,omitempty"`
+	Lost   []string `json:"lost,omitempty"`
+	// Stopped: the owner pressed Stop, and it is not confirmed yet. Closed: the conversation is gone from Persona, and
+	// is kept only until its run is known to have stopped.
+	Stopped bool `json:"stopped,omitempty"`
+	Closed  bool `json:"closed,omitempty"`
+	// How the last turn failed, "" when it did not.
+	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"error_kind,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+}
+
+// open says whether something may be running, or waits to be read, at the service.
+func (c *ChatBinding) open() bool {
+	return c != nil && c.ID != "" && (c.Awaiting || c.Unsure != "")
 }
 
 type stateEnvelope struct {

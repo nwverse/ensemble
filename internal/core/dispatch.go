@@ -106,7 +106,7 @@ func (s *Space) callClub(ctx context.Context, method string, params json.RawMess
 	case protocol.MethodClubAccountsReplaceCred:
 		return call(params, func(p protocol.ReplaceCredentialParams) (any, error) { return s.ReplaceCredential(ctx, p) })
 	case protocol.MethodClubAccountsRemove:
-		return call(params, func(p protocol.RemoveAccountParams) (any, error) { return protocol.Empty{}, s.RemoveAccount(ctx, p) })
+		return call(params, func(p protocol.RemoveAccountParams) (any, error) { return s.removeAccount(ctx, p) })
 	case protocol.MethodClubAccountsSync:
 		return call(params, func(p protocol.AccountParams) (any, error) {
 			if err := s.SyncAccount(ctx, p.AccountID); err != nil {
