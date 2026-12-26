@@ -95,6 +95,7 @@ type sessionState struct {
 	resume   bool         // a chat turn cut off by a restart, to be followed again
 	req      *chatRequest // the chat request on its way, until it and a Stop that met it are dealt with
 	stopping int          // Stops being carried out
+	retrying bool         // stopping goes on in the background
 	asking   string       // the tool whose card is open
 	noted    bool         // what Tool says is in the conversation, but that was not saved
 	missed   string       // the request (ChatBinding.Req) that was said to have left no trace
@@ -265,6 +266,9 @@ func (b *Bridge) loadPersistedState(ctx context.Context) error {
 		}
 		s.rev = int64(s.nextSeq)
 		c := sb.Chat
+		if c != nil {
+			c.distrust()
+		}
 		if c != nil && c.Closed {
 			b.closing = append(b.closing, s)
 			continue
@@ -736,7 +740,7 @@ func (b *Bridge) handleSessionStart(ctx context.Context, params json.RawMessage)
 	var chat *ChatBinding
 	backingKey := ""
 	if target.account.AssistantChat {
-		chat = &ChatBinding{} // never one of the account's ordinary sessions
+		chat = newChatBinding() // never one of the account's ordinary sessions
 	} else if backingKey, err = b.resolveBackingSession(ctx, target.account.AccountID); err != nil {
 		return nil, &RPCError{Code: "upstream_error", Message: err.Error()}
 	}

@@ -247,9 +247,10 @@ func TestCloudStopBetweenAnswerAndMark(t *testing.T) {
 	p.then.Store(&press)
 	c.srv.Fault(func(q cursortest.Request) cursortest.Fault { return cursortest.Fault{Lose: true, Hide: true} })
 	_ = c.send("hi")
-	if !<-settled || c.srv.Latest().State() != "CANCELLED" {
-		t.Errorf("the run is %s", c.srv.Latest().State())
+	if <-settled || c.srv.Latest().State() != "RUNNING" {
+		t.Errorf("settled, or a run was taken for the start's: %s", c.srv.Latest().State())
 	}
+	c.says("没能确认云端已经停下")
 }
 
 // Ensemble quits while a tool that was allowed runs, or its result is on the way. It may have done its work, so its

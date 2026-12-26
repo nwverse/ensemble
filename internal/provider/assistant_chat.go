@@ -9,15 +9,15 @@ type AssistantChatter interface {
 	// NewChatID names a conversation before it exists, so that one whose start got no answer can be looked for.
 	NewChatID() string
 	// StartChat opens conversation id with its first message, in one request that is never repeated.
-	// CodeStartUnconfirmed: it may exist; only OpeningRun may be asked about it.
+	// CodeStartUnconfirmed: it may exist, which ChatExists can tell, but not which run is the request's.
 	StartChat(ctx context.Context, credential, id string, m ChatMessage) (ChatRun, error)
 	// SendChat sends a further message, in one request that is never repeated. CodeSendUnconfirmed: it may have arrived,
 	// and which run is its own cannot be known. The conversation's owner can start runs of it elsewhere, so none is ever
 	// taken for it: not by order, not by time, not for being the only one.
 	SendChat(ctx context.Context, credential, id string, m ChatMessage) (ChatRun, error)
-	// OpeningRun reads the run that opened the conversation: the one of its StartChat, as id was made for that request.
-	// It changes nothing. CodeStartUnconfirmed: it cannot be told.
-	OpeningRun(ctx context.Context, credential, id string) (ChatRun, error)
+	// ChatExists reads whether conversation id is there, nil when it is. That proves the conversation, as id was made for
+	// one StartChat, and no run of it: it can be there without one, and its owner can have begun those it has.
+	ChatExists(ctx context.Context, credential, id string) error
 	// ReadRun reads one run. It changes nothing.
 	ReadRun(ctx context.Context, credential, id, runID string) (ChatRun, error)
 	// WatchRun follows a run until it ended, over lost connections too, and changes nothing. text gets everything written

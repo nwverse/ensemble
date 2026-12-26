@@ -190,12 +190,12 @@ func (c *DirectClient) MayRunInCloud(ctx context.Context, accountID string) bool
 	return err != nil || sp.MayRunInCloud(ctx, accountID)
 }
 
-func (c *DirectClient) OpeningAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error) {
+func (c *DirectClient) AssistantChatExists(ctx context.Context, accountID, id string) error {
 	sp, err := c.club.Space(ctx, c.space)
 	if err != nil {
-		return provider.ChatRun{}, err
+		return err
 	}
-	return sp.OpeningAssistantRun(ctx, accountID, id)
+	return sp.AssistantChatExists(ctx, accountID, id)
 }
 
 // OnAccountOff sets what stops an account's cloud runs before the account goes, nil for nothing.

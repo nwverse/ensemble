@@ -97,15 +97,16 @@ func (s *Space) SendAssistantChat(ctx context.Context, accountID, id string, m p
 	})
 }
 
-// OpeningAssistantRun reads the run that opened conversation id.
-func (s *Space) OpeningAssistantRun(ctx context.Context, accountID, id string) (provider.ChatRun, error) {
+// AssistantChatExists reads whether conversation id is there, nil when it is.
+func (s *Space) AssistantChatExists(ctx context.Context, accountID, id string) error {
 	adapter, chat, cred, err := s.chatAccess(ctx, accountID, false)
 	if err != nil {
-		return provider.ChatRun{}, err
+		return err
 	}
-	return callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (provider.ChatRun, error) {
-		return chat.OpeningRun(ctx, c, id)
+	_, err = callWithRefresh(ctx, s, accountID, adapter, cred, func(c string) (struct{}, error) {
+		return struct{}{}, chat.ChatExists(ctx, c, id)
 	})
+	return err
 }
 
 // ReadAssistantRun reads one run of conversation id.
@@ -157,33 +158,42 @@ func (c *Club) OnAccountOff(space string, f AccountOff) {
 	c.accountOff[space] = f
 }
 
-// cloudChatKey is the setting that says an account began an assistant conversation in the cloud, ever.
+// cloudChatKey is the setting that says whether an account ever began an assistant conversation in the cloud: "1" when it
+// did, "0" when it was paired since this is recorded and did not. "" is not known.
 func cloudChatKey(accountID string) string { return "assistant.cloud.v1." + accountID }
 
-// mayRunInCloud says whether an account may have something running in the cloud. What cannot be read may.
-func (s *Space) mayRunInCloud(ctx context.Context, a store.Account) bool {
-	if !s.hasAssistantChat(a.Provider) {
-		return false
+// noteCloudAccount records that a new account began no conversation yet.
+func (s *Space) noteCloudAccount(ctx context.Context, accountID, providerName string) {
+	if s.hasAssistantChat(providerName) {
+		_ = s.store.PutSetting(ctx, cloudChatKey(accountID), "0")
 	}
-	v, _, err := s.store.Setting(ctx, cloudChatKey(a.AccountID))
-	return err != nil || v != ""
 }
 
-// MayRunInCloud is mayRunInCloud for an account id. One that is not there runs nothing that is known.
+// MayRunInCloud says whether an account whose saved conversations are not there may have had some.
 func (s *Space) MayRunInCloud(ctx context.Context, accountID string) bool {
 	a, ok, err := s.store.Account(ctx, accountID)
-	return err != nil || ok && s.mayRunInCloud(ctx, a)
+	if err != nil || !ok || !s.hasAssistantChat(a.Provider) {
+		return err != nil
+	}
+	v, _, err := s.store.Setting(ctx, cloudChatKey(accountID))
+	return err != nil || v == "1" || v == "" && s.AssistantConsented(ctx, accountID)
 }
 
-// turnOff asks AccountOff. With nobody to ask, only an account that never began a conversation is known to run nothing.
+// turnOff asks AccountOff, and what it says stands: that nothing is recorded does not make its failure a success. With
+// nobody to ask, only an account recorded never to have begun a conversation is known to run nothing. An account that
+// cannot run anything in the cloud is not warned about.
 func (s *Space) turnOff(ctx context.Context, a store.Account) (stopped bool, done func(removed, deleteData bool)) {
-	may := s.mayRunInCloud(ctx, a)
+	cloud := s.hasAssistantChat(a.Provider)
 	s.club.mu.Lock()
 	f := s.club.accountOff[s.name]
 	s.club.mu.Unlock()
-	if f == nil {
-		return !may, func(bool, bool) {}
+	if f != nil {
+		stopped, done = f(ctx, a.AccountID)
+		return stopped || !cloud, done
 	}
-	stopped, done = f(ctx, a.AccountID)
-	return stopped || !may, done
+	if cloud {
+		v, _, err := s.store.Setting(ctx, cloudChatKey(a.AccountID))
+		stopped = err == nil && v == "0"
+	}
+	return stopped || !cloud, func(bool, bool) {}
 }

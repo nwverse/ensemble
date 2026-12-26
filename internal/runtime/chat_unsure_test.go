@@ -77,11 +77,10 @@ func TestCloudStopWhileSendingAndTheAnswerIsLost(t *testing.T) {
 	<-sent
 	c.says("没能确认云端已经停下")
 	c.srv.Hide(false)
-	if !c.stopTurn() {
-		t.Error("the second Stop did not settle")
+	if c.stopTurn() || c.srv.Latest().State() != "RUNNING" {
+		t.Error("a run was taken for the start's and stopped")
 	}
-	c.state(c.srv.Latest(), "CANCELLED")
-	c.writes(2)
+	c.writes(1)
 }
 
 // Stop when it is not known whether the message arrived.
@@ -98,10 +97,10 @@ func TestCloudStopWhenUnsure(t *testing.T) {
 	}
 	c.says("没能确认云端已经停下")
 	c.srv.Hide(false)
-	if !c.stopTurn() || c.srv.Latest().State() != "CANCELLED" {
-		t.Error("a run that can be found was not stopped")
+	if c.stopTurn() || c.srv.Latest().State() != "RUNNING" {
+		t.Error("a run was taken for the start's and stopped")
 	}
-	c.writes(2)
+	c.writes(1)
 }
 
 // Closing says when it cannot stop the run, closes all the same the second time, and goes on trying.
@@ -133,7 +132,13 @@ func TestCloudCloseIsNotSilent(t *testing.T) {
 				} else {
 					heal()
 				}
-				c.state(c.srv.Latest(), "CANCELLED")
+				if unsure { // no run is surely the start's: nothing is stopped for it, and its account is not said to be quiet
+					if !cloudRunning(c.update(`"paused":true`)) || c.srv.Latest().State() != "RUNNING" {
+						t.Errorf("the run is %s", c.srv.Latest().State())
+					}
+				} else {
+					c.state(c.srv.Latest(), "CANCELLED")
+				}
 				if len(c.srv.Agents()) != 1 {
 					t.Fatalf("agents = %v", c.srv.Agents())
 				}
@@ -190,9 +195,8 @@ func TestCloudOrderlyExitWhileSending(t *testing.T) {
 				c.restart(func() { release(); c.srv.Fault(nil) })
 				eventually(t, "the write", func() bool { return len(c.srv.Posts()) == want })
 				switch {
-				case arrives && what == "first": // a further message's run cannot be told from its owner's
-					c.srv.Latest().End("FINISHED", "read on")
-					c.answered("read on")
+				case arrives && what == "first": // the agent is there, but which run is the start's cannot be told
+					c.failed("认不出它对应 Cursor 里的哪次运行")
 				case what == "tool result":
 					c.failed("可能已经执行")
 				case what == "later":

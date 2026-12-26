@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -33,23 +32,17 @@ const (
 )
 
 type chatTiming struct {
-	settle   []time.Duration // waits before each read that looks for a request that got no answer
-	retry    time.Duration   // first wait before connecting again; doubles up to maxRetry
+	retry    time.Duration // first wait before connecting again; doubles up to maxRetry
 	maxRetry time.Duration
 	silence  time.Duration // a stream without even a heartbeat this long is dead
 	text     time.Duration // least time between two texts
 }
 
-var defaultChatTiming = chatTiming{settle: []time.Duration{0, 2 * time.Second, 5 * time.Second}, retry: time.Second,
-	maxRetry: 15 * time.Second, silence: 90 * time.Second, text: 150 * time.Millisecond}
+var defaultChatTiming = chatTiming{retry: time.Second, maxRetry: 15 * time.Second, silence: 90 * time.Second, text: 150 * time.Millisecond}
 
 // HurryChat divides the waits between requests by n, for tests against a fake service.
 func (a *Adapter) HurryChat(n int) {
 	t, by := defaultChatTiming, time.Duration(n)
-	t.settle = slices.Clone(t.settle)
-	for i := range t.settle {
-		t.settle[i] /= by
-	}
 	t.retry, t.maxRetry, t.text = t.retry/by, t.maxRetry/by, 0
 	a.chat = t
 }
@@ -74,9 +67,6 @@ func (a *Adapter) StartChat(ctx context.Context, key, id string, m provider.Chat
 	}
 	data := web.Record(r.Data)
 	if run, ok := chatRunOf(web.Record(data["run"]), id); r.OK && ok && field(web.Record(data["agent"]), "id") == id {
-		return run, nil
-	}
-	if run, ok := a.findFirst(ctx, key, id); ok {
 		return run, nil
 	}
 	return provider.ChatRun{}, &provider.Error{Code: provider.CodeStartUnconfirmed, HTTPStatus: r.Status}
@@ -131,36 +121,16 @@ func refused(r web.Result) bool {
 	return !r.OK && !r.Transport && r.Status >= 400 && r.Status < 500 && r.Status != http.StatusRequestTimeout
 }
 
-// findFirst looks a few times, by reading only, for the run of a start that got no proper answer.
-func (a *Adapter) findFirst(ctx context.Context, key, id string) (provider.ChatRun, bool) {
-	for _, d := range a.chat.settle {
-		if !wait(ctx, d) {
-			break
-		}
-		if run, err := a.OpeningRun(ctx, key, id); err == nil {
-			return run, true
-		}
-	}
-	return provider.ChatRun{}, false
-}
-
-// OpeningRun is the oldest run of an agent. The agent's id was made for one request, which creates its first run with it.
-func (a *Adapter) OpeningRun(ctx context.Context, key, id string) (provider.ChatRun, error) {
+// ChatExists reads the agent alone. Its latestRunId is "if any" and can be its owner's, so it is not looked at.
+func (a *Adapter) ChatExists(ctx context.Context, key, id string) error {
 	if !agentID(id) {
-		return provider.ChatRun{}, &provider.Error{Code: provider.CodeChatGone}
+		return &provider.Error{Code: provider.CodeChatGone}
 	}
-	m, err := a.chatRead(ctx, key, "/v1/agents/"+id+"/runs?limit=100")
-	if err != nil {
-		return provider.ChatRun{}, err
+	m, err := a.chatRead(ctx, key, "/v1/agents/"+id)
+	if err == nil && field(m, "id") != id {
+		return badResponse()
 	}
-	items, err := records(m) // newest first
-	if err != nil {
-		return provider.ChatRun{}, err
-	}
-	if len(items) == 0 || field(m, "nextCursor") != "" {
-		return provider.ChatRun{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
-	}
-	return a.ReadRun(ctx, key, id, field(items[len(items)-1], "id"))
+	return err
 }
 
 func (a *Adapter) ReadRun(ctx context.Context, key, id, rid string) (provider.ChatRun, error) {

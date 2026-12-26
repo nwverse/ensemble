@@ -73,6 +73,7 @@ type Server struct {
 	cut     int
 	fault   func(Request) Fault
 	auto    func(prompt string) string
+	list    func(newestFirst []string) (items []string, nextCursor string)
 	badKey  bool
 	hidden  bool
 	closed  bool
@@ -124,6 +125,20 @@ func (s *Server) set(f func()) {
 
 // Fault decides, per write, what goes wrong. f may block: other requests go on meanwhile.
 func (s *Server) Fault(f func(Request) Fault) { s.set(func() { s.fault = f }) }
+
+// List changes how an agent's runs are listed.
+func (s *Server) List(f func(newestFirst []string) (items []string, nextCursor string)) {
+	s.set(func() { s.list = f })
+}
+
+// SameTime gives every run the time of the first.
+func (s *Server) SameTime() {
+	s.set(func() {
+		for _, r := range s.order {
+			r.created = s.order[0].created
+		}
+	})
+}
 
 // Auto answers every prompt at once. "" leaves the run going.
 func (s *Server) Auto(f func(prompt string) string) { s.set(func() { s.auto = f }) }
@@ -305,7 +320,13 @@ func (s *Server) serve(w http.ResponseWriter, q *http.Request) {
 				items = append(items, s.order[i].json())
 			}
 		}
-		_, _ = io.WriteString(w, `{"items":[`+strings.Join(items, ",")+`]}`)
+		next := ""
+		if s.list != nil {
+			if items, next = s.list(items); next != "" {
+				next = `,"nextCursor":` + quote(next)
+			}
+		}
+		_, _ = io.WriteString(w, `{"items":[`+strings.Join(items, ",")+`]`+next+`}`)
 	case len(parts) == 3 && s.latest[parts[2]] != nil:
 		_, _ = fmt.Fprintf(w, `{"id":%q,"status":"ACTIVE","repos":[],"latestRunId":%q}`, parts[2], s.latest[parts[2]].ID)
 	case len(parts) >= 5 && s.latest[parts[2]] != nil && s.runs[parts[4]] != nil && s.runs[parts[4]].Agent == parts[2]:

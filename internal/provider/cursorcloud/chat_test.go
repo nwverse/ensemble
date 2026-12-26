@@ -165,42 +165,59 @@ func TestChatStopsExactlyItsRun(t *testing.T) {
 // A write whose answer is lost is looked for by reading, and never made again.
 func TestChatNeverRepeatsAWrite(t *testing.T) {
 	for _, first := range []bool{true, false} {
-		for name, c := range map[string]struct {
-			fault cursortest.Fault
-			found bool
-		}{
-			"lost answer": {cursortest.Fault{Lose: true}, true},
-			"no trace":    {cursortest.Fault{Drop: true}, false},
-			"server side": {cursortest.Fault{Status: 503, Code: "upstream_error"}, false},
-			"timeout":     {cursortest.Fault{Status: 408, Code: "x"}, false},
+		for name, fault := range map[string]cursortest.Fault{
+			"lost answer": {Lose: true},
+			"no trace":    {Drop: true},
+			"server side": {Status: 503, Code: "upstream_error"},
+			"timeout":     {Status: 408, Code: "x"},
+			"id is there": {Status: 409, Code: "agent_id_conflict"},
 		} {
+			if !first && name == "id is there" {
+				continue
+			}
 			srv := cursortest.New(t)
 			a := srv.Adapter("")
 			id, code := a.NewChatID(), provider.CodeStartUnconfirmed
 			if !first {
 				id, _ = start(t, a, "hi")
 				srv.Latest().End("FINISHED", "ok")
-				// A start is found by the id made for it. A further message has nothing that names its run.
-				c.found, code = false, provider.CodeSendUnconfirmed
+				code = provider.CodeSendUnconfirmed
 			}
 			before, reads := len(srv.Posts()), len(srv.Reads())
-			srv.Fault(func(cursortest.Request) cursortest.Fault { return c.fault })
-			var run provider.ChatRun
+			srv.Fault(func(cursortest.Request) cursortest.Fault { return fault })
 			var err error
 			if first {
-				run, err = a.StartChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
+				_, err = a.StartChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
 			} else {
-				run, err = a.SendChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
+				_, err = a.SendChat(t.Context(), cursortest.Key, id, provider.ChatMessage{Text: "x"})
 			}
-			if c.found && (err != nil || run.ID != srv.Latest().ID) || !c.found && provider.CodeOf(err) != code {
-				t.Errorf("first=%v %s: %+v, %v", first, name, run, err)
+			if provider.CodeOf(err) != code {
+				t.Errorf("first=%v %s: %v", first, name, err)
 			}
 			if n := len(srv.Posts()) - before; n != 1 {
 				t.Errorf("first=%v %s: %d writes", first, name, n)
 			}
-			if n := len(srv.Reads()) - reads; !first && n != 0 {
-				t.Errorf("%s: %d reads that could only find somebody's run", name, n)
+			if n := len(srv.Reads()) - reads; n != 0 {
+				t.Errorf("first=%v %s: %d reads that could only find somebody's run", first, name, n)
 			}
+		}
+	}
+}
+
+// That an agent is there is read without its runs.
+func TestChatExists(t *testing.T) {
+	srv := cursortest.New(t)
+	a := srv.Adapter("")
+	id, _ := start(t, a, "hi")
+	if err := a.ChatExists(t.Context(), cursortest.Key, id); err != nil {
+		t.Error(err)
+	}
+	if err := a.ChatExists(t.Context(), cursortest.Key, a.NewChatID()); provider.CodeOf(err) != provider.CodeChatGone {
+		t.Errorf("one that is not there: %v", err)
+	}
+	for _, r := range srv.Reads() {
+		if strings.Contains(r, "/runs") {
+			t.Errorf("read %s", r)
 		}
 	}
 }

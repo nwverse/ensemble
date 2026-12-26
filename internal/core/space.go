@@ -1324,6 +1324,7 @@ func (s *Space) addAccount(ctx context.Context, p protocol.AddAccountParams, all
 		s.addMu.Unlock()
 		return protocol.Account{}, err
 	}
+	s.noteCloudAccount(ctx, id, p.Provider)
 	s.addMu.Unlock()
 	s.noteQuota(id, remote.Quota)
 	if p.AsyncSync {

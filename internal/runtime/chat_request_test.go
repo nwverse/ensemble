@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +163,69 @@ func TestCloudUnreadStateSendsNothing(t *testing.T) {
 	c.writes(0)
 	if c.saved() != "{ not json" {
 		t.Errorf("written over: %s", c.saved())
+	}
+}
+
+// What is kept of a closed conversation nobody tries to stop any more goes once its run is read to have ended.
+func TestCloudGivenUpRunThatEndedIsForgotten(t *testing.T) {
+	c := newCloudEnv(t)
+	c.mustSend("hi")
+	run := c.srv.Latest()
+	c.lose(cursortest.Fault{Status: 500, Code: "internal_error"})
+	_, _ = c.close(), c.close()
+	c.fleetEnv.stop()
+	saved, err := loadState(c.statePath())
+	if err != nil || len(saved) != 1 || !saved[0].Chat.Closed {
+		t.Fatalf("saved = %+v, %v", saved, err)
+	}
+	saved[0].Chat.StopSince = time.Now().Add(-25 * time.Hour)
+	if err := saveState(c.statePath(), saved); err != nil {
+		t.Fatal(err)
+	}
+	c.run()
+	eventually(t, "it to be given up", func() bool { return strings.Contains(c.saved(), `"gave_up": true`) })
+	n := len(c.srv.Posts())
+	run.End("FINISHED", "by itself")
+	if cloudRunning(c.update(`"paused":true`)) {
+		t.Error("said to go on")
+	}
+	c.writes(n)
+	if strings.Contains(c.saved(), run.ID) {
+		t.Error("still kept")
+	}
+}
+
+// A Bridge without a Fleet goes on stopping by itself, and leaves a request that came later alone.
+func TestCloudBridgeAloneGoesOnStopping(t *testing.T) {
+	c := newCloudEnv(t)
+	c.fleetEnv.stop()
+	c.gone()
+	o := c.opts
+	o.AccountID, o.StatePath = c.acct.AccountID, filepath.Join(t.TempDir(), "state.json")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	b := New(o)
+	go func() { defer close(done); _ = b.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	c.p = c.peer(c.acct)
+	c.sid = c.start(c.p)
+	c.mustSend("hi")
+	c.lose(cursortest.Fault{Status: 500, Code: "internal_error"})
+	if !cloudRunning(c.update(`"paused":true`)) {
+		t.Fatal("said to have stopped")
+	}
+	c.srv.Fault(nil)
+	c.state(c.srv.Latest(), "CANCELLED")
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[c.sid]
+	*s.binding.Chat = ChatBinding{Format: chatFormat, ID: s.binding.Chat.ID, RunID: "run-00000000-0000-0000-0000-0000000000bb", Awaiting: true, Req: "later"}
+	b.mu.Unlock()
+	n := len(c.srv.Posts())
+	err := b.stopChat(ctx, s, "earlier")
+	b.mu.Lock()
+	if err != nil || len(c.srv.Posts()) != n || !s.binding.Chat.Awaiting {
+		t.Errorf("a stop for an earlier request touched a later one: %v", err)
 	}
 }

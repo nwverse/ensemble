@@ -46,6 +46,7 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 		items        []Item
 	}
 	var chats []*cut
+	var again []*sessionState // to go on stopping once the account is off
 	b.mu.Lock()
 	known = known && b.loadErr == nil && !b.forgot
 	if b.off == nil {
@@ -94,8 +95,22 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 	}
 	stopped := known
 	for _, c := range chats {
-		err := b.stopChat(ctx, c.s)
+		var err error
+		b.mu.Lock()
+		gaveUp, closed := c.s.binding.Chat.GaveUp, c.s.binding.Chat.Closed
+		b.mu.Unlock()
+		if gaveUp {
+			err = b.stillOpen(ctx, c.s)
+		} else {
+			err = b.stopChat(ctx, c.s, "")
+		}
 		stopped = stopped && err == nil
+		if err == nil && closed {
+			b.forgetClosed(c.s)
+		}
+		if err != nil && !gaveUp {
+			again = append(again, c.s)
+		}
 		if err == nil && !c.busy {
 			continue
 		}
@@ -122,6 +137,11 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		delete(b.off, accountID)
+		if !removed && b.rootCtx != nil && b.rootCtx.Err() == nil {
+			for _, s := range again { // a Bridge that Fleet ends now hands this over by its file
+				b.goStoppingLocked(b.rootCtx, s)
+			}
+		}
 		if !removed || !deleteData {
 			return
 		}
@@ -174,31 +194,90 @@ func (b *Bridge) stopOverdueLocked(s *sessionState) bool {
 	return !since.IsZero() && !b.now().Before(since.Add(chatClosingFor))
 }
 
+// stillOpen says why a closed conversation that is not tried to be stopped any more still may run, nil when it ended by
+// itself. It only reads.
+func (b *Bridge) stillOpen(ctx context.Context, s *sessionState) error {
+	b.mu.Lock()
+	c, acct := *s.binding.Chat, s.binding.AccountID
+	b.mu.Unlock()
+	if c.Unsure != "" {
+		return errUntraceable
+	}
+	cc, err := b.chats()
+	if err != nil {
+		return err
+	}
+	run, err := cc.ReadAssistantRun(ctx, acct, c.ID, c.RunID)
+	if err == nil && run.Active {
+		err = errStopPending
+	}
+	return err
+}
+
+func (b *Bridge) forgetClosed(s *sessionState) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closing = slices.DeleteFunc(b.closing, func(x *sessionState) bool { return x == s })
+	_ = b.persistStateLocked()
+}
+
 // goStoppingLocked goes on trying to stop a run its owner wants stopped: that of a conversation that was closed, or of an
-// account that is off. b.mu is held.
+// account that is off. A request that is still on its way is waited for. It is about the request of now only, and ends
+// when another one takes its place. b.mu is held.
 func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 	if b.rootCtx != nil {
 		ctx = b.rootCtx
 	}
-	s.binding.Chat.askStop(b.now())
+	c := s.binding.Chat
+	if s.retrying || c.GaveUp || !c.open() {
+		return
+	}
+	c.askStop(b.now())
 	_ = b.persistStateLocked()
+	s.retrying = true
+	name := c.Req
 	b.turnWG.Add(1)
 	go func() {
 		defer b.turnWG.Done()
+		defer func() {
+			b.mu.Lock()
+			s.retrying = false
+			b.mu.Unlock()
+		}()
 		for gap := b.opts.PollInterval; ; gap = min(gap*2, chatClosingGap) {
 			b.mu.Lock()
-			overdue, closed := b.stopOverdueLocked(s), s.binding.Chat.Closed
+			moved, overdue, closed := c.Req != name || !c.Stopped, b.stopOverdueLocked(s), c.Closed
 			b.mu.Unlock()
+			if moved && !closed {
+				return
+			}
 			var err error
 			text := stopOverdueText
 			if !overdue {
-				err = b.stopChat(ctx, s)
+				err = b.stopChat(ctx, s, name)
+				if errors.Is(err, errUntraceable) {
+					b.mu.Lock()
+					req, unsure := s.req, c.Unsure != ""
+					b.mu.Unlock()
+					if req != nil {
+						select {
+						case <-req.done:
+							continue
+						case <-ctx.Done():
+							return
+						}
+					}
+					if !unsure {
+						continue // its answer came just now
+					}
+					return // kept, as what is not confirmed
+				}
 				var pe *protocol.Error
-				if errors.Is(err, errNoChats) || errors.Is(err, errUntraceable) || errors.As(err, &pe) {
-					return // kept: for a start that can, or as what is not confirmed; or the account is gone
+				if errors.Is(err, errNoChats) || errors.As(err, &pe) {
+					return // kept for a start that can; or the account is gone
 				}
 				b.mu.Lock()
-				gone := provider.CodeOf(err) == provider.CodeChatGone && s.binding.Chat.Awaiting
+				gone := provider.CodeOf(err) == provider.CodeChatGone && c.Awaiting
 				b.mu.Unlock()
 				switch {
 				case err == nil:
@@ -212,17 +291,23 @@ func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 					continue
 				}
 			}
-			if overdue || err != nil {
+			unknown := overdue || err != nil
+			if unknown {
 				b.log.Warn("a cloud conversation was not confirmed to have stopped", "account", s.binding.AccountID, "overdue", overdue, "code", provider.CodeOf(err))
 			}
-			if !closed {
+			switch {
+			case !closed:
 				b.noteOff(s, text)
-				return
+			case unknown:
+				b.mu.Lock()
+				c.GaveUp = true
+				c.Posted, c.Lost, c.Old, c.UnsureMsg = nil, nil, nil, "" // nothing is sent to it again
+				s.binding.Cwd, s.binding.Title = "", ""
+				_ = b.persistStateLocked()
+				b.mu.Unlock()
+			default:
+				b.forgetClosed(s)
 			}
-			b.mu.Lock()
-			b.closing = slices.DeleteFunc(b.closing, func(x *sessionState) bool { return x == s })
-			_ = b.persistStateLocked()
-			b.mu.Unlock()
 			return
 		}
 	}()

@@ -35,8 +35,10 @@ type SessionBinding struct {
 // ChatBinding is one Persona conversation's cloud conversation. It is saved before a request that starts something, so
 // that a request whose answer was lost, by a restart too, is looked for and never made again.
 type ChatBinding struct {
-	ID    string `json:"id,omitempty"`
-	RunID string `json:"run_id,omitempty"` // the last run known
+	// Format is chatFormat for a record whose RunID came in the answer to the request itself (distrust).
+	Format int    `json:"format,omitempty"`
+	ID     string `json:"id,omitempty"`
+	RunID  string `json:"run_id,omitempty"` // the last run known
 	// Awaiting: RunID's answer was not shown yet.
 	Awaiting bool `json:"awaiting,omitempty"`
 	// Unsure is the request that got no answer: chatStarting or chatSending, "" for none.
@@ -52,12 +54,16 @@ type ChatBinding struct {
 	// was ever seen of, and that a later message has followed: they stay unconfirmed. None is ever dropped (maxLostIDs).
 	Posted []string `json:"posted,omitempty"`
 	Lost   []string `json:"lost,omitempty"`
+	// Old are Posted of an earlier format: they went out, or may have, and whether they arrived was a guess.
+	Old []string `json:"old,omitempty"`
 	// Stopped: the owner pressed Stop, and it is not confirmed yet. Closed: the conversation is gone from Persona, and
 	// is kept only until its run is known to have stopped.
 	Stopped bool `json:"stopped,omitempty"`
 	Closed  bool `json:"closed,omitempty"`
 	// StopSince is when stopping what is open now was first asked for. Trying ends a day after it (chatClosingFor).
 	StopSince time.Time `json:"stop_since,omitzero"`
+	// GaveUp: Closed, and not tried to be stopped any more. It is kept so that its account is never said to run nothing.
+	GaveUp bool `json:"gave_up,omitempty"`
 	// How the last turn failed, "" when it did not.
 	Error     string `json:"error,omitempty"`
 	ErrorKind string `json:"error_kind,omitempty"`
@@ -67,6 +73,28 @@ type ChatBinding struct {
 // open says whether something may be running, or waits to be read, at the service.
 func (c *ChatBinding) open() bool {
 	return c != nil && c.ID != "" && (c.Awaiting || c.Unsure != "")
+}
+
+const chatFormat = 2
+
+func newChatBinding() *ChatBinding { return &ChatBinding{Format: chatFormat} }
+
+// distrust makes a record of an earlier format one that names no run. Those could take a run for a request's own by when it
+// began, or for being the first, so what they name may be its owner's: it is not read, followed or stopped. The
+// conversation, what may not be sent again and a tool that may have run are kept.
+func (c *ChatBinding) distrust() {
+	if c.Format >= chatFormat {
+		return
+	}
+	c.Format = chatFormat
+	if c.Awaiting && c.Unsure == "" {
+		c.Unsure = chatSending
+		if n := len(c.Posted); n > 0 {
+			c.UnsureMsg = c.Posted[n-1]
+		}
+	}
+	c.RunID, c.Awaiting, c.Req = "", false, randomUUID()
+	c.Old, c.Posted = append(c.Old, c.Posted...), nil
 }
 
 // askStop notes that what is open is to be stopped. Asking again does not begin the time anew.
@@ -81,10 +109,11 @@ func (c *ChatBinding) askStop(now time.Time) {
 
 func (c *ChatBinding) endStop() { c.Stopped, c.StopSince = false, time.Time{} }
 
-// restore takes back what a request that was refused had written over.
+// restore takes back what a request that was refused had written over. A tool it was to report is as it is now: that it
+// may have run can have been said meanwhile.
 func (c *ChatBinding) restore(b ChatBinding) {
 	c.ID, c.RunID, c.Awaiting, c.Unsure, c.UnsureMsg, c.Req = b.ID, b.RunID, b.Awaiting, b.Unsure, b.UnsureMsg, b.Req
-	c.Tool, c.Posted, c.Lost, c.Stopped, c.StopSince = b.Tool, b.Posted, b.Lost, b.Stopped, b.StopSince
+	c.Posted, c.Lost, c.Stopped, c.StopSince = b.Posted, b.Lost, b.Stopped, b.StopSince
 }
 
 type stateEnvelope struct {

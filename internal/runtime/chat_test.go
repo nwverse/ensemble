@@ -273,15 +273,20 @@ func TestCloudStop(t *testing.T) {
 	if got := c.texts(); !strings.Contains(got[len(got)-1], "没能确认云端已经停下") {
 		t.Fatalf("conversation = %q", got)
 	}
-	// The run goes on, so the next message is not sent into it.
-	c.srv.Fault(nil)
+	// The run goes on, so the next message is not sent into it: stopping is tried once more instead.
 	before := len(c.srv.Posts())
-	if err := c.send("too early"); rpcCode(err) != "busy" {
+	if err := c.send("next again"); rpcCode(err) != "busy" {
 		t.Fatalf("err = %v", err)
 	}
-	c.writes(before)
+	if posts := c.writes(before + 1); !strings.HasSuffix(posts[before].Path, "/cancel") {
+		t.Fatalf("wrote %s", posts[before].Path)
+	}
 	c.srv.Latest().End("FINISHED", "late")
-	c.answered("late")
+	c.srv.Fault(nil)
+	c.srv.Auto(func(string) string { return "goes on" })
+	c.mustSend("next again")
+	c.answered("goes on")
+	c.says("text:late")
 }
 
 // Stop while the message is on its way: the run it starts is stopped as soon as it is known.
@@ -390,18 +395,19 @@ func TestCloudUnknownStartIsNeverRepeated(t *testing.T) {
 		t.Fatalf("after a restart: %v", err)
 	}
 	c.writes(1)
-	// Now it can be seen, still running: its answer comes, and then the conversation goes on.
+	// Now its agent can be seen. Which run the start began cannot: it stays unconfirmed, and the conversation goes on.
 	c.srv.Hide(false)
-	if err := c.send("hi"); err != nil {
+	if err := c.send("hi"); rpcCode(err) != "send_unconfirmed" {
 		t.Fatal(err)
 	}
-	c.srv.Latest().End("FINISHED", "found")
-	c.answered("found")
-	c.writes(1)
+	if err := c.send("fourth"); rpcCode(err) != "busy" {
+		t.Fatalf("while its run goes on: %v", err)
+	}
+	c.srv.Latest().End("FINISHED", "not shown")
 	c.srv.Auto(func(string) string { return "on" })
 	c.mustSend("fourth")
 	c.answered("on")
-	if c.writes(2); len(c.srv.Agents()) != 1 {
+	if c.writes(3); len(c.srv.Agents()) != 1 {
 		t.Fatalf("agents = %v", c.srv.Agents())
 	}
 }
@@ -437,9 +443,8 @@ func TestCloudRestartWithAnUnansweredRequest(t *testing.T) {
 			}
 			c.restart(func() { c.srv.Hide(false) })
 			switch {
-			case arrived && first: // a further message's run cannot be told from its owner's
-				c.srv.Latest().End("FINISHED", "found")
-				c.answered("found")
+			case arrived && first: // the agent is there, but which run is the start's cannot be told
+				c.failed("认不出它对应 Cursor 里的哪次运行")
 			case first:
 				c.failed("不会再开一个")
 			default:
