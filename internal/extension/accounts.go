@@ -1217,11 +1217,16 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		// this account's automatic pairing is queued or running: its progress shows above as it moves
 		v.RefreshAfter = 5
 	}
+	removeWords := ""
+	if a.assistantFit(acct.Provider).Cloud {
+		removeWords = l.t("如果它当主助手时还在云端运行，会先尝试停止，最多等 15 秒，不保证能停下。移除后这里就停不了它了；没能确认时，云端可能继续消耗用量，请到 Cursor 里核对。",
+			" If it still runs in the cloud as your assistant, stopping it is tried first, for up to 15 seconds, and may not work. Once removed it can no longer be stopped from here. When that is not confirmed it may go on using your allowance: check in Cursor.")
+	}
 	sections = append(sections, wire.Section{Title: l.t("移除", "Remove"), Items: []wire.Component{
 		{Type: "button", Title: l.t("移除这个账号（保留聊天记录）", "Remove (keep the chats)"), Role: "destructive", Action: &wire.Action{ID: actRemove,
-			Confirm: l.t("移除后，保存的密钥或登录会被删除，以前的对话和消息还留着。", "Removing deletes the saved key or sign-in and keeps the chats and messages.")}},
+			Confirm: l.t("移除后，保存的密钥或登录会被删除，以前的对话和消息还留着。", "Removing deletes the saved key or sign-in and keeps the chats and messages.") + removeWords}},
 		{Type: "button", Title: l.t("移除并删除所有聊天记录", "Remove and delete the chats"), Role: "destructive", Action: &wire.Action{ID: actPurge,
-			Confirm: l.t("密钥、对话和消息都会被删除，不能恢复。", "The key, chats and messages are all deleted, for good.")}},
+			Confirm: l.t("密钥、对话和消息都会被删除，不能恢复。", "The key, chats and messages are all deleted, for good.") + removeWords}},
 	}})
 	v.Sections = sections
 	return v

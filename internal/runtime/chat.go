@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -622,7 +623,7 @@ func (b *Bridge) handleChatClose(ctx context.Context, sessionID string) (any, er
 	}
 	b.pushNewItems(sessionID, items)
 	b.endLive(s)
-	sctx, done := stopContext(ctx)
+	sctx, done := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(b.opts.closeWait, chatStopTimeout))
 	defer done()
 	if req != nil {
 		select {
@@ -631,11 +632,17 @@ func (b *Bridge) handleChatClose(ctx context.Context, sessionID string) (any, er
 		}
 	}
 	err := b.stopChat(sctx, s, "")
+	if b.opts.closeStopped != nil {
+		b.opts.closeStopped()
+	}
 
 	b.mu.Lock()
 	s.stopping--
-	if err == nil && c.open() {
-		err = errOtherRequest // something else is open by now
+	// What was found out can be out of date: what counts is whether something is open now.
+	if !c.open() {
+		err = nil
+	} else if err == nil {
+		err = errOtherRequest
 	}
 	if (err != nil || tool != "") && !s.askClose {
 		s.askClose = true

@@ -87,6 +87,7 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 	}
 	for _, c := range chats {
 		if c.req != nil {
+			b.waitsFor("account", c.req)
 			select {
 			case <-c.req.done:
 			case <-ctx.Done():
@@ -155,6 +156,12 @@ func (b *Bridge) accountOff(ctx context.Context, accountID string) (bool, func(r
 			b.loadErr = nil // the file is this account's alone, and its owner wants it gone
 		}
 		_ = b.persistStateLocked()
+	}
+}
+
+func (b *Bridge) waitsFor(where string, req *chatRequest) {
+	if b.opts.waits != nil {
+		b.opts.waits(where, req.id)
 	}
 }
 
@@ -291,6 +298,7 @@ func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 				return
 			}
 			if overdue && req != nil {
+				b.waitsFor("overdue", req)
 				select {
 				case <-req.done:
 					continue
@@ -317,6 +325,7 @@ func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 					}
 					b.mu.Unlock()
 					if req != nil {
+						b.waitsFor("untraceable", req)
 						select {
 						case <-req.done:
 						case <-ctx.Done():
@@ -330,8 +339,19 @@ func (b *Bridge) goStoppingLocked(ctx context.Context, s *sessionState) {
 					return // kept for a start that can; or the account is gone
 				}
 				b.mu.Lock()
-				gone := provider.CodeOf(err) == provider.CodeChatGone && c.Awaiting
+				gone, req := provider.CodeOf(err) == provider.CodeChatGone && c.Awaiting, s.req
 				b.mu.Unlock()
+				if gone && req != nil {
+					// Its answer came, and the stop that met it is not done yet. That one can still end otherwise, so it is
+					// waited for, without asking the service again meanwhile, and then what is open is looked at anew.
+					b.waitsFor("gone", req)
+					select {
+					case <-req.done:
+						continue
+					case <-ctx.Done():
+						return
+					}
+				}
 				switch {
 				case err == nil:
 					text = offStoppedText

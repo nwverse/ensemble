@@ -72,7 +72,7 @@ type ChatBinding struct {
 
 // open says whether something may be running, or waits to be read, at the service.
 func (c *ChatBinding) open() bool {
-	return c != nil && c.ID != "" && (c.Awaiting || c.Unsure != "")
+	return c != nil && (c.Awaiting || c.Unsure != "")
 }
 
 const chatFormat = 2

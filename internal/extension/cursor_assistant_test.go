@@ -9,9 +9,11 @@ import (
 
 	pac "github.com/nwverse/ensemble"
 	"github.com/nwverse/ensemble/internal/core"
+	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud/cursortest"
+	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/persona/sdk/go/exttest"
 )
 
@@ -78,5 +80,54 @@ func TestCursorCloudAsMainAssistant(t *testing.T) {
 	}
 	if n := len(srv.Posts()); n != 0 {
 		t.Fatalf("switching it wrote to Cursor %d times", n)
+	}
+}
+
+// Pausing and removing say what may go on in the cloud, in both languages, for an account that can run there and no other.
+// What removing deletes is still said.
+func TestCloudLimitsAreSaidBeforePausingAndRemoving(t *testing.T) {
+	srv := cursortest.New(t)
+	club := core.New(core.Options{Registry: provider.NewRegistry(srv.Adapter(""), echo.New()), FollowUps: []time.Duration{}, WatchLimit: -1})
+	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), json.RawMessage(`{"assistant_runtime":true,"demo_echo":true}`))
+	space, err := club.Space(context.Background(), core.DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prov, key := range map[string]string{cursorcloud.Name: cursortest.Key, echo.Name: demoCredential} {
+		a, err := space.AddAccount(context.Background(), protocol.AddAccountParams{Provider: prov, Credential: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for locale, w := range map[string]struct{ limits, removed, purged []string }{
+			"zh-Hans": {[]string{"最多等 15 秒", "不保证能停下", "可能继续消耗用量", "到 Cursor 里核对"}, []string{"保存的密钥或登录会被删除"}, []string{"不能恢复"}},
+			"en":      {[]string{"up to 15 seconds", "may not work", "go on using your allowance", "check in Cursor"}, []string{"deletes the saved key"}, []string{"for good"}},
+		} {
+			v := renderIn(t, h, locale, pageState{Page: pageAccount, Account: a.AccountID})
+			said := map[string]string{}
+			for _, sec := range v.Sections {
+				for _, it := range sec.Items {
+					if it.Action != nil {
+						said[it.Action.ID] = it.Action.Confirm
+					}
+				}
+			}
+			for _, id := range []string{actPause, actRemove, actPurge} {
+				if said[id] == "" {
+					t.Fatalf("%s %s: %s asks nothing", prov, locale, id)
+				}
+				for _, l := range w.limits {
+					if got := strings.Contains(said[id], l); got != (prov == cursorcloud.Name) {
+						t.Errorf("%s %s %s: %q said: %v", prov, locale, id, l, got)
+					}
+				}
+			}
+			for id, words := range map[string][]string{actRemove: w.removed, actPurge: w.purged} {
+				for _, l := range words {
+					if !strings.Contains(said[id], l) {
+						t.Errorf("%s %s %s no longer says %q", prov, locale, id, l)
+					}
+				}
+			}
+		}
 	}
 }

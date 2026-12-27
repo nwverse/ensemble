@@ -60,6 +60,12 @@ type Options struct {
 	// its own; setSessions replaces the client's SetAssistantSessions.
 	sharedStatePath string
 	setSessions     func(ctx context.Context, keys []string)
+	// closeWait is how long closing a chat waits for its request and its stop, 0 for chatStopTimeout. Tests shorten it.
+	closeWait time.Duration
+	// closeStopped runs in a close between what its stop found out and the lock it decides under. Only tests set it.
+	closeStopped func()
+	// waits is called just before something waits for the request named req to end. Only tests set it.
+	waits func(where, req string)
 }
 
 type accountTarget struct {
