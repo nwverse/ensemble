@@ -43,7 +43,7 @@ func New(client *http.Client, environment string) *Adapter {
 	return a
 }
 func (*Adapter) Capabilities() []provider.Capability {
-	return []provider.Capability{provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts}
+	return []provider.Capability{provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts, provider.CapMachines}
 }
 func (*Adapter) Describe() provider.Descriptor {
 	return provider.Descriptor{Label: "Cursor Cloud", Origin: provider.OriginBuiltin}

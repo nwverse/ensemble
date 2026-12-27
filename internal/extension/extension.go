@@ -173,6 +173,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	caps.Store(&hubCaps{})
 	page := accountsPage(club, &hubPtr, driver, &runtimeOn, inboxCfg, handoffs, &caps)
 	shells := newWebShells(club, hubPtr.Load)
+	clouds := newCloudHosts(club)
 	tool := toolsHandler(club, driver, panel, waits, handoffs)
 	return ext.Program{
 		ID:       ID,
@@ -308,6 +309,8 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			// The interactive WebShell (terminal_sessions, webshell_pty.go): the hub calls it only for a session the
 			// owner confirmed on a full device.
 			ext.TerminalNamespace: shells.handler(),
+			// The accounts' cloud computers (cloud_hosts, cloud_hosts.go): read-only.
+			ext.CloudNamespace: clouds.handler(),
 			ext.ConnectorNamespace: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				if ext.Contribution(params) == InboxConnector {
 					return in.handler()(ctx, method, params)

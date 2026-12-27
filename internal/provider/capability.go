@@ -49,6 +49,7 @@ const (
 	CapMCPPair           Capability = "mcp_pair"           // MCPAutoPairer
 	CapUnread            Capability = "unread"             // UnreadClearer (+ UnreadSupporter)
 	CapSiblings          Capability = "entry_siblings"     // EntrySiblings
+	CapMachines          Capability = "cloud_machines"     // MachineReader
 )
 
 // CapabilityInfo describes one capability.
@@ -98,6 +99,8 @@ var catalog = []CapabilityInfo{
 	{CapUnread, "UnreadClearer", false, has[UnreadClearer]},
 	// A sibling entry is another provider's account the club adds on its own, bound to this account's credential.
 	{CapSiblings, "EntrySiblings", true, has[EntrySiblings]},
+	// Its answers become rows of Persona's cloud servers, so which services give them is the manifest's to say.
+	{CapMachines, "MachineReader", true, has[MachineReader]},
 }
 
 // Catalog is every capability Ensemble knows, in a stable order.

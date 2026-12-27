@@ -73,7 +73,10 @@ func (a *Adapter) environmentID(ctx context.Context, key, name string) (string, 
 	return id, nil
 }
 func (a *Adapter) walkNames(ctx context.Context, key, name string, visit func(string, string) error) error {
-	q := url.Values{"query": {name}, "named": {"true"}, "limit": {"100"}}
+	q := url.Values{"named": {"true"}, "limit": {"100"}}
+	if name != "" { // the API refuses an empty query
+		q.Set("query", name)
+	}
 	seen := map[string]bool{}
 
 	for page := 0; page < maxAgentPages; page++ {
