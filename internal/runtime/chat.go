@@ -746,7 +746,7 @@ func (b *Bridge) runChatTurn(ctx context.Context, s *sessionState, epoch uint64,
 		}
 		if !allowed {
 			b.setAsking(s, epoch, "")
-			b.addNotice(s, epoch, "没有执行工具「"+name+"」：你没有同意，或没能问到你。它不会收到任何结果。")
+			b.addNotice(s, epoch, "没有执行工具「"+name+"」：你没有亲自同意，或没能问到你。它不会收到任何结果。")
 			b.finishTurnDone(s, epoch)
 			return
 		}

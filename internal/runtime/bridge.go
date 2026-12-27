@@ -1226,7 +1226,7 @@ func (b *Bridge) runWatchTurn(ctx context.Context, s *sessionState, epoch uint64
 			if name, rawArgs, ok := relayedCall(lastReplyText, offered); ok {
 				step++
 				if !b.confirmTool(ctx, s, epoch, step, name, rawArgs) {
-					b.addNotice(s, epoch, "没有执行工具「"+name+"」：你没有同意，或没能问到你。它不会收到任何结果。")
+					b.addNotice(s, epoch, "没有执行工具「"+name+"」：你没有亲自同意，或没能问到你。它不会收到任何结果。")
 					b.finishTurnDone(s, epoch)
 					return true
 				}
