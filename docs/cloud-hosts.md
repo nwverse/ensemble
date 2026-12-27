@@ -9,6 +9,7 @@
 | 贡献 id | 一台机器是什么 | 读哪些接口 |
 | --- | --- | --- |
 | `cursor` | 一个 Cursor 云端 Agent 的虚拟机。保存的环境是模板，不算机器 | `GET /v1/agents`、`/v1/agents/{id}`、`/v1/agents/{id}/runs/{runId}`、`/v1/environments`、`/v1/environments/{id}` |
+| `grok-bot` | 一个 Grok 账号的电脑。同账号的多个 Bot 共用这一台，只列一次 | `GetSandBoxRunState`（桌面客户端使用的接口，没有公开文档） |
 
 其他服务没有接入。新增一家要同时改清单里的 `cloud_hosts` 和 `internal/extension/cloud_hosts.go` 的 `cloudHostProviders`，并实现 `provider.MachineReader`。
 
@@ -25,10 +26,21 @@
 | ARCHIVED | 不列出。已关联电脑的仍可查询，报 `unknown` |
 | 跑在自己机器上的 Agent（`env.type` 为 `pool` 或 `machine`） | 不列出 |
 
+| Grok Bot | 状态 |
+| --- | --- |
+| running、ready、active | `running` |
+| starting、booting、creating、resuming | `starting` |
+| pausing、suspending、stopping | `stopping` |
+| paused、sleeping、suspended、hibernated | `stopped`，注明已休眠 |
+| stopped、off | `stopped` |
+| 其他或没有返回 | `unknown` |
+
+Grok Bot 的电脑画面只能在它的应用里看，「打开原页面」打开的是 [Grok 控制台的 Grok Bot 页](https://grok.com/dashboard/grok-bot)。Ensemble 不提供唤醒。
+
 ## 规则
 
 - 每家最多列 50 台，按最近使用排序。Cursor 按创建时间分页，所以先读最多 5 页（500 个）再排序。没列全时 `partial` 为真。
-- 名称是「环境 · 系统 · 编号末 8 位」。不用任务标题：没有起名时 Cursor 会按提示词生成标题，等于把对话内容交出去。
+- Cursor 机器的名称是「环境 · 系统 · 编号末 8 位」。不用任务标题：没有起名时 Cursor 会按提示词生成标题，等于把对话内容交出去。
 - 系统取自环境保存的配置。环境在机器创建后改过的，会注明是环境现在的设置。
 - 结果在内存里保留 30 秒。服务返回 429 后，在它要求的时间内（没说就 1 分钟，最长 10 分钟）不再请求，手动刷新也一样。
 - 同一个登录接入两次只列一次。暂停的账号不请求。一个账号失败不影响其他账号；全部失败才报错。

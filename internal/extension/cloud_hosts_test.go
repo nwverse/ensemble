@@ -24,35 +24,46 @@ import (
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
+	"github.com/nwverse/ensemble/internal/provider/grokbot"
 	"github.com/nwverse/ensemble/internal/store"
 )
 
 // cloudService is a fake of the services behind cloud_hosts. Every account is one key: SECRET-KEY-<n>. It keeps the
-// requests made since reset and fails the test on any that is not a known read.
+// requests made, and fails the test on any, once the accounts are added, that is not a known read of a machine.
 type cloudService struct {
-	t      *testing.T
-	mu     sync.Mutex
-	calls  []string
-	agents map[string][]string // the key's agents, as JSON
-	status map[string]int      // the key's answer, 200 when absent
+	t       *testing.T
+	mu      sync.Mutex
+	calls   []string
+	agents  map[string][]string // the key's agents, as JSON
+	status  map[string]int      // the key's answer, 200 when absent
+	pairing bool                // an account is being added, which reads its chats and allowance too
 }
 
-var cloudReads = regexp.MustCompile(`^GET api\.cursor\.com/v1/(me|models|agents|agents/[^/]+|agents/[^/]+/runs(/[^/]+)?|environments|environments/[^/]+)$`)
+var cloudReads = regexp.MustCompile(`^(GET api\.cursor\.com/v1/(agents|agents/[^/]+|agents/[^/]+/runs/[^/]+|environments|environments/[^/]+)|POST api2\.cursor\.sh/aiserver\.v1\.SandBoxService/GetSandBoxRunState)$`)
 
 func (s *cloudService) RoundTrip(r *http.Request) (*http.Response, error) {
 	line := r.Method + " " + r.URL.Host + r.URL.Path
-	if !cloudReads.MatchString(line) {
-		s.t.Errorf("not a read: %s", line)
+	key, _, basic := r.BasicAuth()
+	if !basic {
+		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
-	key, _, _ := r.BasicAuth()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.pairing && !cloudReads.MatchString(line) {
+		s.t.Errorf("not a read of a machine: %s", line)
+	}
 	s.calls = append(s.calls, key+" "+line)
 	code, body := cmpStatus(s.status[key]), `{}`
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
 	case code != 200:
 		body = `{"error":{"code":"x","message":"SECRET-UPSTREAM ` + key + `"}}`
+	case strings.HasSuffix(r.URL.Path, "/GetMe"):
+		body = `{"authId":"grok-` + key[len(key)-1:] + `","email":"SECRET-MAIL@example.test"}`
+	case strings.HasSuffix(r.URL.Path, "/ListGrokBotAgents"): // two Bots, one computer
+		body = `{"agents":[{"agentId":"b1","name":"SECRET-BOT","viewerSessionId":"s1"},{"agentId":"b2","name":"SECRET-BOT","viewerSessionId":"s2"}]}`
+	case strings.HasSuffix(r.URL.Path, "/GetSandBoxRunState"):
+		body = `{"state":"SANDBOX_RUN_STATE_PAUSED","image":"SECRET-IMAGE"}`
 	case r.URL.Path == "/v1/me":
 		body = `{"userId":7` + key[len(key)-1:] + `,"userEmail":"SECRET-MAIL@example.test"}`
 	case r.URL.Path == "/v1/models": // the pairing's, not a listing's
@@ -91,6 +102,12 @@ func (s *cloudService) set(key string, status int) {
 	s.status[key] = status
 }
 
+func (s *cloudService) pair(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pairing = on
+}
+
 // since is how many requests key made since the last call of since.
 func (s *cloudService) since(key string) int {
 	s.mu.Lock()
@@ -112,6 +129,8 @@ func cloudAgent(n int, status string) string {
 const (
 	cloudKey1 = "SECRET-KEY-1"
 	cloudKey2 = "SECRET-KEY-2"
+	grokKey1  = "SECRET-GROK-1"
+	grokKey2  = "SECRET-GROK-2"
 )
 
 func newCloudService(t *testing.T) *cloudService {
@@ -125,15 +144,22 @@ func newCloudService(t *testing.T) *cloudService {
 // params and answer to cloud.schema.json.
 func cloudHub(t *testing.T, s *cloudService, keys ...string) (*exttest.Host, *core.Space, []string) {
 	t.Helper()
-	club := core.New(core.Options{Registry: provider.NewRegistry(cursorcloud.New(&http.Client{Transport: s}, "")), FollowUps: []time.Duration{}, WatchLimit: -1})
+	club := core.New(core.Options{Registry: provider.NewRegistry(cursorcloud.New(&http.Client{Transport: s}, ""),
+		grokbot.New(grokbot.Options{Client: &http.Client{Transport: s}})), FollowUps: []time.Duration{}, WatchLimit: -1})
 	h := startHost(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), json.RawMessage(`{"browser_providers":false}`))
 	space, err := club.Space(t.Context(), core.DefaultSpace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var ids []string
+	s.pair(true)
+	defer s.pair(false)
 	for _, k := range keys {
-		a, err := space.AddAccount(t.Context(), protocol.AddAccountParams{Provider: cursorcloud.Name, Credential: k})
+		service := cursorcloud.Name
+		if strings.HasPrefix(k, "SECRET-GROK") {
+			service = grokBot
+		}
+		a, err := space.AddAccount(t.Context(), protocol.AddAccountParams{Provider: service, Credential: k})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,6 +346,50 @@ func TestCloudHostGoneAndForeign(t *testing.T) {
 	if _, err := listCloud(t, h, "muse", true); !errors.As(err, &e) || e.Code != wire.ErrorCodeNoContribution {
 		t.Errorf("a contribution the manifest does not have: %v", err)
 	}
+}
+
+func TestCloudHostsGrokBot(t *testing.T) {
+	s := newCloudService(t)
+	h, space, ids := cloudHub(t, s, grokKey1, grokKey2, cloudKey1)
+	sessions, err := space.Store().AccountSessions(t.Context(), ids[0])
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("the fixture's two Bots: %+v %v", sessions, err)
+	}
+	got, err := listCloud(t, h, "grok-bot", true)
+	if err != nil || got.Partial || len(got.Instances) != 2 { // one for each account, not for each Bot
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got.Instances[0].Account == got.Instances[1].Account {
+		t.Errorf("one account twice: %+v", got.Instances)
+	}
+	for _, in := range got.Instances { // in either order: neither says when it was last used
+		if !slices.Contains(ids[:2], string(in.Account)) || in.ID != "computer" || in.DisplayName != "Grok Bot 的电脑" || in.State != wire.CloudInstanceStateStopped ||
+			in.StateDetail != "机器已休眠" || in.ConsoleURL != grokbot.MachineURL || in.Spec != nil {
+			t.Errorf("%+v", in)
+		}
+	}
+	if n := s.since(grokKey1); n != 1 {
+		t.Errorf("%d requests for one look", n)
+	}
+	_, err = readCloudOne(t, h, "grok-bot", ids[0], "other")
+	wantCode(t, err, wire.CloudErrorCodeNotFound)
+	// Each service answers for itself: what fails in one leaves the other as it is, and an account is only its own's.
+	s.set(cloudKey1, 500)
+	_, err = listCloud(t, h, "cursor", true)
+	wantCode(t, err, wire.CloudErrorCodeFailed)
+	if got, err := listCloud(t, h, "grok-bot", true); err != nil || len(got.Instances) != 2 {
+		t.Errorf("Cursor's failure reached Grok Bot: %+v %v", got, err)
+	}
+	s.set(cloudKey1, 200)
+	s.set(grokKey1, 429)
+	s.set(grokKey2, 429)
+	_, err = listCloud(t, h, "grok-bot", true)
+	wantCode(t, err, wire.CloudErrorCodeRateLimited)
+	if got, err := listCloud(t, h, "cursor", true); err != nil || len(got.Instances) != 2 {
+		t.Errorf("Grok Bot's failure reached Cursor: %+v %v", got, err)
+	}
+	_, err = readCloudOne(t, h, "cursor", ids[0], "computer")
+	wantCode(t, err, wire.CloudErrorCodeNotFound)
 }
 
 // The manifest and the program name the same providers, and nobody else's machines are offered.

@@ -116,6 +116,11 @@
         "id": "cursor",
         "name": "Cursor Cloud",
         "vendor": "cursor"
+      },
+      {
+        "id": "grok-bot",
+        "name": "Grok Bot",
+        "vendor": "grok"
       }
     ]
   },

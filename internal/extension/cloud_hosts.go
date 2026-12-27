@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
+	"github.com/nwverse/ensemble/internal/provider/grokbot"
 	"github.com/nwverse/ensemble/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -27,7 +28,8 @@ import (
 // cloudHostProviders are the manifest's cloud_hosts contributions and the provider each speaks for. A provider is
 // listed only when it is named here and in the manifest.
 var cloudHostProviders = map[string]string{
-	"cursor": cursorcloud.Name,
+	"cursor":   cursorcloud.Name,
+	"grok-bot": grokBot,
 }
 
 const (
@@ -275,6 +277,9 @@ func cloudHostInstance(l lang, account string, m provider.Machine, at time.Time)
 // cloudHostName is the environment, its system and the end of the id. The task's title is left out: Cursor writes it
 // from the prompt when none was given, which would put the conversation in the hub's records.
 func cloudHostName(l lang, m provider.Machine) string {
+	if m.ID == grokbot.MachineID {
+		return l.t("Grok Bot 的电脑", "Grok Bot computer")
+	}
 	env := clipRunes(strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
