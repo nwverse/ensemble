@@ -137,6 +137,9 @@ func (s *Space) UpdateAccount(ctx context.Context, p protocol.UpdateAccountParam
 		})
 	}
 	if p.AssistantConsent != nil {
+		if *p.AssistantConsent {
+			s.noteCloudConsent(ctx, a)
+		}
 		if err := s.setAccountFlag(ctx, settingAssistantConsents, a.AccountID, *p.AssistantConsent); err != nil {
 			return protocol.Account{}, err
 		}

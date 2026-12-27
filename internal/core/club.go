@@ -103,9 +103,11 @@ type Club struct {
 	timers map[*time.Timer]struct{}
 	// accountOff is OnAccountOff's function of each space.
 	accountOff map[string]AccountOff
-	closed     bool
-	wg         sync.WaitGroup
-	onClose    sync.Once
+	// accountPurge is OnAccountPurge's function of each space.
+	accountPurge map[string]func(accountID string)
+	closed       bool
+	wg           sync.WaitGroup
+	onClose      sync.Once
 }
 
 // New is a club.

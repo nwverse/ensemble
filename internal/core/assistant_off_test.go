@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -23,6 +24,48 @@ func (meOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 		body = `{"userId":42}`
 	}
 	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+// Agreeing is recorded once, and never over what is known. With no bridge the account is doubted still.
+func TestFirstConsentIsRecorded(t *testing.T) {
+	yes, no := true, false
+	for _, x := range []struct {
+		provider, before, after string
+		agreed                  bool
+	}{
+		{cursorcloud.Name, "", "agreed", false},
+		{cursorcloud.Name, "", "", true},
+		{cursorcloud.Name, "0", "0", false},
+		{cursorcloud.Name, "1", "1", false},
+		{echo.Name, "", "", false},
+	} {
+		ctx := t.Context()
+		c := New(Options{Registry: provider.NewRegistry(cursorcloud.New(&http.Client{Transport: meOnly{}}, ""), echo.New()), NoRecovery: true, FollowUps: []time.Duration{}})
+		defer c.Close()
+		s, err := c.Space(ctx, DefaultSpace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.InsertAccount(ctx, store.Account{AccountID: "old", Provider: x.provider, Status: protocol.AccountActive}); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(s.setAccountFlag(ctx, settingAssistantConsents, "old", x.agreed), s.store.PutSetting(ctx, cloudChatKey("old"), x.before)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: "old", AssistantConsent: &yes}); err != nil {
+			t.Fatal(err)
+		}
+		if v, _, _ := s.store.Setting(ctx, cloudChatKey("old")); v != x.after {
+			t.Errorf("%+v: recorded %q", x, v)
+		}
+		if may, want := s.MayRunInCloud(ctx, "old"), x.after == "1" || x.agreed; may != want {
+			t.Errorf("%+v: may run %v, want %v", x, may, want)
+		}
+		a, err := s.UpdateAccount(ctx, protocol.UpdateAccountParams{AccountID: "old", AssistantConsent: &no})
+		if want := x.provider == cursorcloud.Name && x.after != "0"; err != nil || a.CloudRunning != want {
+			t.Errorf("%+v: with no bridge running %v, want %v, %v", x, a.CloudRunning, want, err)
+		}
+	}
 }
 
 // Whether something may run in the cloud is what the bridge says. Nothing recorded does not overrule it, and with no

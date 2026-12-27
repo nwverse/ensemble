@@ -158,14 +158,37 @@ func (c *Club) OnAccountOff(space string, f AccountOff) {
 	c.accountOff[space] = f
 }
 
+// OnAccountPurge sets what deletes the saved assistant conversations of an account that was removed with its data while the
+// space has no AccountOff, which does it otherwise.
+func (c *Club) OnAccountPurge(space string, f func(accountID string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accountPurge == nil {
+		c.accountPurge = map[string]func(string){}
+	}
+	c.accountPurge[space] = f
+}
+
 // cloudChatKey is the setting that says whether an account ever began an assistant conversation in the cloud: "1" when it
-// did, "0" when it was paired since this is recorded and did not. "" is not known.
+// did, "0" when it was paired since this is recorded and did not, "agreed" when its owner first agreed since and it did
+// not since then. "" is not known.
 func cloudChatKey(accountID string) string { return "assistant.cloud.v1." + accountID }
 
 // noteCloudAccount records that a new account began no conversation yet.
 func (s *Space) noteCloudAccount(ctx context.Context, accountID, providerName string) {
 	if s.hasAssistantChat(providerName) {
 		_ = s.store.PutSetting(ctx, cloudChatKey(accountID), "0")
+	}
+}
+
+// noteCloudConsent is called before accountID's owner agrees. Without it, an account from before the record that is agreed to
+// now could not be told from one that was used and whose saved conversations are gone.
+func (s *Space) noteCloudConsent(ctx context.Context, a store.Account) {
+	if !s.hasAssistantChat(a.Provider) || s.AssistantConsented(ctx, a.AccountID) {
+		return
+	}
+	if v, _, err := s.store.Setting(ctx, cloudChatKey(a.AccountID)); err == nil && v == "" {
+		_ = s.store.PutSetting(ctx, cloudChatKey(a.AccountID), "agreed")
 	}
 }
 
@@ -185,7 +208,7 @@ func (s *Space) MayRunInCloud(ctx context.Context, accountID string) bool {
 func (s *Space) turnOff(ctx context.Context, a store.Account) (stopped bool, done func(removed, deleteData bool)) {
 	cloud := s.hasAssistantChat(a.Provider)
 	s.club.mu.Lock()
-	f := s.club.accountOff[s.name]
+	f, purge := s.club.accountOff[s.name], s.club.accountPurge[s.name]
 	s.club.mu.Unlock()
 	if f != nil {
 		stopped, done = f(ctx, a.AccountID)
@@ -195,5 +218,9 @@ func (s *Space) turnOff(ctx context.Context, a store.Account) (stopped bool, don
 		v, _, err := s.store.Setting(ctx, cloudChatKey(a.AccountID))
 		stopped = err == nil && v == "0"
 	}
-	return stopped || !cloud, func(bool, bool) {}
+	return stopped || !cloud, func(removed, deleteData bool) {
+		if removed && deleteData && purge != nil {
+			purge(a.AccountID)
+		}
+	}
 }

@@ -3,6 +3,8 @@ package extension
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud/cursortest"
 	"github.com/nwverse/ensemble/internal/provider/echo"
 	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // A Cursor Cloud account can be the main assistant without an environment for jobs. It is off at first, and its owner
@@ -129,5 +132,35 @@ func TestCloudLimitsAreSaidBeforePausingAndRemoving(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// With the assistant feature off, removing an account with its transcripts still deletes what it saved of them.
+func TestPurgeDeletesAssistantChatsWhileTheFeatureIsOff(t *testing.T) {
+	data := t.TempDir()
+	club := core.New(core.Options{Registry: provider.NewRegistry(echo.New()), FollowUps: []time.Duration{}, WatchLimit: -1})
+	h := exttest.StartWith(t, pac.Manifest, exttest.Serve(t, Program(club, pac.Version())), func(p *wire.InitializeParams) {
+		p.Config, p.Extension.DataDir = json.RawMessage(`{"assistant_runtime":false,"demo_echo":true}`), data
+	})
+	space, err := club.Space(context.Background(), core.DefaultSpace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := space.AddAccount(context.Background(), protocol.AddAccountParams{Provider: echo.Name, Credential: demoCredential})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, shared := filepath.Join(data, "runtime-state-"+a.AccountID+".json"), filepath.Join(data, "runtime-state.json")
+	for _, p := range []string{mine, shared} {
+		if err := os.WriteFile(p, []byte("private words"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	act(t, h, pageState{Page: pageAccount, Account: a.AccountID}, actPurge, nil)
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Errorf("the account's file is still there: %v", err)
+	}
+	if _, err := os.Stat(shared); err != nil {
+		t.Errorf("the shared file: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud/cursortest"
 )
 
@@ -348,7 +350,11 @@ func TestCloudAccountOffWaitsForARefusal(t *testing.T) {
 					t.Errorf("waits for B %d times, want 1", w.count("account", reqB))
 				}
 				release()
-				refusedForSure(t, within(t, "B's end", sent))
+				// Its account goes off, so B's answer can lose the race with its connection. Then it says nothing of B: what is
+				// checked below does, in the file, at the service and of the account.
+				if err := within(t, "B's end", sent); !errors.Is(err, io.ErrClosedPipe) {
+					refusedForSure(t, err)
+				}
 				if !within(t, "it to be done", running) {
 					t.Error("said to have stopped")
 				}
@@ -362,7 +368,12 @@ func TestCloudAccountOffWaitsForARefusal(t *testing.T) {
 						t.Errorf("read %s", r)
 					}
 				}
-				c.wrote("zero", "A", "B")
+				c.gone()
+				c.wrote("zero", "A", "B") // B went out once, also after its connection was gone
+				st, err := c.space.Status(t.Context())
+				if err != nil || remove && len(st.Accounts) != 0 || !remove && (len(st.Accounts) != 1 || st.Accounts[0].Status != protocol.AccountPaused) {
+					t.Errorf("accounts %+v, %v", st.Accounts, err)
+				}
 			})
 		}
 	}

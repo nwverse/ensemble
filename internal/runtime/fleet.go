@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -129,6 +130,16 @@ func (f *Fleet) Run(ctx context.Context) error {
 				events = nil
 			}
 		case <-tick.C:
+		}
+	}
+}
+
+// DeleteSaved deletes the file of one account's conversations next to statePath, while no Fleet does it. The file that all
+// accounts once shared is left alone.
+func DeleteSaved(statePath string) func(accountID string) {
+	return func(accountID string) {
+		if statePath != "" {
+			_ = os.Remove(NewFleet(Options{StatePath: statePath}).memberOptions(accountID).StatePath)
 		}
 	}
 }
