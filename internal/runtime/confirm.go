@@ -30,8 +30,10 @@ func relayedCall(reply string, offered []MCPTool) (name string, args json.RawMes
 }
 
 // confirmTool asks the owner about one tool call a reply asked for. The reply is the service's content, so nothing in
-// it authorizes the call; only this card does, once. A refusal, a hand-back, a timeout, a lost hub and an error are
-// all no, and "always allow" counts for this call alone.
+// it authorizes the call; only the owner's own answer to this card does, once. A refusal, a hand-back, a timeout, a lost
+// hub and an error are all no, and "always allow" counts for this call alone. So is an allow the owner did not give
+// here: Persona names who answered for them in answered_by (its assistant, under autonomous orchestration) and marks an
+// allow it repeats from an earlier "always allow" as remembered. Both are absent when the owner answered.
 func (b *Bridge) confirmTool(ctx context.Context, s *sessionState, epoch uint64, step int, name string, args json.RawMessage) bool {
 	p := b.currentPeer()
 	if p == nil {
@@ -44,8 +46,10 @@ func (b *Bridge) confirmTool(ctx context.Context, s *sessionState, epoch uint64,
 	actx, cancel := context.WithTimeout(ctx, confirmTimeout)
 	defer cancel()
 	var res struct {
-		Allow   *bool `json:"allow"`
-		Dismiss bool  `json:"dismiss"`
+		Allow      *bool  `json:"allow"`
+		Dismiss    bool   `json:"dismiss"`
+		AnsweredBy string `json:"answered_by"`
+		Remembered bool   `json:"remembered"`
 	}
 	err := p.Call(actx, "interaction.create", map[string]any{
 		"interaction": map[string]any{
@@ -59,7 +63,8 @@ func (b *Bridge) confirmTool(ctx context.Context, s *sessionState, epoch uint64,
 		_ = p.Notify("interaction.cancel", map[string]any{"id": id})
 		return false
 	}
-	return ctx.Err() == nil && !res.Dismiss && res.Allow != nil && *res.Allow
+	byOwner := res.AnsweredBy == "" && !res.Remembered
+	return ctx.Err() == nil && byOwner && !res.Dismiss && res.Allow != nil && *res.Allow
 }
 
 // turnFailure words a failure for the conversation, with the kind and code Persona knows it by. Nothing is ever sent
