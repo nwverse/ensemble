@@ -105,7 +105,7 @@ func cloudLookup(l lang) wire.Section {
 		Items: []wire.Component{
 			{Type: "field", Kind: wire.FieldKindText, Label: "Agent ID", Name: "cloud_agent_id", Placeholder: "bc-…"},
 			{Type: "field", Kind: wire.FieldKindChoice, Label: l.t("触发入口", "Source"), Name: "cloud_source", Value: "unknown", Choices: []wire.Choice{{Value: "unknown", Title: l.t("未核实", "Unverified")}, {Value: "GitHub @cursor"}, {Value: "Slack @Build"}, {Value: "Cursor Web"}, {Value: "API"}}},
-			{Type: "button", Title: l.t("在已同步的任务中查找", "Find in synced tasks"), Action: &wire.Action{ID: actCloudFind}},
+			{Type: "button", Title: l.t("在已同步的任务中查找", "Find in synced tasks"), Action: &wire.Action{ID: actCloudFind, Submit: true}},
 		}}
 }
 
