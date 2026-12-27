@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,12 +96,33 @@ type unreadClears struct {
 	want    map[string]int64   // session key -> when the owner read it in Ensemble
 	running map[string]bool    // session key -> a clear is running
 	recent  map[string][]int64 // account id -> when its clears started, the last hour
+	// held are the wanted clears memory pressure put off (session key -> 0), or when one put off was last let go on:
+	// unreadWantTTL counts from there, so waiting for memory never loses one.
+	held map[string]int64
 }
 
 func (u *unreadClears) init() {
 	if u.want == nil {
-		u.want, u.running, u.recent = map[string]int64{}, map[string]bool{}, map[string][]int64{}
+		u.want, u.running, u.recent, u.held = map[string]int64{}, map[string]bool{}, map[string][]int64{}, map[string]int64{}
 	}
+}
+
+// expired says whether the wait for a list to show the session unread is over.
+func (u *unreadClears) expired(key string, now int64) bool {
+	from := u.want[key]
+	if let, ok := u.held[key]; ok {
+		if let == 0 {
+			return false
+		}
+		from = max(from, let)
+	}
+	return now-from > unreadWantTTL.Milliseconds()
+}
+
+// drop forgets a wanted clear.
+func (u *unreadClears) drop(key string) {
+	delete(u.want, key)
+	delete(u.held, key)
 }
 
 // noteEnsembleRead is a session the owner read in Ensemble (mark_read, or a send): when the mode clears the
@@ -116,6 +139,7 @@ func (s *Space) noteEnsembleRead(ctx context.Context, sess store.Session, now in
 	s.mu.Lock()
 	s.unread.init()
 	s.unread.want[sess.SessionKey] = now
+	delete(s.unread.held, sess.SessionKey)
 	s.mu.Unlock()
 	if sess.PlatformUnreadKnown && sess.PlatformUnread > 0 {
 		s.clearPlatformUnread(ctx, adapter, sess, now)
@@ -166,12 +190,12 @@ func (s *Space) reconcileUnread(ctx context.Context, adapter provider.Adapter, a
 		at, wanted := s.unread.want[x.SessionKey]
 		switch {
 		case !wanted:
-		case !mode.ClearsPlatform() || now-at > unreadWantTTL.Milliseconds() || r.Unread <= 0:
-			delete(s.unread.want, x.SessionKey)
+		case !mode.ClearsPlatform() || s.unread.expired(x.SessionKey, now) || r.Unread <= 0:
+			s.unread.drop(x.SessionKey)
 			wanted = false
 		case x.RankTimeMs > at:
 			// Something came after the owner's read: the service's mark is for it, and it stays unread.
-			delete(s.unread.want, x.SessionKey)
+			s.unread.drop(x.SessionKey)
 			wanted = false
 		}
 		s.mu.Unlock()
@@ -184,13 +208,28 @@ func (s *Space) reconcileUnread(ctx context.Context, adapter provider.Adapter, a
 
 // clearPlatformUnread clears the service's own unread mark of sess in the background, within the per-account
 // limits; a clear the limits hold back stays wanted for the next list.
-func (s *Space) clearPlatformUnread(_ context.Context, adapter provider.Adapter, sess store.Session, now int64) {
+func (s *Space) clearPlatformUnread(ctx context.Context, adapter provider.Adapter, sess store.Session, now int64) {
 	clearer, ok := provider.As[provider.UnreadClearer](adapter, provider.CapUnread)
 	if !ok || !provider.CanClearUnread(adapter) {
 		return
 	}
+	_, machineKey, _ := s.browserAccountMachine(ctx, sess.AccountID)
+	ticket := s.club.budget.errand(machineKey)
+	hold := func() {
+		s.mu.Lock()
+		if _, wanted := s.unread.want[sess.SessionKey]; wanted {
+			s.unread.held[sess.SessionKey] = 0
+		}
+		s.mu.Unlock()
+	}
 	s.mu.Lock()
 	s.unread.init()
+	s.mu.Unlock()
+	if ticket.halted() {
+		hold() // it may open a page: once memory is back (retryHeldUnread)
+		return
+	}
+	s.mu.Lock()
 	if s.unread.running[sess.SessionKey] {
 		s.mu.Unlock()
 		return
@@ -208,6 +247,9 @@ func (s *Space) clearPlatformUnread(_ context.Context, adapter provider.Adapter,
 	}
 	s.unread.recent[sess.AccountID] = append(recent, now)
 	s.unread.running[sess.SessionKey] = true
+	if _, ok := s.unread.held[sess.SessionKey]; ok {
+		s.unread.held[sess.SessionKey] = now
+	}
 	s.mu.Unlock()
 	s.club.goTracked(func() {
 		defer func() {
@@ -215,7 +257,7 @@ func (s *Space) clearPlatformUnread(_ context.Context, adapter provider.Adapter,
 			delete(s.unread.running, sess.SessionKey)
 			s.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(s.club.ctx, unreadClearTimeout)
+		ctx, cancel := context.WithTimeout(withTicket(s.club.ctx, ticket), unreadClearTimeout)
 		defer cancel()
 		if !s.syncable(ctx, sess.AccountID) {
 			return
@@ -227,6 +269,10 @@ func (s *Space) clearPlatformUnread(_ context.Context, adapter provider.Adapter,
 		err = s.withBrowserOp(ctx, adapter, cred, sess.AccountID, false, func() error {
 			return clearer.ClearUnread(ctx, cred, provider.SessionRef{ExternalID: sess.ExternalID, Ref: sess.Ref})
 		})
+		if errors.Is(err, errBudgetHalted) {
+			hold()
+			return
+		}
 		if err != nil {
 			code := provider.CodeOf(err)
 			s.log().Warn("unread clear failed", "space", s.name, "account", sess.AccountID, "provider", sess.Provider,
@@ -234,18 +280,56 @@ func (s *Space) clearPlatformUnread(_ context.Context, adapter provider.Adapter,
 			// A refused credential or a human check waits for the owner: nothing is retried until they act.
 			if code == provider.CodeAuthFailed || code == provider.CodeHumanCheck {
 				s.mu.Lock()
-				delete(s.unread.want, sess.SessionKey)
+				s.unread.drop(sess.SessionKey)
 				s.mu.Unlock()
 			}
 			return
 		}
 		s.mu.Lock()
-		delete(s.unread.want, sess.SessionKey)
+		s.unread.drop(sess.SessionKey)
 		s.mu.Unlock()
 		if err := s.store.SetPlatformUnread(ctx, sess.SessionKey, 0, s.now()); err == nil {
 			s.notify([]string{sess.SessionKey})
 		}
 	})
+}
+
+// retryHeldUnread starts one clear that memory pressure had put off, if any can go on now, and says whether it did.
+func (s *Space) retryHeldUnread(ctx context.Context) bool {
+	s.mu.Lock()
+	var keys []string
+	for k, let := range s.unread.held {
+		if let == 0 && !s.unread.running[k] {
+			keys = append(keys, k)
+		}
+	}
+	s.mu.Unlock()
+	slices.Sort(keys)
+	for _, k := range keys {
+		sess, ok, err := s.store.Session(ctx, k)
+		if err != nil {
+			continue
+		}
+		s.mu.Lock()
+		if !ok || !s.club.UnreadSync().ClearsPlatform() || sess.RankTimeMs > s.unread.want[k] {
+			s.unread.drop(k) // gone, or something newer came that the owner has not read
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Unlock()
+		adapter, ok := s.club.opts.Registry.Get(sess.Provider)
+		if !ok {
+			continue
+		}
+		s.clearPlatformUnread(ctx, adapter, sess, s.now())
+		s.mu.Lock()
+		started := s.unread.held[k] != 0 || s.unread.running[k]
+		s.mu.Unlock()
+		if started {
+			return true
+		}
+	}
+	return false
 }
 
 // UnreadSyncInfo is the unread sync state club.info-like callers show: the mode and, per provider, whether its

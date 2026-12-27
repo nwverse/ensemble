@@ -13,6 +13,8 @@ import (
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/datadir"
 	"github.com/nwverse/ensemble/internal/demo"
+	"github.com/nwverse/ensemble/internal/mempressure"
+	"github.com/nwverse/ensemble/internal/provider/browser"
 	"github.com/nwverse/ensemble/internal/serve"
 )
 
@@ -136,7 +138,8 @@ func runServe(args []string, d deps) int {
 		}
 		defer dir.Close()
 		club = core.New(core.Options{StandaloneLifecycle: true, Version: version, Registry: reg, OpenSpace: dir.OpenSpace, PollInterval: *poll,
-			BrowserPollInterval: browserEvery, LazySyncCooldown: lazyCooldown, Log: log})
+			BrowserPollInterval: browserEvery, LazySyncCooldown: lazyCooldown, Log: log,
+			MemoryPressure: mempressure.Host, LocalMachines: browser.LocalMachineIDs})
 		// Deferred after dir.Close, so it runs first: the club stops using the stores before they close.
 		defer club.Close()
 		// Open the spaces there are now: their outboxes recover, their polling starts, and a key that does not open

@@ -156,6 +156,16 @@ func (bg *browserGates) acquireBGSync(ctx context.Context, key, accountID string
 	}, nil
 }
 
+// idle says whether a background sync could start on key now without waiting: no turn or operation is running or queued,
+// and the stagger has passed.
+func (bg *browserGates) idle(key string) bool {
+	bg.mu.Lock()
+	defer bg.mu.Unlock()
+	m := bg.machines[key]
+	return m == nil || !m.bgSyncBusy && !m.opBusy && len(m.highWaiters)+len(m.bgWaiters)+len(m.bgSyncWaiters) == 0 &&
+		bg.staggerRemainingLocked(m, "", true) <= 0
+}
+
 func (bg *browserGates) releaseBGSync(key string) {
 	bg.mu.Lock()
 	m := bg.machines[key]
@@ -288,6 +298,10 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // while waiting for the machine's browser queue, it returns a retryable CodeBrowserBusy error.
 func (s *Space) withBrowserOp(ctx context.Context, adapter provider.Adapter, cred, accountID string, high bool, fn func() error) error {
 	key := browserMachineKey(adapter, cred)
+	ticket := ticketFrom(ctx)
+	if ticket.halted() {
+		return errBudgetHalted
+	}
 	if key == "" {
 		return fn()
 	}
@@ -296,6 +310,12 @@ func (s *Space) withBrowserOp(ctx context.Context, adapter provider.Adapter, cre
 		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
 	}
 	defer release()
+	if ticket.halted() {
+		return errBudgetHalted // memory ran short while it waited for the browser: no page is opened
+	}
+	if !ticket.counted() {
+		defer s.club.budget.occupy(key)()
+	}
 	return fn()
 }
 
@@ -313,5 +333,8 @@ func (c *Club) WithBrowserGate(ctx context.Context, machineID, backend string, h
 		return &provider.Error{Code: provider.CodeBrowserBusy, Retryable: true}
 	}
 	defer release()
+	if high {
+		defer c.budget.occupy(machineID + "\x00" + backend)()
+	}
 	return fn()
 }

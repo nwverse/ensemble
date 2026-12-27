@@ -612,6 +612,9 @@ func (a *accounts) listView(ctx context.Context, r *ext.UIRequest, l lang) *wire
 		v.Title = l.t(accountsTitle, "Accounts")
 		about := wire.Section{Items: []wire.Component{{Type: "text", Text: accountsAbout(l)}}}
 		v.Sections = []wire.Section{about, pairedSection(r, l, a.clock(r), at, status.Accounts, false), a.gatewayListEntry(ctx, l, a.clock(r), at)}
+		if s, ok := refreshSection(l, a.clock(r), space.RefreshStatus(ctx), status.Accounts); ok {
+			v.Sections = append(v.Sections, s)
+		}
 		return v
 	}
 	about := wire.Section{Items: []wire.Component{{Type: "text",

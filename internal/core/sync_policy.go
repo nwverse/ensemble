@@ -238,6 +238,9 @@ func (s *Space) RefreshStaleAccounts(ctx context.Context, ids []string) int {
 		s.lazyAcctAt[id] = now
 		s.mu.Unlock()
 		n++
+		if s.club.budget.submit(ctx, s, id) {
+			continue // the assistant listing sessions is background work too: it waits for its turn, and for memory
+		}
 		c := s.club
 		c.goTracked(func() {
 			s.sync(c.ctx, id, "")

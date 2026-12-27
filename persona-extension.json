@@ -244,6 +244,52 @@
           {"const": "60m", "title": "每 60 分钟"}
         ]
       },
+      "browser_refresh_mode": {
+        "type": "string",
+        "title": "后台检查的节奏：固定还是自适应",
+        "description": "默认「固定」：按上一项的间隔检查，和以前一样。选「自适应」后，上一项选「关」也会检查，间隔保持在下面的最短和最长之间，并限制每台电脑同时检查几个账号。注意：这个扩展目前读不到那台电脑的内存压力，所以选了自适应也只是按固定间隔、一次一个（上一项选了间隔就用它，选「关」时每 30 分钟）。想真正按内存压力调节，请在那台电脑上运行 Ensemble 独立版，并让这里保持「固定」、上一项保持「关」：两边都开时互相不知道，会重复检查。",
+        "default": "fixed",
+        "oneOf": [
+          {"const": "fixed", "title": "固定间隔（默认）"},
+          {"const": "adaptive", "title": "自适应"}
+        ]
+      },
+      "browser_refresh_min": {
+        "type": "string",
+        "title": "自适应：最短间隔",
+        "description": "只在选了「自适应」时起作用。",
+        "default": "5m",
+        "oneOf": [
+          {"const": "1m", "title": "1 分钟"},
+          {"const": "5m", "title": "5 分钟"},
+          {"const": "15m", "title": "15 分钟"},
+          {"const": "30m", "title": "30 分钟"},
+          {"const": "60m", "title": "60 分钟"},
+          {"const": "120m", "title": "120 分钟"}
+        ]
+      },
+      "browser_refresh_max": {
+        "type": "string",
+        "title": "自适应：最长间隔",
+        "description": "只在选了「自适应」时起作用，不能短于最短间隔；短了整组自适应设置不生效，按「固定」处理。",
+        "default": "120m",
+        "oneOf": [
+          {"const": "1m", "title": "1 分钟"},
+          {"const": "5m", "title": "5 分钟"},
+          {"const": "15m", "title": "15 分钟"},
+          {"const": "30m", "title": "30 分钟"},
+          {"const": "60m", "title": "60 分钟"},
+          {"const": "120m", "title": "120 分钟"}
+        ]
+      },
+      "browser_refresh_concurrency": {
+        "type": "integer",
+        "title": "自适应：每台电脑最多同时检查几个账号",
+        "description": "只在选了「自适应」时起作用。同一台电脑的同一个浏览器一次只查一个账号，设得再大也一样；读不到内存压力时也只查一个。现在实际能同时查几个，在「账号」页能看到。",
+        "minimum": 1,
+        "maximum": 5,
+        "default": 1
+      },
       "lazy_session_sync": {
         "type": "boolean",
         "title": "打开对话时在后台刷新",

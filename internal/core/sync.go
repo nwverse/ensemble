@@ -28,7 +28,8 @@ const (
 //   - every apiEvery (PollInterval, 0 off) the pure-API accounts are synced;
 //   - every BrowserPollInterval in force (0 off, the default; re-read at each tick, so a change applies live) the
 //     browser-backed accounts are, except those paired with the reverse MCP gateway, whose agents report through
-//     their callbacks instead;
+//     their callbacks instead; with the adaptive refresh policy on, browserBudget schedules them instead of this
+//     loop (browser_budget.go);
 //   - every ReapInterval idle browser tabs are reclaimed, polling off included, so tabs opened on demand (a lazy
 //     session refresh, a send, a manual sync) do not stay resident.
 func (s *Space) poll(ctx context.Context, apiEvery time.Duration) {
@@ -48,6 +49,10 @@ func (s *Space) poll(ctx context.Context, apiEvery time.Duration) {
 	defer tick.Stop()
 	var lastBrowser time.Time
 	browserDue := func() bool {
+		if s.club.budget.on() {
+			lastBrowser = s.club.Now() // back to the fixed interval, a whole one passes first
+			return false
+		}
 		every := s.club.BrowserPollInterval()
 		return every > 0 && (lastBrowser.IsZero() || s.club.Now().Sub(lastBrowser) >= every)
 	}
@@ -266,6 +271,7 @@ func (s *Space) sync(ctx context.Context, id, only string) {
 func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, high bool) (bool, error) {
 	key := id + "|" + only
 	browserAcct, machineKey, maxSavings := s.browserAccountMachine(ctx, id)
+	ticket := ticketFrom(ctx)
 	if !high && machineKey != "" {
 		// Deduplicate background syncs and acquire the per-machine background turn + stagger BEFORE registering
 		// s.syncing[key], so an interactive RecheckAccount/SyncAccount never gets trapped joining a sleeping
@@ -275,18 +281,32 @@ func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, hi
 			s.mu.Unlock()
 			return true, nil
 		}
-		s.bgSyncing[key] = true
+		if ticket == nil {
+			// A background check is not registered: it may still be sent back to its queue while it waits here, and
+			// whoever must not be held back (a follow-up, an account just resumed) would have been dropped for it.
+			s.bgSyncing[key] = true
+		}
 		s.mu.Unlock()
 		defer func() {
-			s.mu.Lock()
-			delete(s.bgSyncing, key)
-			s.mu.Unlock()
+			if ticket == nil {
+				s.mu.Lock()
+				delete(s.bgSyncing, key)
+				s.mu.Unlock()
+			}
 		}()
-		releaseBG, err := s.club.browserGates.acquireBGSync(ctx, machineKey, id, maxSavings)
+		wait, waited := ticket.waiting(ctx)
+		releaseBG, err := s.club.browserGates.acquireBGSync(wait, machineKey, id, maxSavings)
+		waited()
 		if err != nil {
+			if ticket.halted() {
+				return false, errBudgetHalted
+			}
 			return false, nil
 		}
 		defer releaseBG()
+		if ticket.halted() || ticket != nil && s.pageHold(ctx, id) != "" {
+			return false, errBudgetHalted // the turn and the slot both go back; the queue keeps the account
+		}
 		if !s.syncable(ctx, id) {
 			return false, nil
 		}
@@ -296,6 +316,9 @@ func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, hi
 			var bbe browserBusyError
 			if errors.As(err, &bbe) {
 				return struct{}{}, protocol.Failure(provider.CodeBrowserBusy, "browser is busy or timed out").Because(provider.CodeBrowserBusy)
+			}
+			if errors.Is(err, errBudgetHalted) {
+				return struct{}{}, err
 			}
 			if browserAcct && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 				return struct{}{}, protocol.Failure(provider.CodeBrowserBusy, "browser is busy or timed out").Because(provider.CodeBrowserBusy)
@@ -307,6 +330,10 @@ func (s *Space) syncAccount(ctx context.Context, id, only string, forceQuota, hi
 		}
 		return struct{}{}, nil
 	})
+	if joined && ticket == nil && errors.Is(err, errBudgetHalted) {
+		// It joined a background check that memory pressure stopped: a caller that is not held back does its own.
+		return s.syncAccount(ctx, id, only, forceQuota, high)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			if browserAcct {
@@ -483,6 +510,9 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 			if due, hotKeys, err = s.sessionsDue(ctx, acct, before, pollSessions, activity, liveRemote); err != nil {
 				return storeError{err}
 			}
+			if ticketFrom(ctx).afterPause() {
+				due = waitingFirst(due, pollSessions, hotKeys)
+			}
 		}
 		succeeded := 0
 		var firstSessionErr error
@@ -498,7 +528,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 				return lerr
 			})
 			if err != nil {
-				if only != "" || !isSessionIsolatedError(err) {
+				if only != "" || errors.Is(err, errBudgetHalted) || !isSessionIsolatedError(err) {
 					return err
 				}
 				s.mu.Lock()
@@ -580,7 +610,7 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 		if err := s.store.UpdateAccount(ctx, id, patch, now); err != nil {
 			return storeError{err}
 		}
-		if only == "" {
+		if only == "" && !ticketFrom(ctx).halted() {
 			s.refreshQuota(ctx, id, adapter, cred, forceQuota, high)
 			if s.refreshModels(ctx, id, adapter, cred, forceQuota, high) {
 				listChanged++
@@ -590,6 +620,14 @@ func (s *Space) runSync(ctx context.Context, id, only string, refreshed, forceQu
 	}()
 	if se, ok := perr.(storeError); ok {
 		return se.err
+	}
+	if errors.Is(perr, errBudgetHalted) {
+		// Not the account's failure, and not a finished sync either: what was read is announced, LastSyncedAt stays, and
+		// the queue runs the account again.
+		if listChanged > 0 || len(touched) > 0 {
+			s.notify(changedKeys(listChanged, touched))
+		}
+		return perr
 	}
 	if mode, ok := adapter.(interface{ MaxMemorySavings() bool }); ok && mode.MaxMemorySavings() {
 		s.recordPoll(id, perr)
