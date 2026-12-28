@@ -751,6 +751,17 @@ func (m *Memory) PutSetting(_ context.Context, key, value string) error {
 	return nil
 }
 
+// CompareSetting is SQLite's: old "" claims a key that has no value yet.
+func (m *Memory) CompareSetting(_ context.Context, key, old, next string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.settings[key]; ok != (old != "") || v != old {
+		return false, nil
+	}
+	m.settings[key] = next
+	return true, nil
+}
+
 func compareFollowLeasesDesc(a, b FollowLease) int {
 	return cmp.Or(cmp.Compare(b.CreatedAt, a.CreatedAt), strings.Compare(b.LeaseID, a.LeaseID))
 }

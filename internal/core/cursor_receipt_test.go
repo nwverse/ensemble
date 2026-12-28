@@ -52,7 +52,7 @@ func TestCursorAttemptRestartConcurrencyAndRevocation(t *testing.T) {
 	}
 	var wins atomic.Int32
 	var wg sync.WaitGroup
-	pending := encodeAttempt(receiptID, false)
+	pending := encodeAttempt(CursorAttempt{ID: receiptID})
 	for range 16 {
 		wg.Go(func() {
 			if s.swapAttempt(ctx, account, "", pending) {

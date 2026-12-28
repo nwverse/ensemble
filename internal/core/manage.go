@@ -650,6 +650,9 @@ func (s *Space) CheckStart(ctx context.Context, id string) (provider.StartTarget
 
 // StartSession opens a new session with its first message on a provider implementing provider.SessionCreator.
 func (s *Space) StartSession(ctx context.Context, p protocol.StartSessionParams) (protocol.Session, error) {
+	if acct, err := s.requireAccount(ctx, p.AccountID); err == nil && acct.Provider == cursorcloud.Name {
+		return s.startConfiguredCursor(ctx, p, acct)
+	}
 	if p.Verify {
 		return s.startWithProof(ctx, p, nil)
 	}

@@ -670,6 +670,8 @@ type StartSessionParams struct {
 	Branch string `json:"branch,omitempty"`
 	// Verify asks a Cursor Cloud task to run its change end to end and leave evidence. Refused elsewhere.
 	Verify bool `json:"verify,omitempty"`
+	// ClientID names one confirmed request. Cursor Cloud never launches the same one twice.
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // AssistantSessionsParams are club.assistant_sessions.set's: active Persona main-assistant backing sessions.

@@ -32,6 +32,8 @@ type Adapter struct {
 	beforeCreate func(provider.StartTarget, string) error
 	// Called with an empty run before the POST and with the launched run after it.
 	onLaunch func(agent, run string) error
+	// Called when Cursor answered the POST with a definite refusal, so no agent exists.
+	onRefused func()
 }
 
 func New(client *http.Client, environment string) *Adapter {
@@ -73,6 +75,9 @@ func (a *Adapter) ForTask(name, platform string, beforeCreate func(provider.Star
 // OnLaunch reports the agent and run of a launch made by a ForTask adapter.
 // An error before the POST stops the launch. Later errors are the caller's.
 func (a *Adapter) OnLaunch(f func(agent, run string) error) { a.onLaunch = f }
+
+// OnRefused reports a launch Cursor definitely refused.
+func (a *Adapter) OnRefused(f func()) { a.onRefused = f }
 
 func (a *Adapter) Target() (string, string) {
 	v := a.environment.Load()
@@ -370,6 +375,9 @@ func (a *Adapter) CreateSessionWithOptions(ctx context.Context, key, text string
 	}
 	r := a.request(ctx, key, http.MethodPost, "/v1/agents", body)
 	if !r.OK && !r.Transport && r.Status >= 400 && r.Status < 500 && r.Status != http.StatusConflict && r.Status != http.StatusRequestTimeout {
+		if a.onRefused != nil {
+			a.onRefused()
+		}
 		return provider.RemoteSession{}, provider.SendResult{}, writeError(r)
 	}
 	m := web.Record(r.Data)
