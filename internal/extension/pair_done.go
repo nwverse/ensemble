@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
 )
 
 // The step a pairing ends on (a key, a computer's browser or the Grok Bot sign-in): what was added and where its
@@ -54,6 +55,12 @@ func (a *accounts) doneView(ctx context.Context, l lang, st pageState) *wire.Vie
 		synced = l.t("」，但第一次同步没成功：", "\", but its first sync did not work: ") + problemWords(l, acct)
 	}
 	added := wire.Section{Items: []wire.Component{{Type: "text", Text: l.t("已添加「", "Added \"") + accountTitleWithEmail(l, acct) + synced}}}
+	if acct.Provider == cursorcloud.Name {
+		added = cursorAdded(l, acct, space.SyncingInBackground(acct.AccountID))
+		if space.SyncingInBackground(acct.AccountID) {
+			v.RefreshAfter = cursorSyncRefresh
+		}
+	}
 
 	now := l.t("现在是「", "Now: ") + controlChoiceTitle(l, control) + l.t("」。", ". ")
 	if control == core.ControlOff {
@@ -74,6 +81,9 @@ func (a *accounts) doneView(ctx context.Context, l lang, st pageState) *wire.Vie
 			"Auto: skips the per-write phone question only when Persona explicitly allows automatic confirmation. Otherwise an attended action still asks, and background, scheduled, or other unattended writes are refused. Both paths keep allowance, unconfirmed-send, burst-limit and repository confirmation guards.")},
 		{Type: "segmented", Name: fieldControl, Choices: controlChoices(l, control), Value: string(control),
 			Action: &wire.Action{ID: actControl}},
+	}
+	if acct.Provider == cursorcloud.Name {
+		askItems = cursorControlItems(l, control)
 	}
 	if st.ConfirmAuto && control != core.ControlAuto {
 		askItems = append(askItems, autoConfirmItems(l)...)

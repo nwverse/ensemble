@@ -106,6 +106,8 @@ type Error struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 	Reason  string `json:"reason,omitempty"`
+	// AccountID is the account an ALREADY_PAIRED refusal is about, for this process only.
+	AccountID string `json:"-"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -169,6 +171,9 @@ const (
 	ReasonBrowserLoginLimit   = "BROWSER_LOGIN_LIMIT"        // 429; browser sign-ins, not in this version
 	// ReasonAlreadyPaired is club's own: the same remote account is already paired in this space (409).
 	ReasonAlreadyPaired = "ACCOUNT_ALREADY_PAIRED"
+	// ReasonSaveUnconfirmed is club's own: a pairing's write ended without an answer and reading it back failed too.
+	// The account may be there; look before adding it again.
+	ReasonSaveUnconfirmed = "PAIR_SAVE_UNCONFIRMED"
 	// ReasonQuotaExhausted is club's own: the account's allowance is known to be used up (409).
 	ReasonQuotaExhausted = "QUOTA_EXHAUSTED"
 	// ReasonSendUnconfirmed is club's own: a previous send in the session is still unconfirmed (409).
@@ -670,6 +675,8 @@ type StartSessionParams struct {
 	Branch string `json:"branch,omitempty"`
 	// Verify asks a Cursor Cloud task to run its change end to end and leave evidence. Refused elsewhere.
 	Verify bool `json:"verify,omitempty"`
+	// ClientID names one confirmed request. Cursor Cloud never launches the same one twice.
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // AssistantSessionsParams are club.assistant_sessions.set's: active Persona main-assistant backing sessions.

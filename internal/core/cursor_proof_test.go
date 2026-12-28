@@ -88,7 +88,7 @@ func (c *proofCursor) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(b))), Request: r}, nil
 }
 
-func proofSpace(t *testing.T, c *proofCursor, path string) *Space {
+func proofSpace(t *testing.T, c http.RoundTripper, path string) *Space {
 	t.Helper()
 	v := vault.NewMemory()
 	club := New(Options{Registry: provider.NewRegistry(cursorcloud.New(&http.Client{Transport: c}, "")), NoRecovery: true, FollowUps: []time.Duration{}, WatchLimit: -1,

@@ -3,11 +3,13 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/provider/cursorcloud"
+	"github.com/nwverse/ensemble/internal/store"
 )
 
 // PairCursor only trusts the standard provider verifier and the current owner's vault.
@@ -70,6 +72,52 @@ func (s *Space) CheckCursor(ctx context.Context, id, name, platform string) (pro
 // StartCursor uses the standard quota, model, credential and persistence path.
 // Recheck the reviewed build, active account and live grant immediately before POST.
 func (s *Space) StartCursor(ctx context.Context, p protocol.StartSessionParams, target provider.StartTarget, previous string, allowed func() bool) (protocol.Session, error) {
+	return s.launchCursor(ctx, p, target.Name, target.Platform, &target, previous, allowed)
+}
+
+// startConfiguredCursor launches on the owner's configured target for the assistant and other
+// callers of club.sessions.start. It shares the durable receipt with the web flow: while the
+// outcome of the last launch is unknown it only reads, and never sends another POST.
+func (s *Space) startConfiguredCursor(ctx context.Context, p protocol.StartSessionParams, acct store.Account) (protocol.Session, error) {
+	if acct.Status == protocol.AccountPaused {
+		return protocol.Session{}, protocol.Conflict("the account is paused").Because(protocol.ReasonAccountPaused)
+	}
+	unconfirmed := protocol.Failure(provider.CodeStartUnconfirmed, "start session failed: "+provider.CodeStartUnconfirmed).Because(provider.CodeStartUnconfirmed)
+	last, revision, err := s.CursorReceipt(ctx, p.AccountID, true, func() bool { return true })
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	if last.ID != "" && !last.Verified {
+		s.listAfterUnconfirmedStart(p.AccountID)
+		return protocol.Session{}, unconfirmed
+	}
+	if p.ClientID != "" && p.ClientID == last.Client {
+		// This request already launched. Answer with its task instead of a second one.
+		sess, ok, err := s.store.Session(ctx, SessionKey(cursorcloud.Name, p.AccountID, last.ID))
+		if err != nil {
+			return protocol.Session{}, err
+		}
+		if !ok {
+			s.listAfterUnconfirmedStart(p.AccountID)
+			return protocol.Session{}, unconfirmed
+		}
+		return sessionView(sess), nil
+	}
+	a, err := s.cursorAdapter(ctx, p.AccountID, false)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	name, platform := a.Target()
+	sess, err := s.launchCursor(ctx, p, name, platform, nil, revision, func() bool { return true })
+	if pe := (*provider.Error)(nil); errors.As(err, &pe) {
+		return sess, protocol.Failure(pe.Code, "start session failed: "+pe.Code).Because(pe.Code)
+	}
+	return sess, err
+}
+
+// launchCursor writes the receipt before the POST. reviewed is the target the owner saw, or nil
+// when the adapter's own check right before the POST is the only one.
+func (s *Space) launchCursor(ctx context.Context, p protocol.StartSessionParams, name, platform string, reviewed *provider.StartTarget, previous string, allowed func() bool) (protocol.Session, error) {
 	a, err := s.cursorAccount(ctx, p.AccountID)
 	if err != nil {
 		return protocol.Session{}, err
@@ -77,13 +125,13 @@ func (s *Space) StartCursor(ctx context.Context, p protocol.StartSessionParams, 
 	// Do not accept an unresolved revision even from another internal caller.
 	if previous != "" {
 		var prior CursorAttempt
-		if json.Unmarshal([]byte(previous), &prior) != nil || !prior.Verified || prior.ID == "" {
+		if json.Unmarshal([]byte(previous), &prior) != nil || !prior.Verified {
 			return protocol.Session{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
 		}
 	}
 	var pending, agentID string
-	scoped := a.ForTask(target.Name, target.Platform, func(current provider.StartTarget, id string) error {
-		if current != target {
+	scoped := a.ForTask(name, platform, func(current provider.StartTarget, id string) error {
+		if reviewed != nil && current != *reviewed {
 			return &provider.Error{Code: cursorcloud.CodeBuild}
 		}
 		if _, err := s.cursorAccount(ctx, p.AccountID); err != nil || allowed == nil || !allowed() {
@@ -92,7 +140,7 @@ func (s *Space) StartCursor(ctx context.Context, p protocol.StartSessionParams, 
 		if pending != "" {
 			return &provider.Error{Code: provider.CodeStartUnconfirmed}
 		}
-		next := encodeAttempt(id, false)
+		next := encodeAttempt(CursorAttempt{ID: id, Client: p.ClientID})
 		if !s.swapAttempt(ctx, p.AccountID, previous, next) {
 			return &provider.Error{Code: provider.CodeStartUnconfirmed}
 		}
@@ -102,6 +150,14 @@ func (s *Space) StartCursor(ctx context.Context, p protocol.StartSessionParams, 
 		}
 		return nil
 	})
+	// A definite refusal launched nothing, so it must not block the next launch.
+	scoped.OnRefused(func() {
+		restored := previous
+		if restored == "" {
+			restored = encodeAttempt(CursorAttempt{Verified: true})
+		}
+		s.swapAttempt(context.WithoutCancel(ctx), p.AccountID, pending, restored)
+	})
 	var session protocol.Session
 	if p.Verify {
 		session, err = s.startWithProof(ctx, p, scoped)
@@ -110,7 +166,7 @@ func (s *Space) StartCursor(ctx context.Context, p protocol.StartSessionParams, 
 	}
 	if err == nil && pending != "" {
 		// A failed local commit leaves the durable state unknown, never retry a write.
-		if !s.swapAttempt(ctx, p.AccountID, pending, encodeAttempt(agentID, true)) {
+		if !s.swapAttempt(ctx, p.AccountID, pending, encodeAttempt(CursorAttempt{ID: agentID, Verified: true, Client: p.ClientID})) {
 			return protocol.Session{}, &provider.Error{Code: provider.CodeStartUnconfirmed}
 		}
 	}
@@ -130,10 +186,11 @@ func (s *Space) AuditCursorWeb(method, account, outcome string) {
 type CursorAttempt struct {
 	ID       string `json:"agentId"`
 	Verified bool   `json:"verified"`
+	Client   string `json:"client,omitempty"` // the confirmed request that launched it
 }
 
-func encodeAttempt(id string, verified bool) string {
-	b, _ := json.Marshal(CursorAttempt{id, verified})
+func encodeAttempt(a CursorAttempt) string {
+	b, _ := json.Marshal(a)
 	return string(b)
 }
 func attemptKey(account string) string { return "cursor.web.attempt.v1." + account }
@@ -164,7 +221,7 @@ func (s *Space) CursorReceipt(ctx context.Context, account string, recheck bool,
 		return empty, "", err
 	}
 	var r CursorAttempt
-	if json.Unmarshal([]byte(raw), &r) != nil || r.ID == "" {
+	if json.Unmarshal([]byte(raw), &r) != nil || (r.ID == "" && !r.Verified) {
 		return empty, "", protocol.Conflict("receipt unavailable")
 	}
 	if !recheck || r.Verified {
@@ -181,7 +238,7 @@ func (s *Space) CursorReceipt(ctx context.Context, account string, recheck bool,
 		return empty, "", noAccount()
 	}
 	if verified {
-		next := encodeAttempt(r.ID, true)
+		next := encodeAttempt(CursorAttempt{ID: r.ID, Verified: true, Client: r.Client})
 		if s.swapAttempt(ctx, account, raw, next) {
 			r.Verified = true
 			raw = next
