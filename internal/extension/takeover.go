@@ -140,6 +140,9 @@ func (a *accounts) taskMachine(ctx context.Context, l lang, acct protocol.Accoun
 	if allowActions && ok && st.Exists && st.Online && st.NodeOnline && !st.Pending && st.Error == "" && a.hubCaps().TerminalSessions {
 		sec.Items = append(sec.Items, wire.Component{Type: "row", Key: "task-terminal", Title: l.t("在 Persona 打开终端", "Open terminal in Persona"), Action: &wire.Action{ID: "native-terminal", Open: nativeTerminalLink(mid)}})
 	}
+	if allowActions && watch == nil && ok && museAsleep(acct, st) {
+		sec.Items = append(sec.Items, museWakeButton(l))
+	}
 	if watch == nil {
 		sec.Items = append(sec.Items, bindingItems(l, bound)...)
 	}

@@ -2453,6 +2453,8 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 			return refuse(l.t("请重新选择任务", "Select a task again"))
 		}
 		return &wire.ActionResult{View: a.view(ctx, r, st)}, nil
+	case actMuseWake:
+		return a.wakeMuse(ctx, r, l, st)
 	case actMachineFind, actMachineBind, actMachineUnbind, actMachineUnbindAll, actMachineBindCancel:
 		return a.machineBindingAction(ctx, r, l, st)
 	case actTakeover, actWake:
