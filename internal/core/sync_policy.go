@@ -176,7 +176,7 @@ func (s *Space) refreshSession(ctx context.Context, key string, manual, read boo
 		return nil, nil
 	}
 	if !manual && acct.Status != protocol.AccountActive {
-		return nil, nil // an account in error is retried by its own schedule, or by hand
+		return nil, nil // an account in error is retried by RefreshStaleAccounts, the poll, or by hand
 	}
 	cool := s.club.lazyCooldown()
 	if manual {
@@ -213,11 +213,15 @@ func (s *Space) refreshSession(ctx context.Context, key string, manual, read boo
 // club's sessions (club_agents_list) syncs it again in the background.
 const ListSyncCooldown = 10 * time.Minute
 
-// RefreshStaleAccounts syncs in the background, stale-while-revalidate, every active account whose sessions were last
+// RefreshStaleAccounts syncs in the background, stale-while-revalidate, every account whose sessions were last
 // listed more than ListSyncCooldown ago (and not refreshed so since): the accounts the poll does not keep fresh, which
 // with browser polling off (the default) are every browser account. Only a full sync lists an account's sessions, so
 // without it a session made on the service itself, or one whose start was left unconfirmed (the message may have
 // gone), would never show up. Nothing while lazy session sync is off. It reports how many syncs it started.
+//
+// An account in error is tried again too, at the slower pace of the poll (authRetryMs): with browser polling off
+// nothing else would, so one failed sign-in check kept an account in error for days after its owner was signed in
+// again, until somebody pressed "Check again".
 func (s *Space) RefreshStaleAccounts(ctx context.Context, ids []string) int {
 	if !s.club.LazySessionSync() {
 		return 0
@@ -227,11 +231,22 @@ func (s *Space) RefreshStaleAccounts(ctx context.Context, ids []string) int {
 	n := 0
 	for _, id := range ids {
 		acct, ok, err := s.store.Account(ctx, id)
-		if err != nil || !ok || acct.Status != protocol.AccountActive || now-acct.LastSyncedAt < cool {
+		if err != nil || !ok {
+			continue
+		}
+		wait := cool
+		switch acct.Status {
+		case protocol.AccountActive:
+		case protocol.AccountError:
+			wait = max(cool, authRetryMs)
+		default:
+			continue
+		}
+		if now-acct.LastSyncedAt < wait {
 			continue
 		}
 		s.mu.Lock()
-		if last := s.lazyAcctAt[id]; last > 0 && now-last < cool {
+		if last := s.lazyAcctAt[id]; last > 0 && now-last < wait {
 			s.mu.Unlock()
 			continue
 		}

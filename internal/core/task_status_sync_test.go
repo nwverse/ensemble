@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
+	"github.com/nwverse/ensemble/internal/store"
 )
 
 // taskSite is a provider whose tasks run long after they were started, as Gemini's do: a read of one task says its
@@ -226,6 +227,38 @@ func TestRefreshStaleAccountsFindsSessionsMadeOnTheService(t *testing.T) {
 	fx.club.SetLazySessionSync(false)
 	if n := fx.space.RefreshStaleAccounts(ctx, []string{fx.acct}); n != 0 {
 		t.Fatalf("listed with lazy session sync off: %d", n)
+	}
+}
+
+// With browser polling off nothing but a listing tries an account in error again: at the poll's slower pace, and never a
+// paused one.
+func TestRefreshStaleAccountsTriesAnAccountInErrorAgain(t *testing.T) {
+	fx := setupTaskSite(t)
+	ctx := context.Background()
+	set := func(status, code string) {
+		t.Helper()
+		now := fx.space.now()
+		if err := fx.space.store.UpdateAccount(ctx, fx.acct, store.AccountPatch{Status: &status, LastError: &code, LastSyncedAt: &now}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(protocol.AccountError, provider.CodeAuthFailed)
+	fx.clock.advance(ListSyncCooldown + time.Second)
+	if n := fx.space.RefreshStaleAccounts(ctx, []string{fx.acct}); n != 0 {
+		t.Fatalf("an account in error was tried again after %s: %d", ListSyncCooldown, n)
+	}
+	fx.clock.advance(authRetryMs * time.Millisecond)
+	if n := fx.space.RefreshStaleAccounts(ctx, []string{fx.acct}); n != 1 {
+		t.Fatalf("retries started = %d, want 1", n)
+	}
+	eventually(t, "the account to work again", func() bool {
+		a, ok, _ := fx.space.store.Account(ctx, fx.acct)
+		return ok && a.Status == protocol.AccountActive && a.LastError == ""
+	})
+	set(protocol.AccountPaused, "")
+	fx.clock.advance(24 * time.Hour)
+	if n := fx.space.RefreshStaleAccounts(ctx, []string{fx.acct}); n != 0 {
+		t.Fatalf("a paused account was synced: %d", n)
 	}
 }
 
