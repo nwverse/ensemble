@@ -48,6 +48,7 @@ type Space struct {
 	asyncSyncMu    sync.Mutex
 	asyncSyncQueue []string
 	asyncSyncBusy  bool
+	asyncSyncing   map[string]bool // queued or running, until that sync ends
 	sshMu          sync.Mutex
 	taskMachineMu  sync.Mutex
 	modelsMu       sync.Mutex
@@ -1302,26 +1303,47 @@ func (s *Space) addAccount(ctx context.Context, p protocol.AddAccountParams, all
 	for _, a := range existing {
 		if a.Provider == p.Provider && remote.ExternalAccountID != "" && a.ExternalAccountID == remote.ExternalAccountID {
 			s.addMu.Unlock()
-			return protocol.Account{}, protocol.Conflict("this account is already paired as " + a.AccountID).
-				Because(protocol.ReasonAlreadyPaired)
+			paired := protocol.Conflict("this account is already paired as " + a.AccountID).Because(protocol.ReasonAlreadyPaired)
+			paired.AccountID = a.AccountID
+			return protocol.Account{}, paired
 		}
 	}
 	if allowed != nil && !allowed() {
 		s.addMu.Unlock()
 		return protocol.Account{}, protocol.Unsupported("owner grant expired")
 	}
+	if err := ctx.Err(); err != nil { // nobody waits for the answer any more: nothing is saved
+		s.addMu.Unlock()
+		return protocol.Account{}, err
+	}
+	// From here the save runs to its end within its own short time: a caller that gives up between the credential and
+	// the account must not leave one without the other.
+	saveCtx, saved := context.WithTimeout(context.WithoutCancel(ctx), pairSaveTimeout)
+	defer saved()
 	id := NewAccountID()
-	if err := s.vault.Put(ctx, id, cred); err != nil {
+	if err := s.vault.Put(saveCtx, id, cred); err != nil {
+		s.dropCredential(ctx, id) // it may have been stored without its answer
 		s.addMu.Unlock()
 		return protocol.Account{}, err
 	}
 	now := s.now()
-	if err := s.store.InsertAccount(ctx, store.Account{AccountID: id, Provider: p.Provider, DisplayName: cmpOr(name, names.Stored(p.Provider, alias)),
+	if err := s.store.InsertAccount(saveCtx, store.Account{AccountID: id, Provider: p.Provider, DisplayName: cmpOr(name, names.Stored(p.Provider, alias)),
 		NameSource: nameSource(name), ExternalAccountID: remote.ExternalAccountID, Status: protocol.AccountActive,
 		AssistantControl: string(DefaultControl), CreatedAt: now, UpdatedAt: now}); err != nil {
-		_ = s.vault.Delete(ctx, id)
-		s.addMu.Unlock()
-		return protocol.Account{}, err
+		// The write may have gone through without its answer: only reading tells. It is never written again.
+		readCtx, done := context.WithTimeout(context.WithoutCancel(ctx), pairReadTimeout)
+		_, there, rerr := s.store.Account(readCtx, id)
+		done()
+		switch {
+		case rerr != nil:
+			s.addMu.Unlock()
+			return protocol.Account{}, protocol.Failure(protocol.ReasonSaveUnconfirmed, "whether the account was saved is unknown").
+				Because(protocol.ReasonSaveUnconfirmed)
+		case !there:
+			s.dropCredential(ctx, id)
+			s.addMu.Unlock()
+			return protocol.Account{}, err
+		}
 	}
 	s.addMu.Unlock()
 	s.noteQuota(id, remote.Quota)
@@ -1338,11 +1360,54 @@ func (s *Space) addAccount(ctx context.Context, p protocol.AddAccountParams, all
 	return s.Account(readCtx, id)
 }
 
+const (
+	pairSaveTimeout = 3 * time.Second
+	pairReadTimeout = time.Second
+)
+
+// dropCredential removes the credential of an account that was not saved.
+func (s *Space) dropCredential(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pairReadTimeout)
+	defer cancel()
+	_ = s.vault.Delete(ctx, id)
+}
+
+// SyncInBackground starts a sync nobody waits for, or leaves the one already queued or running. Its outcome is kept
+// on the account.
+func (s *Space) SyncInBackground(ctx context.Context, id string) error {
+	acct, err := s.requireAccount(ctx, id)
+	if err != nil {
+		return err
+	}
+	if acct.Status == protocol.AccountPaused {
+		return protocol.Conflict("the account is paused").Because(protocol.ReasonAccountPaused)
+	}
+	if !s.SyncingInBackground(id) {
+		s.enqueueAsyncSync(id)
+	}
+	return nil
+}
+
+// SyncingInBackground says whether such a sync is queued or running.
+func (s *Space) SyncingInBackground(id string) bool {
+	s.asyncSyncMu.Lock()
+	defer s.asyncSyncMu.Unlock()
+	return s.asyncSyncing[id]
+}
+
 // enqueueAsyncSync queues an account's initial background sync and drains queued accounts sequentially (one at a time
 // per space, plus per-machine browser staggering in browserGates) after AsyncInitialSyncDelay so multi-account batch
 // pairing never launches a concurrent sync storm.
 func (s *Space) enqueueAsyncSync(id string) {
 	s.asyncSyncMu.Lock()
+	if s.asyncSyncing[id] {
+		s.asyncSyncMu.Unlock()
+		return
+	}
+	if s.asyncSyncing == nil {
+		s.asyncSyncing = map[string]bool{}
+	}
+	s.asyncSyncing[id] = true
 	s.asyncSyncQueue = append(s.asyncSyncQueue, id)
 	if s.asyncSyncBusy {
 		s.asyncSyncMu.Unlock()
@@ -1354,7 +1419,7 @@ func (s *Space) enqueueAsyncSync(id string) {
 		for {
 			s.asyncSyncMu.Lock()
 			if len(s.asyncSyncQueue) == 0 || s.club.ctx.Err() != nil {
-				s.asyncSyncQueue = nil
+				s.asyncSyncQueue, s.asyncSyncing = nil, nil
 				s.asyncSyncBusy = false
 				s.asyncSyncMu.Unlock()
 				return
@@ -1363,6 +1428,10 @@ func (s *Space) enqueueAsyncSync(id string) {
 			s.asyncSyncQueue = s.asyncSyncQueue[1:]
 			s.asyncSyncMu.Unlock()
 			s.sync(s.club.ctx, nextID, "")
+			s.asyncSyncMu.Lock()
+			delete(s.asyncSyncing, nextID)
+			s.asyncSyncMu.Unlock()
+			s.notify(nil)
 		}
 	})
 }

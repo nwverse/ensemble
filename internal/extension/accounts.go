@@ -1101,8 +1101,13 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 		// The name above may shorten or omit the email address; keep the full address here.
 		info.Items = append(info.Items, wire.Component{Type: "row", Title: l.t("邮箱", "Email"), Value: acct.Email})
 	}
+	state := stateWords(l, acct)
+	if acct.Provider == cursorcloud.Name && space.SyncingInBackground(acct.AccountID) {
+		state = l.t("正在后台同步", "Syncing in the background")
+		v.RefreshAfter = cursorSyncRefresh
+	}
 	info.Items = append(info.Items, []wire.Component{
-		{Type: "row", Title: l.t("现在", "Now"), Value: stateWords(l, acct), Badge: statusBadge(l, acct)},
+		{Type: "row", Title: l.t("现在", "Now"), Value: state, Badge: statusBadge(l, acct)},
 		{Type: "row", Title: l.t("上次同步", "Last synced"), Value: a.clock(r).lastSynced(l, acct.LastSyncedAt)},
 		{Type: "row", Title: l.t("对话", "Chats"), Value: fmt.Sprint(acct.SessionCount)},
 	}...)
@@ -2012,6 +2017,11 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		patch["account_id"] = st.Account
 		return call(ctx, a.club, protocol.MethodClubAccountsUpdate, patch, nil)
 	}
+	if r.Action == actSync || r.Action == actRecheck {
+		if res, ok := a.syncCursor(ctx, r, st); ok {
+			return res, nil
+		}
+	}
 	switch r.Action {
 	case actRepoCheck, actRepoBind, actRepoAuthorize, actRepoResume, actRepoRefresh:
 		return a.repoAction(ctx, r, l, st)
@@ -2376,6 +2386,9 @@ func (a *accounts) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionRe
 		}
 		var acct protocol.Account
 		p := protocol.AddAccountParams{Provider: st.Provider, Credential: cred, DisplayName: name}
+		if st.Provider == cursorcloud.Name {
+			return a.pairCursor(ctx, r, st, p)
+		}
 		if err := call(ctx, a.club, protocol.MethodClubAccountsAdd, p, &acct); err != nil {
 			return failed(explain(l, err, place{Provider: st.Provider, Pairing: pairKey}), cred)
 		}
