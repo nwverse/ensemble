@@ -28,6 +28,8 @@ type fakeGitHub struct {
 	// shas are blob shas by path (default fakeSHA); honor304 makes a matching If-None-Match answer 304.
 	shas     map[string]string
 	honor304 bool
+	// answers are JSON documents by path under /repos/fake/repo, instead of the ones below.
+	answers map[string]any
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -39,6 +41,10 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		p := r.URL.Path
+		if v, ok := f.answers[strings.TrimPrefix(p, "/repos/fake/repo")]; ok {
+			_ = json.NewEncoder(w).Encode(v)
+			return
+		}
 		switch {
 		case p == "/repos/fake/repo/contents" || p == "/repos/fake/repo/contents/src":
 			_, _ = fmt.Fprint(w, `[{"name":"a.go","path":"src/a.go","type":"file","size":3,"sha":"s1"},{"name":"b","path":"src/b","type":"dir","sha":"s2"}]`)

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/nwverse/ensemble/internal/safearchive"
 )
 
 // Code outlines for ensemble_gh_file_read (outline=true, symbol=<name>): a map of a source file's declarations with
@@ -15,7 +17,7 @@ import (
 // parsed with go/parser (falling back to the scanner below when the file does not parse); TypeScript, JavaScript,
 // Kotlin and Swift with a brace scanner that blanks comments and string literals first; Python by indentation. The
 // scanners are heuristics over third-party text: they never execute or resolve anything, and every name and signature
-// they return is redacted and clipped by the caller like any other text from GitHub.
+// they return is redacted and clipped like any other text from GitHub.
 
 // Symbol is one declaration of a source file.
 type Symbol struct {
@@ -67,25 +69,56 @@ func languageOf(p string) string {
 }
 
 // outline lists the declarations of src (UTF-8 source in lang), in source order, at most maxOutlineSymbols.
-// Signatures are raw (the caller redacts and clips them).
+// Signatures have the file's credentials redacted (a line inside a private key does not show that it is one), and so
+// have names that hold the start of a token cut at a character identifiers do not have. The caller redacts names that are
+// whole tokens, and clips both.
 func outline(lang string, src []byte) []Symbol {
 	var syms []Symbol
+	spans := safearchive.FindSecretSpans(src)
+	lines := redactedLines(src, spans)
 	switch lang {
 	case langGo:
 		var ok bool
-		if syms, ok = outlineGo(src); !ok {
-			syms = outlineBraces(lang, src)
+		if syms, ok = outlineGo(src, lines); !ok {
+			syms = outlineBraces(lang, src, lines)
 		}
 	case langPython:
-		syms = outlinePython(src)
+		syms = outlinePython(src, lines)
 	case langTS, langJS, langKotlin, langSwift:
-		syms = outlineBraces(lang, src)
+		syms = outlineBraces(lang, src, lines)
 	}
 	sort.SliceStable(syms, func(i, j int) bool { return syms[i].StartLine < syms[j].StartLine })
 	if len(syms) > maxOutlineSymbols {
 		syms = syms[:maxOutlineSymbols]
 	}
+	starts := credentialStarts(src, spans)
+	for i := range syms {
+		syms[i].Name, syms[i].Parent = redactCutName(starts, syms[i].Name), redactCutName(starts, syms[i].Parent)
+	}
 	return syms
+}
+
+// cutNameLen is how many bytes of a credential's start tell that a name holds it: less than any credential has, and more
+// than the fixed part every one of its kind starts with (github_pat_).
+const cutNameLen = 12
+
+// credentialStarts is the first cutNameLen bytes of each of src's credentials (at spans).
+func credentialStarts(src []byte, spans []safearchive.SecretSpan) map[string]bool {
+	starts := map[string]bool{}
+	for _, s := range spans {
+		starts[string(src[s.Start:min(s.End, s.Start+cutNameLen)])] = true
+	}
+	return starts
+}
+
+// redactCutName is name, or [redacted] when it holds the start of a credential.
+func redactCutName(starts map[string]bool, name string) string {
+	for i := 0; len(starts) > 0 && i+cutNameLen <= len(name); i++ {
+		if starts[name[i:i+cutNameLen]] {
+			return "[redacted]"
+		}
+	}
+	return name
 }
 
 // findSymbols returns the symbols named name: by Name, or by Parent.Name for a member.
@@ -109,6 +142,20 @@ func sourceLines(src []byte) []string {
 	return strings.Split(s, "\n")
 }
 
+// redactedLines is sourceLines(src) with src's credentials (at spans) redacted.
+func redactedLines(src []byte, spans []safearchive.SecretSpan) []string {
+	lines := sourceLines(src)
+	if len(spans) == 0 {
+		return lines
+	}
+	at := 0
+	for i, l := range lines {
+		lines[i], _ = safearchive.RedactSpans(src, spans, at, at+len(l))
+		at += len(l) + 1
+	}
+	return lines
+}
+
 // signatureAt is line n (1-based) of lines, trimmed, without an opening body brace at its end.
 func signatureAt(lines []string, n int) string {
 	if n < 1 || n > len(lines) {
@@ -121,13 +168,12 @@ func signatureAt(lines []string, n int) string {
 
 // --- Go ---
 
-func outlineGo(src []byte) ([]Symbol, bool) {
+func outlineGo(src []byte, lines []string) ([]Symbol, bool) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "x.go", src, parser.SkipObjectResolution)
 	if err != nil || f == nil {
 		return nil, false
 	}
-	lines := sourceLines(src)
 	line := func(p token.Pos) int { return fset.Position(p).Line }
 	var out []Symbol
 	add := func(name, kind, parent string, from, to token.Pos) {
@@ -444,7 +490,7 @@ func (s braceScan) bodyBrace(lang string, from int) int {
 	return -1
 }
 
-func outlineBraces(lang string, src []byte) []Symbol {
+func outlineBraces(lang string, src []byte, srcLines []string) []Symbol {
 	rules := braceRules[lang]
 	if rules == nil {
 		return nil
@@ -452,7 +498,6 @@ func outlineBraces(lang string, src []byte) []Symbol {
 	code := blankCode(lang, src)
 	sc := scanBraces(code)
 	codeLines := sourceLines(code)
-	srcLines := sourceLines(src)
 	type holder struct {
 		name string
 		kind string
@@ -535,10 +580,9 @@ var (
 	pyClass = regexp.MustCompile(`^class\s+(` + ident + `)`)
 )
 
-func outlinePython(src []byte) []Symbol {
+func outlinePython(src []byte, srcLines []string) []Symbol {
 	code := blankCode(langPython, src)
 	codeLines := sourceLines(code)
-	srcLines := sourceLines(src)
 	// cont[i]: line i+1 starts inside parentheses (a continuation, not a statement of its own).
 	cont := make([]bool, len(codeLines))
 	depth := 0

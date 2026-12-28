@@ -160,6 +160,9 @@ func clipText(s string, max int) string {
 	return string(r[:max]) + " [clipped]"
 }
 
+// clipName is a file, directory or branch name from GitHub: credentials redacted, clipped to max bytes.
+func clipName(s string, max int) string { return clip(safearchive.RedactSecrets(s), max) }
+
 type ghTreeEntry struct {
 	Name string `json:"name,omitempty"`
 	Path string `json:"path"`
@@ -220,7 +223,7 @@ func (g *Gateway) ghRepoTree(ctx context.Context, c caller, raw json.RawMessage)
 				truncated = true
 				break
 			}
-			entries = append(entries, ghTreeEntry{Path: clip(e.Path, maxRepoPathLen), Type: e.Type, Size: e.Size, SHA: e.SHA})
+			entries = append(entries, ghTreeEntry{Path: clipName(e.Path, maxRepoPathLen), Type: e.Type, Size: e.Size, SHA: e.SHA})
 		}
 	} else {
 		p := repoPath(repo) + "/contents"
@@ -247,7 +250,7 @@ func (g *Gateway) ghRepoTree(ctx context.Context, c caller, raw json.RawMessage)
 				truncated = true
 				break
 			}
-			entries = append(entries, ghTreeEntry{Name: clip(e.Name, 255), Path: clip(e.Path, maxRepoPathLen), Type: e.Type, Size: e.Size, SHA: e.SHA})
+			entries = append(entries, ghTreeEntry{Name: clipName(e.Name, 255), Path: clipName(e.Path, maxRepoPathLen), Type: e.Type, Size: e.Size, SHA: e.SHA})
 		}
 	}
 	if entries == nil {
@@ -311,7 +314,7 @@ func (i ghIssue) view(pr, withBody bool) map[string]any {
 		v["comments"] = i.Comments
 	} else {
 		v["draft"] = i.Draft
-		v["base"], v["head"] = clip(i.Base.Ref, maxRefLen), clip(i.Head.Ref, maxRefLen)
+		v["base"], v["head"] = clipName(i.Base.Ref, maxRefLen), clipName(i.Head.Ref, maxRefLen)
 		if withBody {
 			v["head_sha"], v["merged"], v["mergeable_state"] = i.Head.SHA, i.Merged || i.MergedAt != "", i.Mergeable
 			v["additions"], v["deletions"], v["changed_files"] = i.Additions, i.Deletions, i.ChangedFiles
@@ -449,7 +452,7 @@ func (g *Gateway) ghIssuePRRead(ctx context.Context, c caller, raw json.RawMessa
 		}
 		items := []map[string]any{}
 		for _, f := range list {
-			items = append(items, map[string]any{"filename": clip(f.Filename, maxRepoPathLen), "status": f.Status,
+			items = append(items, map[string]any{"filename": clipName(f.Filename, maxRepoPathLen), "status": f.Status,
 				"additions": f.Additions, "deletions": f.Deletions, "patch": clipText(f.Patch, maxGHPatchRunes)})
 		}
 		out["page"], out["files"], out["more"] = page, items, len(list) == ghListPerPage
