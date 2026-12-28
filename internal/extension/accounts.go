@@ -72,6 +72,8 @@ const (
 	settingRuntime  = "让这些账号可以当主助手"
 	settingInbox    = "把 AI 对话放进收件箱"
 	settingMuse2API = "自建 Muse 转接服务的地址"
+
+	settingCursorEnv = "Cursor Cloud 已保存的环境名称"
 )
 
 // homeTitle is the home's title, as the manifest's navigation entry has it (one language there too).
@@ -1183,8 +1185,14 @@ func (a *accounts) accountView(ctx context.Context, r *ext.UIRequest, l lang, st
 	if space.SupportsModels(acct.Provider) {
 		sections = append(sections, modelSection(l, acct))
 	}
+	assistant := assistantSection(l, acct, control, st.ConfirmAuto)
+	if acct.Provider == cursorcloud.Name {
+		// The list says 「Persona 助手：不能用」 and leads here: what changes that comes first, not a screen further down.
+		sections = slices.Insert(sections, 1, assistant)
+	} else {
+		sections = append(sections, assistant)
+	}
 	sections = append(sections,
-		assistantSection(l, acct, control, st.ConfirmAuto),
 		a.followLeaseSection(ctx, space, l, acct, a.clock(r)),
 		a.inboxSection(l, acct),
 		a.mainAssistantSection(l, acct, st.ConfirmMain),
@@ -1807,13 +1815,21 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 	keyHelp := l.t("到 ", "Copy the API key from ") + name + l.t(" 网站的设置里找到 API Key，复制整串粘贴到这里。", "'s settings and paste all of it.")
 	sendsTo := name
 	var intro []wire.Component
+	var guide, after []wire.Section // around the form
 	switch st.Provider {
 	case cue.Name:
 		intro = []wire.Component{{Type: "text", Text: cueWhat(l)}}
 		keyHelp = l.t("你 Manus 账号的 API Key：到 Manus 网站复制，整串粘贴到这里。", "Your Manus account's API key: copy it from Manus and paste all of it.")
 		sendsTo = l.t("Manus（api.manus.ai）", "Manus (api.manus.ai)")
 	case cursorcloud.Name:
-		intro = []wire.Component{{Type: "text", Text: l.t("通过官方接口同步 Cursor 云端任务和最终回复。发送会启动可能计费的运行。请在 Ensemble 设置里填写你已在 Cursor 创建的环境名称后再新开任务。", "Sync Cursor Cloud agents and final replies through the official API. Sending can start a billable run. Set a saved Cursor environment name in Ensemble settings before starting a new agent.")}}
+		guide = cursorKeyGuide(l)
+		keyLabel = l.t("Cursor API Key", "Cursor API key")
+		keyHelp = l.t("只粘贴到这里，不要发给助手或写进聊天。", "Paste it only here. Never send it to an assistant or a chat.")
+		after = []wire.Section{{Title: l.t("添加之后", "After adding"), Items: []wire.Component{
+			{Type: "text", Text: l.t("已有的云端任务会自动同步，不用先配置环境。", "Existing cloud tasks sync on their own. No environment is needed.")},
+			{Type: "text", Text: l.t("要新开任务，再到 "+settingsPath(l)+" 填写「"+settingCursorEnv+"」。新开或追问可能消耗 Cursor 额度。",
+				"To start new tasks, enter the name of your saved Cursor environment in "+settingsPath(l)+". The field is labeled in Chinese: "+settingCursorEnv+". Starting or following up may use your Cursor quota.")},
+		}}}
 		sendsTo = "Cursor (api.cursor.com)"
 	case muse2api.Name:
 		keyHelp = l.t("你自己搭的 Muse 转接服务启动时设的那串密钥。", "The key your own Muse relay was started with.")
@@ -1845,14 +1861,15 @@ func (a *accounts) pairView(l lang, st pageState) *wire.View {
 	if st.Provider == echo.Name {
 		footer = l.t("演示账号不会把任何东西发到外面。", "The demo account sends nothing anywhere.")
 	}
-	return &wire.View{Title: title, Sections: []wire.Section{{
+	form := wire.Section{
 		Footer: footer,
 		Items: append(intro, []wire.Component{
 			{Type: "field", Name: fieldCredential, Label: keyLabel, Kind: wire.FieldKindSecret, Detail: keyHelp},
 			{Type: "field", Name: fieldName, Label: l.t("名字（可不填）", "Name (optional)"), Kind: wire.FieldKindText,
 				Detail: l.t("给它起个好认的名字，比如「工作用 ", "A name you will recognize, like \"Work ") + name + l.t("」，以后也能改。", "\"; you can change it later.")},
 			{Type: "button", Title: l.t("添加", "Add"), Action: &wire.Action{ID: actPair, Submit: true}},
-		}...)}}}
+		}...)}
+	return &wire.View{Title: title, Sections: slices.Concat(guide, []wire.Section{form}, after)}
 }
 
 // geminiAppPairView is gemini_app's pairing page: the project folder tasks run in, optionally pinned to one of

@@ -82,6 +82,9 @@ func (a *accounts) doneView(ctx context.Context, l lang, st pageState) *wire.Vie
 		{Type: "segmented", Name: fieldControl, Choices: controlChoices(l, control), Value: string(control),
 			Action: &wire.Action{ID: actControl}},
 	}
+	if acct.Provider == cursorcloud.Name {
+		askItems = cursorControlItems(l, control)
+	}
 	if st.ConfirmAuto && control != core.ControlAuto {
 		askItems = append(askItems, autoConfirmItems(l)...)
 	}

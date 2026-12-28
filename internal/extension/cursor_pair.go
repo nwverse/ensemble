@@ -21,6 +21,20 @@ var cursorVerifyBudget = 12 * time.Second
 // cursorSyncRefresh is how often, in seconds, a page that shows a background sync draws itself again (the apps' least).
 const cursorSyncRefresh = 30
 
+// cursorKeysURL is Cursor's own page for API keys. Signed out, it asks to sign in and comes back.
+const cursorKeysURL = "https://cursor.com/dashboard/api-keys"
+
+// cursorKeyGuide comes before the key field. The link opens outside and is not part of the form: it submits nothing
+// and carries nothing that was typed.
+func cursorKeyGuide(l lang) []wire.Section {
+	return []wire.Section{{Title: l.t("先拿到 API Key", "Get your API key first"), Items: []wire.Component{
+		{Type: "link", Title: l.t("打开 Cursor API Keys", "Open Cursor API Keys"), URL: cursorKeysURL},
+		{Type: "text", Text: l.t("1. 登录要接入的那个 Cursor 账号。", "1. Sign in to the Cursor account you want to connect.")},
+		{Type: "text", Text: l.t("2. 在 API Keys 页面创建或复制一个可用的密钥。", "2. Create or copy a working key on the API Keys page.")},
+		{Type: "text", Text: l.t("3. 回到这里，粘贴到下面，点「添加」。", "3. Come back, paste it below and choose Add.")},
+	}}}
+}
+
 // pairCursor answers as soon as the account is saved. Every other ending says whether anything was saved.
 func (a *accounts) pairCursor(ctx context.Context, r *ext.UIRequest, st pageState, p protocol.AddAccountParams) (*wire.ActionResult, error) {
 	l := lang(r.Locale)
@@ -71,6 +85,23 @@ func cursorAdded(l lang, acct protocol.Account, syncing bool) wire.Section {
 		items = append(items, text(l.t("已有任务已经同步，之后会自动更新。", "Existing tasks are synced and keep updating on their own.")))
 	}
 	return wire.Section{Items: items}
+}
+
+// cursorControlItems asks the done step's question for a Cursor account. The level that lets the assistant start tasks
+// has a button of its own: on a phone the row of five levels scrolls sideways and may hide it. Nothing is chosen for
+// the user. Whatever the level, the assistant's Cursor writes ask each time (tools.go).
+func cursorControlItems(l lang, control core.Control) []wire.Component {
+	confirm := controlChoiceTitle(l, core.ControlConfirm)
+	items := []wire.Component{{Type: "text", Text: l.t("想让助手派 Cursor 任务，选「"+confirm+"」。每次新开或追问前都会先问你。",
+		"To let the assistant start Cursor tasks, choose "+confirm+". It asks you before every new task or follow-up.")}}
+	if control != core.ControlConfirm {
+		items = append(items, wire.Component{Type: "button", Title: l.t("设为「"+confirm+"」", "Set to "+confirm),
+			Action: &wire.Action{ID: actControl, Values: map[string]string{fieldControl: string(core.ControlConfirm)}}})
+	}
+	return append(items,
+		wire.Component{Type: "text", Style: "secondary", Text: l.t("也可以选别的：「只读」只能看任务。「持续跟进」和「直接放行」对 Cursor 也同样每次都问。",
+			"Other levels: Read only looks at tasks. Follow and Auto still ask every time for Cursor.")},
+		wire.Component{Type: "segmented", Name: fieldControl, Choices: controlChoices(l, control), Value: string(control), Action: &wire.Action{ID: actControl}})
 }
 
 // syncCursor is 立即同步, 重新检查 and 重新同步 for a Cursor account: a sync started and left to run, never a second one
