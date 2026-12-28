@@ -70,6 +70,15 @@ cloud agent ──HTTPS──▶ TLS reverse proxy ──▶ personal-agent-club
 | `ensemble_gh_issue_pr_read` | L0 | true | Lists issues or pull requests (30 a page, 10 pages), or inspects one: `summary`, `comments`, `files` (clipped patches) or `checks` (commit status and check runs). |
 | `ensemble_gh_propose` | L2 | false | Proposes `create_issue`, `comment` or `create_pr` on an allowlisted repository, optionally with an uploaded `.patch`/`.diff` artifact. It answers `pending_approval` at once (202 semantics); the gateway never writes to GitHub. |
 
+**Redaction.** Credentials are looked for in the whole file, not in the part a call returns. Every part of one that falls
+in the answer is replaced with `[redacted]`, so paging, line ranges and small `max_bytes` do not give it back in pieces.
+`offset`, `next_offset` and `total_bytes` count the file's own bytes, so the text can be longer or shorter than
+`next_offset - offset`. A private key is hidden from its `BEGIN` line through the matching `END` line, or to the end of the
+text when there is none; that includes source code that only names a `BEGIN` line. Issue and pull request text, patches,
+file names and branch names are redacted before they are clipped. A patch that shows only lines from the middle of a
+key, with neither its `BEGIN` nor its `END` line, cannot be recognised. When only the `END` line shows, the lines above it are
+hidden as far as they look like the key, which can hide a little more than the key and, in unusual layouts, miss a line.
+
 **Batch file reads.** `ensemble_gh_file_read` takes exactly one of `path` (one file, as before) or `paths` (up to 8
 files of one repository at one ref). In a batch:
 
@@ -78,7 +87,7 @@ files of one repository at one ref). In a batch:
 - Every GET is counted against the account's 60 reads a minute *before* it is sent: a batch of 8 files costs 8 reads,
   never 1. When the limit is reached mid-batch the remaining files come back `rate_limited` and are not sent.
 - Each file comes back in its own envelope (`untrusted_agent_output: true`, `source` with its path) with credentials
-  redacted (a binary chunk carrying credentials is refused for that file only).
+  redacted (a binary chunk carrying any part of a credential is refused for that file only).
 - Each file is read from its start, at most `max_bytes` of it, and all files share `max_total_bytes` of content, in
   order. A file the budget cuts short is `truncated: true` with its `next_offset` and a `hint` (continue with `path`
   and `offset`); a file the budget never reaches is `truncated: true, skipped: true` and is not fetched. `offset` is
@@ -114,7 +123,7 @@ Send it back to skip content you already have:
 - Languages, by extension: Go (`go/parser`, with a scanner fallback), TypeScript, JavaScript, Kotlin and Swift (a
   brace scanner that blanks comments and string literals first), Python (by indentation, decorators included). Standard
   library only; the scanners never run or resolve anything. Names and signatures are clipped and redacted like any text;
-  the slices pass through `safearchive.RedactSecrets` like every other read.
+  the slices are redacted like every other read.
 - Binary files and other languages are `invalid_argument` (unsupported extensions before anything is sent);
   `start_line`/`end_line` and `symbol` are for a single `path`.
 

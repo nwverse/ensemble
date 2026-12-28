@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -251,11 +252,28 @@ func (g *Gateway) ghFetchFile(ctx context.Context, repo, ref, escaped, cond stri
 
 func isText(b []byte) bool { return utf8.Valid(b) && !bytes.ContainsRune(b, 0) }
 
-// putText sets the text of out: chunk, credentials redacted (and their kinds named).
-func putText(out map[string]any, chunk []byte) {
-	out["encoding"], out["text"] = "utf-8", string(chunk)
-	if kinds := safearchive.FindSecrets(chunk); len(kinds) > 0 {
-		out["text"], out["redacted_secret_kinds"] = safearchive.RedactSecrets(string(chunk)), kinds
+// redactChunk is content[from:to] with credentials redacted, and their kinds. They are looked for in the whole file, so
+// that one the chunk cuts in two is not returned in halves. The chunk is then checked by itself as well: cutting can
+// also make something look like a credential that does not in the file.
+func redactChunk(content []byte, from, to int) (string, []string) {
+	text, kinds := safearchive.RedactSpans(content, safearchive.FindSecretSpans(content), from, to)
+	for _, k := range safearchive.FindSecrets(content[from:to]) {
+		if !slices.Contains(kinds, k) {
+			kinds = append(kinds, k)
+		}
+	}
+	if len(kinds) > 0 {
+		text = safearchive.RedactSecrets(text)
+	}
+	return text, kinds
+}
+
+// putText sets the text of out: content[from:to], credentials redacted (and their kinds named).
+func putText(out map[string]any, content []byte, from, to int) {
+	text, kinds := redactChunk(content, from, to)
+	out["encoding"], out["text"] = "utf-8", text
+	if len(kinds) > 0 {
+		out["redacted_secret_kinds"] = kinds
 	}
 }
 
@@ -313,15 +331,14 @@ func renderFile(repo, ref, clean string, f ghFile, m readMode, max int) (map[str
 			end--
 		}
 	}
-	chunk := content[off:end]
 	out["offset"], out["next_offset"], out["eof"] = off, end, end >= total
 	if text {
-		putText(out, chunk)
+		putText(out, content, int(off), int(end))
 	} else {
-		if kinds := safearchive.FindSecrets(chunk); len(kinds) > 0 {
+		if _, kinds := redactChunk(content, int(off), int(end)); len(kinds) > 0 {
 			return nil, 0, &toolError{Code: toolErrBlocked, Message: "this binary chunk carries credentials (" + strings.Join(kinds, ", ") + "); it is not returned"}
 		}
-		out["encoding"], out["data"], out["binary"] = "base64", encodeB64(chunk), true
+		out["encoding"], out["data"], out["binary"] = "base64", encodeB64(content[off:end]), true
 	}
 	return out, int(end - off), nil
 }
@@ -395,7 +412,7 @@ func putLines(out map[string]any, content []byte, start, end, max int) int {
 		}
 		to, last = e, k
 	}
-	putText(out, content[from:to])
+	putText(out, content, from, to)
 	out["end_line"], out["offset"], out["next_offset"] = last, from, to
 	eof := !cut && last >= total
 	out["eof"] = eof
