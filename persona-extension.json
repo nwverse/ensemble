@@ -110,6 +110,18 @@
         "description": "在你确认后，在网页里打开连到手动配置的 SSH 目标的实时终端；不保存密码或私钥。",
         "max_sessions": 4
       }
+    ],
+    "cloud_hosts": [
+      {
+        "id": "cursor",
+        "name": "Cursor Cloud",
+        "vendor": "cursor"
+      },
+      {
+        "id": "grok-bot",
+        "name": "Grok Bot",
+        "vendor": "grok"
+      }
     ]
   },
   "configuration": {

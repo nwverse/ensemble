@@ -120,6 +120,7 @@ func (a *Adapter) Capabilities() []provider.Capability {
 		provider.CapWatch,
 		provider.CapDeviceLogin,
 		provider.CapUnread,
+		provider.CapMachines,
 	}
 }
 

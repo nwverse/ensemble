@@ -72,9 +72,9 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 		provider.CapBrowserOpen, provider.CapBrowserMachines, provider.CapIdleTabs}
 	want := map[string][]C{
 		"cue":          {provider.CapMCPRead},
-		"cursor_cloud": {provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts},
+		"cursor_cloud": {provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts, provider.CapMachines},
 		"grok_bot": {provider.CapQuota, provider.CapBoxState, provider.CapConfirmSend, provider.CapLiveState,
-			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin, provider.CapUnread},
+			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin, provider.CapUnread, provider.CapMachines},
 		"groq":     {provider.CapTools, provider.CapHistory},
 		"muse2api": {provider.CapHistory},
 		"echo":     {provider.CapConfirmSend, provider.CapLiveState, provider.CapStart},
