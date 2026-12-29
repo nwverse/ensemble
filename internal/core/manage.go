@@ -444,13 +444,21 @@ func (s *Space) Settings(ctx context.Context) (protocol.Settings, error) {
 	}
 	lazy := s.club.LazySessionSync()
 	idle, locked := s.lifecycleStatus()
-	return protocol.Settings{BrowserTabIdle: idle, LifecycleLocked: locked, BrowserIdentity: clean, Sync: &protocol.SyncSettings{
+	refresh := s.RefreshStatus(ctx)
+	return protocol.Settings{BrowserTabIdle: idle, LifecycleLocked: locked, BrowserRefresh: &refresh, BrowserIdentity: clean, Sync: &protocol.SyncSettings{
 		BrowserPollInterval: FormatBrowserPollInterval(s.club.BrowserPollInterval()), LazySessionSync: &lazy}}, nil
 }
 
 // SetSettings is club.settings.set.
 func (s *Space) SetSettings(ctx context.Context, p protocol.SettingsParams) (protocol.Settings, error) {
-	if p.BrowserTabIdle != nil {
+	if p.BrowserRefresh != nil {
+		if p.BrowserIdentity != nil || p.Sync != nil || p.BrowserTabIdle != nil {
+			return protocol.Settings{}, badInput("set browser_refresh separately")
+		}
+		if err := s.saveRefresh(ctx, *p.BrowserRefresh); err != nil {
+			return protocol.Settings{}, err
+		}
+	} else if p.BrowserTabIdle != nil {
 		if p.BrowserIdentity != nil || p.Sync != nil {
 			return protocol.Settings{}, badInput("set browser_tab_idle separately")
 		}

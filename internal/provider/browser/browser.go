@@ -869,8 +869,35 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 	}
 	_ = json.Unmarshal([]byte(payload), &answer)
 	answer.Busy = answer.Busy || pageProtected(payload)
+	if !answer.TabUntouched {
+		a.tabs.setOwnerWait(leaseKey, pageAwaitsOwner(payload))
+	}
 	failed = false
 	return nil
+}
+
+// pageAwaitsOwner says whether a script's answer shows an approval card or a live (voice) conversation: pageProtected
+// without a sign-in, which only the next check finds done.
+func pageAwaitsOwner(payload string) bool {
+	var v map[string]any
+	if json.Unmarshal([]byte(payload), &v) != nil {
+		return false
+	}
+	delete(v, "signedOut")
+	delete(v, "signedIn")
+	b, err := json.Marshal(v)
+	return err == nil && pageProtected(string(b))
+}
+
+// PageHold says why a background check must keep away from the tab credential's account uses: "sending", "open" (the
+// owner has it open) or "approval" (an approval card or a live conversation is on it); "" when it may be read.
+func (a *Adapter) PageHold(credential string) string {
+	cred, err := ParseCredential(credential)
+	if err != nil {
+		return ""
+	}
+	_, key := a.slotLeaseKey(cred)
+	return a.tabs.hold(key)
 }
 
 // pageProtected says whether a script's answer shows a page that must stay open: an approval card, a sign-in or a

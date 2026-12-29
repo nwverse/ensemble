@@ -1427,6 +1427,9 @@ func (s *Space) enqueueAsyncSync(id string) {
 			nextID := s.asyncSyncQueue[0]
 			s.asyncSyncQueue = s.asyncSyncQueue[1:]
 			s.asyncSyncMu.Unlock()
+			if s.club.budget.submit(s.club.ctx, s, nextID) {
+				continue
+			}
 			s.sync(s.club.ctx, nextID, "")
 			s.asyncSyncMu.Lock()
 			delete(s.asyncSyncing, nextID)

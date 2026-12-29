@@ -17,6 +17,12 @@
       tabHub: '统一对话',
       tabFleet: '账号与额度',
       btnSyncAll: '同步全部',
+      refreshTitle:'后台检查网页版账号', refreshFixed:'固定间隔（默认）', refreshAdaptive:'自适应（看内存压力）', refreshInterval:'固定间隔', refreshOff:'关（按需读取）', refreshMin:'最短间隔', refreshMax:'最长间隔', refreshConcurrency:'最大并发',
+      refreshConcurrencyNote:'同一台电脑的同一个浏览器一次只查一个账号，设得再大也一样；账号分在几个浏览器里才会同时查。实际能同时查几个见下方。',
+      refreshHelpFixed:'每隔固定时间检查一次，不看内存。选「关」时只在你打开对话或手动刷新时读取。', refreshHelpAdaptive:'内存宽松时按最短间隔，偏紧时放慢并减少并发，很紧张时暂停，松下来后逐步恢复。你的操作和已发消息的回复不受影响。同一台 Mac 上如果 Persona 扩展也开了后台检查，两边各算各的，请只开一边。',
+      thisComputer:'本机', pressure:'内存压力', pressure_normal:'正常', pressure_elevated:'偏紧', pressure_critical:'很紧张', pressure_unknown:'未知', unreadable:'读不到那台电脑的内存压力，按固定间隔、一次一个', unknownYet:'还没有可靠读数，先按固定间隔、一次一个',
+      nowEvery:'实际间隔', pausedNow:'已暂停', atOnce:'现在能同时查', atOnceOf:'最大并发 {m}，压力允许 {s}，在用的浏览器 {b} 个', lastRefresh:'上次刷新', nextRefresh:'下次刷新', never:'还没有', running:'正在查', queuedN:'排队 {n}', othersN:'你的操作 {n}', noBrowserAccounts:'还没有网页版账号。',
+      wait_memory:'等内存松下来', wait_turn:'排队中', wait_approval:'页面在等你确认或正在通话，先不碰；处理后打开一次对话就恢复', wait_open:'你正开着这个页面，先不碰', wait_sending:'正在发消息', firstSync:'首次同步',
       memoryTitle:'浏览器标签页空闲策略', memoryAuto:'默认（极致省内存）', memoryMax:'极致省内存', memoryHelp:'全局管理 Ensemble 自建网页。可恢复任务在回执保存后关页，轮询读完即关。保留手开、登录、审批、生成中和不能安全恢复的页面。实时画面、语音、终端和远程桌面不受影响。', memoryLock:'由主机配置管理', memoryError:'无法确认设置，请刷新', memorySaved:'已保存',
       btnNewTask: '新建任务',
       agentsHeader: '已接入个人 Agent',
@@ -92,6 +98,12 @@
       tabHub: 'Chats',
       tabFleet: 'Accounts & quota',
       btnSyncAll: 'Sync All',
+      refreshTitle:'Background checks of web accounts', refreshFixed:'Fixed interval (default)', refreshAdaptive:'Adaptive (follows memory pressure)', refreshInterval:'Fixed interval', refreshOff:'Off (read on demand)', refreshMin:'Shortest interval', refreshMax:'Longest interval', refreshConcurrency:'Most at once',
+      refreshConcurrencyNote:'One browser on one computer checks one account at a time, however high this is. Only accounts in different browsers are checked together. See below for how many that is now.',
+      refreshHelpFixed:'Checks at a fixed interval whatever the memory. Off reads only when you open a conversation or refresh.', refreshHelpAdaptive:'Uses the shortest interval while memory is plentiful, slows down and runs fewer at once as it gets short, pauses when it is critical, and recovers step by step. What you do and replies to messages you sent are never held back. If the Persona extension also checks this Mac in the background, the two do not know of each other: turn on only one.',
+      thisComputer:'This computer', pressure:'Memory pressure', pressure_normal:'Normal', pressure_elevated:'Elevated', pressure_critical:'Critical', pressure_unknown:'Unknown', unreadable:'Cannot read that computer\'s memory pressure: fixed interval, one at a time', unknownYet:'No reliable reading yet: fixed interval, one at a time',
+      nowEvery:'Interval now', pausedNow:'Paused', atOnce:'At once now', atOnceOf:'Most {m}, pressure allows {s}, browsers in use {b}', lastRefresh:'Last refresh', nextRefresh:'Next refresh', never:'Never', running:'Checking now', queuedN:'{n} queued', othersN:'{n} of yours running', noBrowserAccounts:'No web accounts yet.',
+      wait_memory:'Waiting for memory', wait_turn:'In the queue', wait_approval:'The page is waiting for your approval or in a call, so it is left alone. Open the conversation once you are done.', wait_open:'You have this page open, so it is left alone', wait_sending:'A message is being sent', firstSync:'First sync',
       memoryTitle:'Browser tab policy', memoryAuto:'Default (Extreme Memory Saver)', memoryMax:'Extreme Memory Saver', memoryHelp:'Applies to all Ensemble-owned tabs. Resumable tasks close after the receipt is saved. Polls close after reading. Manual tabs, sign-in, approvals, active generation and non-resumable work stay open. Live screen, voice, terminals and remote desktops are excluded.', memoryLock:'Managed by host', memoryError:'Cannot verify settings. Refresh to retry.', memorySaved:'Saved',
       btnNewTask: 'New Task',
       agentsHeader: 'Paired Personal Agents',
@@ -567,6 +579,7 @@
     document.getElementById('btn-lang').textContent = state.lang === 'zh' ? 'EN' : '中文';
     document.getElementById('search-input').placeholder = t('searchPlaceholder');
     document.getElementById('composer-input').placeholder = t('composerPlaceholder');
+    if (refresh.value) renderRefreshPolicy();
     byId('sse-label').textContent = companion ? 'Persona' : state.demo ? t('sseDemo') :
       byId('sse-indicator').classList.contains('online') ? t('sseConnected') : '…';
   }
@@ -1618,6 +1631,118 @@
     };
   }
 
+  // Background checks of web accounts: the settings are saved as they are changed, the status is read again while the
+  // page shows it.
+  const refresh = { value: null, timer: 0, failed: false };
+  const refreshFields = { mode: 'refresh-mode', interval: 'refresh-interval', min_interval: 'refresh-min',
+    max_interval: 'refresh-max', max_concurrency: 'refresh-concurrency' };
+
+  function fill(key, values) {
+    return t(key).replace(/\{(\w)\}/g, (_, k) => String(values[k]));
+  }
+
+  function clockTime(ms) {
+    return ms > 0 ? new Date(ms).toLocaleTimeString(document.documentElement.lang, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+  }
+
+  function refreshRow(label, value, cls) {
+    return `<div class="refresh-row ${cls || ''}"><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`;
+  }
+
+  function refreshComputer(c) {
+    const names = new Map(state.accounts.map((a) => [a.accountId, accountName(a)]));
+    const every = (v) => v.replace(/m$/, ' min');
+    const note = c.pressure === 'unknown' ? t(c.readable ? 'unknownYet' : 'unreadable') : c.reason;
+    const busy = [c.running ? `${t('running')} ${c.running}` : '', c.queued ? fill('queuedN', { n: c.queued }) : '',
+      c.others ? fill('othersN', { n: c.others }) : ''].filter(Boolean).join(' · ');
+    const accounts = c.accounts.map((a) => {
+      const why = a.waiting_for ? t('wait_' + a.waiting_for) : a.state === 'running' ? t('running') :
+        `${t('nextRefresh')} ${clockTime(a.next_at)}`;
+      return refreshRow(names.get(a.account_id) || a.account_id,
+        `${a.last_at ? `${t('lastRefresh')} ${clockTime(a.last_at)}` : t('firstSync')} · ${why}`);
+    }).join('');
+    return `<article class="refresh-computer" data-pressure="${escapeHTML(c.pressure)}">
+      <h4>${escapeHTML(c.id === 'this_computer' ? t('thisComputer') : c.id)}
+        <span class="refresh-level">${escapeHTML(t('pressure'))}: ${escapeHTML(t('pressure_' + c.pressure))}</span></h4>
+      <p class="refresh-note">${escapeHTML(note)}</p>
+      <dl>${refreshRow(t('nowEvery'), c.paused ? t('pausedNow') : every(c.interval))}
+        ${refreshRow(t('atOnce'), `${c.at_once} (${fill('atOnceOf', { m: c.max_concurrency, s: c.slots, b: c.backends })})`)}
+        ${refreshRow(t('lastRefresh'), clockTime(c.last_at) || t('never'))}
+        ${refreshRow(t('nextRefresh'), c.paused ? t('wait_memory') : clockTime(c.next_at) || busy || '-')}
+        ${busy ? refreshRow('', busy) : ''}</dl>
+      <details${refresh.open && refresh.open.has(c.id) ? ' open' : ''} data-computer="${escapeHTML(c.id)}"><summary>${c.accounts.length} ${escapeHTML(t('kpiAgents'))}</summary><dl>${accounts}</dl></details>
+    </article>`;
+  }
+
+  function renderRefreshPolicy() {
+    const v = refresh.value;
+    const box = byId('refresh-status');
+    if (!v) {
+      for (const id of Object.values(refreshFields)) byId(id).disabled = true;
+      box.textContent = '';
+      return;
+    }
+    for (const [key, id] of Object.entries(refreshFields)) {
+      const el = byId(id);
+      const value = String(v[key] ?? '');
+      if (value && !Array.from(el.options).some((o) => o.value === value)) el.add(new Option(value, value));
+      if (document.activeElement !== el) el.value = value;
+      el.disabled = Boolean(v.locked);
+    }
+    const adaptive = v.mode === 'adaptive';
+    byId('refresh-fixed-fields').hidden = adaptive && v.interval === 'off';
+    byId('refresh-adaptive-fields').hidden = !adaptive;
+    byId('refresh-help').textContent = t(adaptive ? 'refreshHelpAdaptive' : 'refreshHelpFixed');
+    refresh.open = new Set(Array.from(box.querySelectorAll('details[open]'), (d) => d.dataset.computer));
+    const computers = adaptive && v.status ? v.status.computers : [];
+    box.innerHTML = !adaptive ? '' : computers.map(refreshComputer).join('') || `<p>${escapeHTML(t('noBrowserAccounts'))}</p>`;
+  }
+
+  async function readRefreshPolicy() {
+    try {
+      const got = (await rpc('club.settings.get', {})).browser_refresh;
+      if (!got) throw new Error('unsupported');
+      refresh.value = got;
+      if (got.locked) byId('refresh-saved').textContent = t('memoryLock');
+      else if (refresh.failed) byId('refresh-saved').textContent = '';
+      refresh.failed = false;
+    } catch {
+      refresh.value = null;
+      refresh.failed = true;
+      byId('refresh-saved').textContent = t('memoryError');
+    }
+    renderRefreshPolicy();
+  }
+
+  async function loadRefreshPolicy() {
+    for (const [key, id] of Object.entries(refreshFields)) {
+      byId(id).onchange = async (e) => {
+        const value = key === 'max_concurrency' ? Number(e.target.value) : e.target.value;
+        const saved = byId('refresh-saved');
+        const patch = { [key]: value };
+        // Moving one end past the other takes the other along, rather than refusing it.
+        const longer = (a, b) => parseInt(a, 10) > parseInt(b, 10);
+        if (key === 'min_interval' && longer(value, refresh.value.max_interval)) patch.max_interval = value;
+        if (key === 'max_interval' && longer(refresh.value.min_interval, value)) patch.min_interval = value;
+        e.target.blur();
+        try {
+          refresh.value = (await rpc('club.settings.set', { browser_refresh: patch })).browser_refresh;
+          saved.textContent = t('memorySaved');
+        } catch {
+          await readRefreshPolicy();
+          saved.textContent = t('memoryError');
+          return;
+        }
+        renderRefreshPolicy();
+      };
+    }
+    await readRefreshPolicy();
+    clearInterval(refresh.timer);
+    refresh.timer = setInterval(() => {
+      if (state.view === 'fleet' && !document.hidden && refresh.value?.mode === 'adaptive') void readRefreshPolicy();
+    }, 5000);
+  }
+
   async function init() {
     bindEvents();
     renderI18nStatic();
@@ -1652,6 +1777,7 @@
         }
       }
       void loadBrowserPolicy();
+      void loadRefreshPolicy();
       const qs = new URLSearchParams(window.location.search);
       if (qs.get('filter')) {
         state.sessionFilter = qs.get('filter');

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/ensemble/internal/mempressure"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 	"github.com/nwverse/ensemble/internal/store"
@@ -56,6 +57,11 @@ type Options struct {
 	// on demand (pairing, club.accounts.sync, after sends, lazy session refresh) and its reverse-MCP callbacks.
 	// SetBrowserPollInterval changes it live.
 	BrowserPollInterval time.Duration
+	// MemoryPressure reads how short of memory this computer is (mempressure.Host) for the adaptive refresh policy; nil
+	// when it is not this computer's browsers that accounts use. LocalMachines are the machine ids of the browsers that
+	// do run on this computer: together one computer, whatever their backends. Any other machine's pressure is unknown.
+	MemoryPressure func() (mempressure.Reading, error)
+	LocalMachines  []string
 	// LazySyncCooldown is how long after a session was read that opening it again does not trigger another
 	// background refresh (RefreshSession); 0 is DefaultLazySyncCooldown, negative turns lazy session sync off
 	// (SetLazySessionSync changes that live).
@@ -84,6 +90,7 @@ type Club struct {
 	opts         Options
 	events       broker
 	browserGates *browserGates
+	budget       *browserBudget
 	ctx          context.Context
 	stop         context.CancelFunc
 	// unreadSync is the UnreadSync in force (SetUnreadSync), "" for the default.
@@ -150,6 +157,7 @@ func New(opts Options) *Club {
 		spaces:       map[string]*Space{},
 		timers:       map[*time.Timer]struct{}{},
 	}
+	c.budget = newBrowserBudget(c)
 	c.SetBrowserPollInterval(opts.BrowserPollInterval)
 	c.lazyOff.Store(opts.LazySyncCooldown < 0)
 	return c
@@ -210,6 +218,9 @@ func (c *Club) Space(ctx context.Context, name string) (*Space, error) {
 	s := newSpace(name, c, st, v)
 	c.spaces[name] = s
 	c.mu.Unlock()
+	if !s.refreshLocked() {
+		c.loadRefreshPolicy(ctx, st)
+	}
 	if !c.opts.NoRecovery {
 		if err := s.recover(ctx); err != nil {
 			c.opts.Log.Warn("outbox recovery failed", "space", name, "err", err)

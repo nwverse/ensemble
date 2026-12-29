@@ -82,6 +82,13 @@ type Config struct {
 	// BrowserPollInterval is how often browser-backed accounts are synced in the background (core.BrowserPollChoices;
 	// "" or "off", the default: read on demand only). Pure-API accounts keep core.DefaultPollInterval.
 	BrowserPollInterval string `json:"browser_poll_interval"`
+	// BrowserRefreshMode "adaptive" ("fixed" unless chosen) replaces that interval by one between BrowserRefreshMin and
+	// BrowserRefreshMax, with at most BrowserRefreshConcurrency accounts at once per computer (core/browser_budget.go).
+	// Here every browser is on another computer whose memory pressure cannot be read, so it runs as for an unknown one.
+	BrowserRefreshMode        string `json:"browser_refresh_mode"`
+	BrowserRefreshMin         string `json:"browser_refresh_min"`
+	BrowserRefreshMax         string `json:"browser_refresh_max"`
+	BrowserRefreshConcurrency int    `json:"browser_refresh_concurrency"`
 	// LazySessionSync (on unless switched off) refreshes a session in the background when the owner opens it.
 	LazySessionSync *bool `json:"lazy_session_sync"`
 	// GeminiAppHelper is the absolute path of the Gemini.app accessibility helper (gemini_app, macOS only); the
@@ -100,6 +107,13 @@ func (c Config) syncPolicy(club *core.Club) {
 		slog.Warn("browser_poll_interval ignored", "err", err)
 	}
 	club.SetBrowserPollInterval(d)
+	refresh, err := core.ParseRefreshPolicy(protocol.BrowserRefresh{Mode: c.BrowserRefreshMode, MinInterval: c.BrowserRefreshMin,
+		MaxInterval: c.BrowserRefreshMax, MaxConcurrency: c.BrowserRefreshConcurrency})
+	if err != nil {
+		slog.Warn("browser_refresh ignored", "err", err)
+		refresh, _ = core.ParseRefreshPolicy(protocol.BrowserRefresh{})
+	}
+	club.SetRefreshPolicy(refresh)
 	club.SetLazySessionSync(c.LazySessionSync == nil || *c.LazySessionSync)
 	if err := club.ApplyBrowserLifecycle(c.BrowserTabIdle); err != nil {
 		slog.Warn("browser_tab_idle ignored", "err", err)

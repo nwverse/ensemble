@@ -110,6 +110,17 @@ func TestConfigSyncPolicy(t *testing.T) {
 	if e.club.BrowserPollInterval() != 0 || !e.club.LazySessionSync() {
 		t.Fatalf("defaults: browser poll %v lazy %v", e.club.BrowserPollInterval(), e.club.LazySessionSync())
 	}
+	if p := e.club.RefreshPolicy(); p.Adaptive || p.Concurrency != 1 || p.Min != 5*time.Minute || p.Max != 2*time.Hour {
+		t.Fatalf("default refresh policy = %+v, want fixed", p)
+	}
+	ea := newInboxEnv(t, `{"demo_echo":true,"browser_refresh_mode":"adaptive","browser_refresh_min":"15m","browser_refresh_max":"60m","browser_refresh_concurrency":3}`)
+	if p := ea.club.RefreshPolicy(); !p.Adaptive || p.Concurrency != 3 || p.Min != 15*time.Minute || p.Max != time.Hour {
+		t.Fatalf("configured refresh policy = %+v", p)
+	}
+	eb := newInboxEnv(t, `{"demo_echo":true,"browser_refresh_mode":"adaptive","browser_refresh_min":"60m","browser_refresh_max":"5m"}`)
+	if p := eb.club.RefreshPolicy(); p.Adaptive {
+		t.Fatalf("a shortest interval past the longest = %+v, want fixed", p)
+	}
 	gem, ok := e.club.Registry().Get(browser.SiteGeminiTasks.Provider)
 	if !ok {
 		t.Fatal("browser providers not registered")
@@ -168,6 +179,17 @@ func TestManifestOffersSyncSettings(t *testing.T) {
 	}
 	if lazy, ok := props["lazy_session_sync"]; !ok || lazy.Default != true {
 		t.Fatalf("lazy_session_sync = %+v", lazy)
+	}
+	for name, def := range map[string]any{"browser_refresh_mode": "fixed", "browser_refresh_min": "5m", "browser_refresh_max": "120m",
+		"browser_refresh_concurrency": float64(core.DefaultRefreshConcurrency)} {
+		if p, ok := props[name]; !ok || p.Default != def {
+			t.Fatalf("%s = %+v, want default %v", name, p, def)
+		}
+	}
+	for _, o := range props["browser_refresh_max"].OneOf {
+		if _, err := core.ParseRefreshPolicy(protocol.BrowserRefresh{Mode: "adaptive", MinInterval: "1m", MaxInterval: o.Const}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	idle, ok := props["browser_tab_idle"]
 	if !ok || idle.Default != "auto" {

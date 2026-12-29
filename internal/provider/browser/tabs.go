@@ -191,6 +191,8 @@ type tabUse struct {
 	closeUnconfirmed bool
 	checkpoint       *provider.BrowserCheckpoint // until Core persists the outcome of this operation
 	userOpen         bool                        // owner-opened Live Screen is never recycled automatically
+	userOpenAt       time.Time                   // when the owner last opened it
+	ownerWait        bool                        // the last answer showed an approval card or a live conversation
 	cred             Credential                  // bound computer + account metadata for proactive idle close
 	baseSlot         string                      // base task space slot name
 	inflight         int                         // runs in the tab now
@@ -400,7 +402,7 @@ func (t *tabs) endWithState(l tabLease, failed, recycled, busy, userOpened bool)
 		u.busy = busy
 	}
 	if userOpened {
-		u.userOpen = true
+		u.userOpen, u.userOpenAt = true, now
 	}
 	u.reload = failed && !u.closeUnconfirmed
 }
@@ -473,6 +475,38 @@ func (t *tabs) releaseCheckpoint(key string, token *provider.BrowserCheckpoint) 
 	}
 	u.checkpoint = nil
 	return true
+}
+
+// userOpenHold is how long after the owner opened a tab a background check keeps away from it. The tab itself stays
+// open for as long as before (userOpen); without an end here the account would never be checked again.
+const userOpenHold = 30 * time.Minute
+
+// setOwnerWait records whether the page a run left shows something that waits for the owner.
+func (t *tabs) setOwnerWait(key string, waits bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if u := t.use[key]; u != nil {
+		u.ownerWait = waits
+	}
+}
+
+// hold says why a background check must not touch the tab: "sending", "open" (for the owner) or "approval"; "" when it
+// may. A turn being written is no reason: only reading it says when it is done.
+func (t *tabs) hold(key string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u := t.use[key]
+	switch {
+	case u == nil:
+		return ""
+	case u.sending != nil:
+		return "sending"
+	case u.open && u.userOpen && !u.userOpenAt.IsZero() && t.now().Sub(u.userOpenAt) < userOpenHold:
+		return "open"
+	case u.open && u.ownerWait:
+		return "approval"
+	}
+	return ""
 }
 
 func (t *tabs) closePending(key string) bool {

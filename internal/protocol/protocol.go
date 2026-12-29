@@ -810,6 +810,72 @@ type Settings struct {
 	BrowserIdentity BrowserIdentity `json:"browserIdentity"`
 	// Sync is the background sync policy in force (club's own addition, #102).
 	Sync *SyncSettings `json:"sync,omitempty"`
+	// BrowserRefresh is how browser accounts are checked in the background (VVT-184).
+	BrowserRefresh *BrowserRefresh `json:"browser_refresh,omitempty"`
+}
+
+// BrowserRefresh is how browser accounts are checked in the background. Mode "fixed" (the default) does it every
+// Interval ("off", "1m", "5m", "15m", "30m", "60m"); "adaptive" follows the memory pressure of the computer whose
+// browser is used: every MinInterval to MaxInterval ("1m" to "120m"), at most MaxConcurrency accounts at once per
+// computer, and not at all while memory is critically short. In club.settings.set an empty field keeps what is in
+// force; it is saved. Locked and Status are answers only.
+type BrowserRefresh struct {
+	Mode           string `json:"mode"`
+	Interval       string `json:"interval,omitempty"`
+	MinInterval    string `json:"min_interval,omitempty"`
+	MaxInterval    string `json:"max_interval,omitempty"`
+	MaxConcurrency int    `json:"max_concurrency,omitempty"`
+	// Locked says this space cannot change it: the host's settings, or the default space's, decide.
+	Locked bool `json:"locked,omitempty"`
+	// Status is there in adaptive mode.
+	Status *BrowserRefreshStatus `json:"status,omitempty"`
+}
+
+// BrowserRefreshStatus is what the adaptive refresh is doing, by the computer whose browser the space's accounts use.
+type BrowserRefreshStatus struct {
+	Computers []BrowserComputer `json:"computers"`
+}
+
+// BrowserComputer is one computer's background checks. Times are Unix milliseconds, 0 for none.
+type BrowserComputer struct {
+	// ID is the machine id, or "this_computer" for the one Ensemble runs on.
+	ID string `json:"id"`
+	// Pressure is "normal", "elevated", "critical" or "unknown"; unknown is never treated as normal. Readable says
+	// whether this computer's pressure can be read from here at all. Reason is the last reading in words.
+	Pressure  string `json:"pressure"`
+	Readable  bool   `json:"readable"`
+	Reason    string `json:"reason"`
+	SampledAt int64  `json:"sampled_at"`
+	// Interval is how often each account is checked now; Paused says none is, because memory is critically short.
+	Interval string `json:"interval"`
+	Paused   bool   `json:"paused"`
+	// MaxConcurrency is the owner's setting, Slots what the pressure allows of it now, Backends how many browser
+	// backends the accounts use. Each backend checks one account at a time, so AtOnce, the smaller of the two, is how
+	// many are really checked at once.
+	MaxConcurrency int `json:"max_concurrency"`
+	Slots          int `json:"slots"`
+	Backends       int `json:"backends"`
+	AtOnce         int `json:"at_once"`
+	// Running and Queued are background checks, Others the owner's own browser operations running now, which are never
+	// held back. They count every space's.
+	Running int `json:"running"`
+	Queued  int `json:"queued"`
+	Others  int `json:"others"`
+	// LastAt and NextAt are the latest refresh and the next one planned of the space's accounts here.
+	LastAt   int64            `json:"last_at"`
+	NextAt   int64            `json:"next_at"`
+	Accounts []AccountRefresh `json:"accounts"`
+}
+
+// AccountRefresh is one account's background checks. State is "scheduled", "queued" or "running". WaitingFor says what
+// holds it back: "memory", "turn" (another check, or the pause between two), "approval" (a card or a live
+// conversation is on its page), "open" (the owner has the page open) or "sending". NextAt is 0 while something does.
+type AccountRefresh struct {
+	AccountID  string `json:"account_id"`
+	State      string `json:"state"`
+	WaitingFor string `json:"waiting_for,omitempty"`
+	LastAt     int64  `json:"last_at"`
+	NextAt     int64  `json:"next_at"`
 }
 
 // SyncSettings is the background sync policy: BrowserPollInterval is how often browser-backed accounts are synced
@@ -823,6 +889,7 @@ type SyncSettings struct {
 // SettingsParams are club.settings.set's: at least one of BrowserIdentity and Sync.
 type SettingsParams struct {
 	BrowserTabIdle  *string          `json:"browser_tab_idle,omitempty"`
+	BrowserRefresh  *BrowserRefresh  `json:"browser_refresh,omitempty"`
 	BrowserIdentity *BrowserIdentity `json:"browser_identity"`
 	Sync            *SyncSettings    `json:"sync,omitempty"`
 }

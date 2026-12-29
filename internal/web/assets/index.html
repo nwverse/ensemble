@@ -158,6 +158,29 @@
           <span id="memory-status" role="status"></span>
           <p data-i18n="memoryHelp"></p>
         </section>
+        <section class="memory-policy refresh-policy" id="refresh-policy">
+          <label for="refresh-mode" data-i18n="refreshTitle">后台检查网页版账号</label>
+          <select id="refresh-mode" disabled>
+            <option value="fixed" data-i18n="refreshFixed">固定间隔（默认）</option>
+            <option value="adaptive" data-i18n="refreshAdaptive">自适应（看内存压力）</option>
+          </select>
+          <span id="refresh-saved" role="status"></span>
+          <div class="refresh-fields" id="refresh-fixed-fields">
+            <label><span data-i18n="refreshInterval">固定间隔</span>
+              <select id="refresh-interval" disabled><option value="off" data-i18n="refreshOff">关（按需读取）</option><option value="1m">1 min</option><option value="5m">5 min</option><option value="15m">15 min</option><option value="30m">30 min</option><option value="60m">60 min</option></select></label>
+          </div>
+          <div class="refresh-fields" id="refresh-adaptive-fields" hidden>
+            <label><span data-i18n="refreshMin">最短间隔</span>
+              <select id="refresh-min" disabled><option value="1m">1 min</option><option value="5m">5 min</option><option value="15m">15 min</option><option value="30m">30 min</option><option value="60m">60 min</option><option value="120m">120 min</option></select></label>
+            <label><span data-i18n="refreshMax">最长间隔</span>
+              <select id="refresh-max" disabled><option value="1m">1 min</option><option value="5m">5 min</option><option value="15m">15 min</option><option value="30m">30 min</option><option value="60m">60 min</option><option value="120m">120 min</option></select></label>
+            <label><span data-i18n="refreshConcurrency">最大并发</span>
+              <select id="refresh-concurrency" disabled><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+            <p class="refresh-note" data-i18n="refreshConcurrencyNote"></p>
+          </div>
+          <p id="refresh-help"></p>
+          <div id="refresh-status"></div>
+        </section>
         <section class="fleet-cards-grid" id="fleet-cards-grid"></section>
       </div>
     </main>

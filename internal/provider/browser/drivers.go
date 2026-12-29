@@ -115,6 +115,12 @@ func (b *headTailBuffer) String() string {
 	return out.String()
 }
 
+// LocalMachineID is the machine id accounts of a LocalEgoDriver bind to.
+const LocalMachineID = "local"
+
+// LocalMachineIDs are the machine ids of the browsers on the computer Ensemble itself runs on.
+var LocalMachineIDs = []string{LocalMachineID, OrcaMachineID}
+
 // LocalEgoDriver implements Driver by invoking the local `ego-browser` CLI directly (supporting both ego-lite-linux
 // v0.2+ stdin mode with persistent slot taskSpaces and legacy `ego-browser nodejs` CLI mode).
 type LocalEgoDriver struct {
@@ -139,7 +145,7 @@ func (d *LocalEgoDriver) bin() string {
 func (d *LocalEgoDriver) Machines(context.Context) ([]Machine, error) {
 	_, err := exec.LookPath(d.bin())
 	ready := err == nil
-	return []Machine{{MachineID: "local", Name: "Local ego lite", Backend: "ego", Online: ready, Ready: ready}}, nil
+	return []Machine{{MachineID: LocalMachineID, Name: "Local ego lite", Backend: "ego", Online: ready, Ready: ready}}, nil
 }
 
 func wrapLocalEgoScript(slot, body string, ephemeral bool) string {
