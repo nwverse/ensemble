@@ -186,8 +186,10 @@ type BackendDriver struct {
 	// NodeBin is the interpreter (default "node").
 	NodeBin string
 
-	permOnce sync.Once
-	permFlag string
+	permMu    sync.Mutex
+	permProbe chan struct{} // closed when the probe now running ends; nil when none runs
+	permKnown bool          // permArgs is settled; a probe that was cut short settles nothing
+	permArgs  []string
 }
 
 var _ Driver = (*BackendDriver)(nil)
@@ -266,19 +268,17 @@ func (d *BackendDriver) runNode(ctx context.Context, slot, profile, body string)
 		bridge.serve(ctx, ln, token)
 	}()
 
-	args := []string{}
-	if f := d.permissionFlag(ctx); f != "" {
-		args = append(args, f)
-	}
-	args = append(args, "-")
-	cmd := exec.CommandContext(ctx, d.nodeBin(), args...)
-	cmd.Stdin = strings.NewReader(nodeBridgeScript(port, token, body))
-	cmd.Env = minimalNodeEnv()
-	cmd.Dir = os.TempDir()
 	buf := newHeadTailBuffer(maxDriverOutputBytes)
-	cmd.Stdout = buf
-	cmd.Stderr = buf
-	runErr := cmd.Run()
+	perm, runErr := d.permissionArgs(ctx)
+	if runErr == nil {
+		cmd := exec.CommandContext(ctx, d.nodeBin(), append(perm, "-")...)
+		cmd.Stdin = strings.NewReader(nodeBridgeScript(port, token, body))
+		cmd.Env = minimalNodeEnv()
+		cmd.Dir = os.TempDir()
+		cmd.Stdout = buf
+		cmd.Stderr = buf
+		runErr = cmd.Run()
+	}
 	_ = ln.Close()
 	bridge.close()
 	<-bridgeDone
@@ -290,24 +290,97 @@ func (d *BackendDriver) runNode(ctx context.Context, slot, profile, body string)
 	return res, nil
 }
 
-// permissionFlag is Node's permission-model flag when this interpreter has one (--permission from Node 22.13/23.5,
-// --experimental-permission from Node 20), "" otherwise. With it on the script can open no file, spawn no process
-// and start no worker; it may still connect to the loopback bridge.
-func (d *BackendDriver) permissionFlag(ctx context.Context) string {
-	d.permOnce.Do(func() {
-		for _, f := range []string{"--permission", "--experimental-permission"} {
-			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			c := exec.CommandContext(pctx, d.nodeBin(), f, "-e", "0")
-			c.Env = minimalNodeEnv()
-			err := c.Run()
-			cancel()
-			if err == nil {
-				d.permFlag = f
-				return
-			}
+// permissionCandidates are the ways to turn Node's permission model on, the first one the interpreter accepts wins:
+// --permission is Node 22.13/23.5 and later, --experimental-permission Node 20. From Node 25 the model blocks the
+// network too, the loopback bridge included, unless --allow-net is given; earlier versions refuse that option.
+// The model does not check the files node:sqlite opens, so --no-experimental-sqlite takes that module away. A Node that
+// refuses the option (one without the module) keeps the rest.
+var permissionCandidates = [][]string{
+	{"--permission", "--allow-net", "--no-experimental-sqlite"},
+	{"--permission", "--allow-net"},
+	{"--permission", "--no-experimental-sqlite"},
+	{"--permission"},
+	{"--experimental-permission", "--no-experimental-sqlite"},
+	{"--experimental-permission"},
+}
+
+// nodeBadOption is Node's exit code for a command line it refuses ("Invalid Argument": an unknown option).
+const nodeBadOption = 9
+
+// permissionArgs are the arguments that start this interpreter with Node's permission model on, nil when it has none
+// (it refused every candidate). With it on the script can open no file through Node's own modules (V8's trace
+// flags, set at run time, can still write some), spawn no process and start no worker; it may still connect to the
+// loopback bridge.
+//
+// --allow-net cannot be limited to the bridge: it is a plain switch, and Node accepts --allow-net=127.0.0.1 but
+// ignores the value. nodeBridgeScript narrows it instead, by dropping the permission once the bridge is connected.
+//
+// Only an answer from the interpreter is remembered. A probe that ended any other way (the request was cancelled,
+// a timeout, node missing or killed) says nothing about the options, so it is an error: the script does not run
+// without the sandbox because of it, and the next request asks again.
+func (d *BackendDriver) permissionArgs(ctx context.Context) ([]string, error) {
+	for {
+		d.permMu.Lock()
+		if d.permKnown {
+			defer d.permMu.Unlock()
+			return append([]string(nil), d.permArgs...), nil
 		}
-	})
-	return d.permFlag
+		running := d.permProbe
+		if running == nil {
+			break
+		}
+		d.permMu.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("node permission check: %w", ctx.Err())
+		}
+	}
+	done := make(chan struct{})
+	d.permProbe = done
+	d.permMu.Unlock()
+
+	args, err := d.probePermissionArgs(ctx)
+
+	d.permMu.Lock()
+	defer d.permMu.Unlock()
+	d.permProbe = nil
+	close(done)
+	if err != nil {
+		return nil, err
+	}
+	d.permArgs, d.permKnown = args, true
+	return append([]string(nil), args...), nil
+}
+
+func (d *BackendDriver) probePermissionArgs(ctx context.Context) ([]string, error) {
+	for _, args := range permissionCandidates {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		c := exec.CommandContext(pctx, d.nodeBin(), append(append([]string(nil), args...), "-e", "0")...)
+		c.Env = minimalNodeEnv()
+		c.Dir = os.TempDir() // as the script runs: a version manager's node may differ by directory
+		stderr := newHeadTailBuffer(1 << 10)
+		c.Stderr = stderr
+		c.WaitDelay = time.Second
+		err := c.Run()
+		perr := pctx.Err()
+		cancel()
+		if err == nil || errors.Is(err, exec.ErrWaitDelay) { // ErrWaitDelay: node exited 0, something else holds stderr
+			return args, nil
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == nodeBadOption {
+			continue
+		}
+		if perr != nil {
+			return nil, fmt.Errorf("node permission check: %w", perr)
+		}
+		if said := strings.TrimSpace(stderr.String()); said != "" {
+			return nil, fmt.Errorf("node permission check: %w: %s", err, said)
+		}
+		return nil, fmt.Errorf("node permission check: %w", err)
+	}
+	return nil, nil
 }
 
 // minimalNodeEnv is the interpreter's whole environment: where to find its own libraries, nothing else (no
@@ -613,6 +686,9 @@ __sock.on("data", (c) => {
 __sock.on("error", (e) => __fail(e));
 __sock.on("close", () => __fail(null));
 await new Promise((res, rej) => { __sock.once("connect", res); __sock.once("error", rej); });
+// The bridge is the only connection a site script needs. Where the permission model covers the network (Node 25+) and
+// a permission can be dropped (26.3+), give it up now: the open socket stays, new connections and listeners do not.
+if (process.permission && typeof process.permission.drop === "function") process.permission.drop("net");
 __sock.write(JSON.stringify({ token: %s }) + "\n");
 const __call = (op, args) => new Promise((resolve, reject) => {
   if (__dead) return reject(__dead);
