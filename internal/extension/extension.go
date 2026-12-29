@@ -265,13 +265,13 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 				return nil, err
 			}
 			var bridgeDone chan struct{}
+			statePath := ""
+			if dataDir := cmp.Or(init.Info().DataDir, ext.Env().Data); dataDir != "" {
+				statePath = filepath.Join(dataDir, "runtime-state.json")
+			}
+			club.OnAccountPurge(core.DefaultSpace, runtime.DeleteSaved(statePath))
 			if cfg.assistantRuntimeEnabled() {
 				if sock := resolveRuntimeSocket(); sock != "" {
-					dataDir := cmp.Or(init.Info().DataDir, ext.Env().Data)
-					statePath := ""
-					if dataDir != "" {
-						statePath = filepath.Join(dataDir, "runtime-state.json")
-					}
 					bridge := runtime.NewFleet(runtime.Options{
 						Client:     runtime.NewDirectClient(club, core.DefaultSpace),
 						SocketPath: sock,

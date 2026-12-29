@@ -72,7 +72,7 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 		provider.CapBrowserOpen, provider.CapBrowserMachines, provider.CapIdleTabs}
 	want := map[string][]C{
 		"cue":          {provider.CapMCPRead},
-		"cursor_cloud": {provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts},
+		"cursor_cloud": {provider.CapLiveState, provider.CapInterrupt, provider.CapStart, provider.CapStartOptions, provider.CapModels, provider.CapStoredTexts, provider.CapAssistantChat},
 		"grok_bot": {provider.CapQuota, provider.CapBoxState, provider.CapConfirmSend, provider.CapLiveState,
 			provider.CapCredentialRefresh, provider.CapWatch, provider.CapDeviceLogin, provider.CapUnread},
 		"groq":     {provider.CapTools, provider.CapHistory},
@@ -177,7 +177,7 @@ func TestBuiltinsAsAssistant(t *testing.T) {
 		"echo":         {Usable: true, TurnSignal: true, NewChats: true},
 		"gemini_app":   {Usable: true, TurnSignal: true, Interrupt: true, NewChats: true},
 		"groq":         {Usable: true, NativeTools: true},
-		"cursor_cloud": {TurnSignal: true, Interrupt: true, NewChats: true},
+		"cursor_cloud": {Usable: true, TurnSignal: true, Interrupt: true, NewChats: true, Cloud: true},
 	}
 	for _, a := range builtins(t) {
 		if got := provider.FitAssistant(a); got != want[a.Name()] {

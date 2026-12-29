@@ -212,7 +212,8 @@ func (s *Space) accountViewWithBackends(ctx context.Context, a store.Account, ba
 		Email:         accountEmail(a),
 		Status:        a.Status, ExternalAccountID: a.ExternalAccountID, LastSyncedAt: a.LastSyncedAt, LastError: a.LastError,
 		SessionCount: len(sessions), AssistantControl: string(control), AssistantBackend: backends[a.AccountID],
-		InboxOff: s.InboxAccountsOff(ctx)[a.AccountID], ShowQuota: a.ShowQuota, QuotaDisplay: a.QuotaDisplay, Quota: s.quotaView(a, now),
+		AssistantChat: s.hasAssistantChat(a.Provider),
+		InboxOff:      s.InboxAccountsOff(ctx)[a.AccountID], ShowQuota: a.ShowQuota, QuotaDisplay: a.QuotaDisplay, Quota: s.quotaView(a, now),
 		Usage:           s.accountUsage(ctx, a.AccountID, now),
 		AvatarURL:       ownAvatar(sessions),
 		DefaultModel:    s.AccountDefaultModel(ctx, a.AccountID),
@@ -1345,6 +1346,7 @@ func (s *Space) addAccount(ctx context.Context, p protocol.AddAccountParams, all
 			return protocol.Account{}, err
 		}
 	}
+	s.noteCloudAccount(ctx, id, p.Provider)
 	s.addMu.Unlock()
 	s.noteQuota(id, remote.Quota)
 	if p.AsyncSync {
@@ -1457,19 +1459,30 @@ func (s *Space) AssistantControl(ctx context.Context, id string) (Control, error
 // RemoveAccount unpairs an account: its credential is deleted; with deleteData its sessions and messages too,
 // otherwise they are kept, unlisted.
 func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParams) error {
+	_, err := s.removeAccount(ctx, p)
+	return err
+}
+
+func (s *Space) removeAccount(ctx context.Context, p protocol.RemoveAccountParams) (res protocol.RemoveAccountResult, err error) {
 	acct, err := s.requireAccount(ctx, p.AccountID)
 	if err != nil {
-		return err
+		return res, err
 	}
+	// Before the credential goes: nothing can be stopped without it. An account whose run cannot be stopped is removed all
+	// the same, and that is said.
+	removed := false
+	stopped, done := s.turnOff(ctx, acct)
+	res.CloudRunning = !stopped
+	defer func() { done(removed, p.DeleteData) }()
 	oldCred, _, _ := s.vault.Get(ctx, p.AccountID)
 	acctSessions, _ := s.store.AccountSessions(ctx, p.AccountID)
 	now := s.now()
 	_, _ = s.store.RevokeAccountFollowLeases(ctx, p.AccountID, "account_removed", now)
 	if err := s.vault.Delete(ctx, p.AccountID); err != nil {
-		return err
+		return res, err
 	}
 	if err := s.store.RemoveAccount(ctx, p.AccountID, p.DeleteData, now); err != nil {
-		return err
+		return res, err
 	}
 	if oldCred != "" && s.club != nil && s.club.opts.Registry != nil {
 		if adapter, ok := s.club.opts.Registry.Get(acct.Provider); ok {
@@ -1478,10 +1491,12 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 			}
 		}
 	}
+	removed = true
 	_ = s.setAssistantBackend(ctx, p.AccountID, false)
 	_ = s.setAccountFlag(ctx, settingAssistantConsents, p.AccountID, false)
 	_ = s.SetInboxAccount(ctx, p.AccountID, true) // forget the switch: an account id is never reused
 	_ = s.clearSSHTarget(ctx, p.AccountID)
+	_ = s.store.PutSetting(ctx, cloudChatKey(p.AccountID), "")
 	// Only once the account is gone: a removal that fails before keeps its bindings. A failure here does not undo the
 	// removal, which could not be asked for again. The bindings left name an account that is never paired again, and
 	// SetTaskMachine drops them when another account binds the computer.
@@ -1518,7 +1533,7 @@ func (s *Space) RemoveAccount(ctx context.Context, p protocol.RemoveAccountParam
 		Reason:    "account_removed",
 	})
 	s.notify(nil)
-	return nil
+	return res, nil
 }
 
 // errorIsProtocol says whether err is one of the four protocol refusals.

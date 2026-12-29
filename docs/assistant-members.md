@@ -33,6 +33,8 @@ Persona 的只读模式下不提供工具。
 Ensemble 重启后，对话保留最近 200 条，继续用原来的聊天；重启时还没等到的回复会注明。
 对话记录存在扩展数据目录的 `runtime-state-<账号>.json`，权限 0600。
 
+Cursor Cloud 走另一条路，上面两张表里关于流式、停止、图片和重启的说法对它不适用，见 [cursor-cloud-assistant.md](cursor-cloud-assistant.md)。
+
 ## 哪些账号可以
 
 由账号所属服务声明的能力决定（`provider.FitAssistant`，`internal/providers/builtin_caps_test.go` 逐个核对）。
@@ -45,6 +47,6 @@ Ensemble 重启后，对话保留最近 200 条，继续用原来的聊天；重
 | Claude 聊天 / Cowork / Code、ChatGPT 工作 / 聊天 / Codex、Gemini 任务、AI Studio | 能 | 逐次确认 | 否 | 否 | 是 |
 | Gemini.app（macOS） | 能 | 逐次确认 | 是 | 是 | 是 |
 | Groq | 能 | 直接调用，对外操作按 Persona 规则确认 | 不适用 | 否 | 否 |
-| Cursor Cloud | 不能：每次启动都是绑定仓库和环境的任务 | | | | |
+| Cursor Cloud | 能，只用不绑仓库的云端 Agent（[说明](cursor-cloud-assistant.md)） | 逐次确认 | 是 | 是 | 是 |
 
-「能」是按能力判断的结果。除 Dot 用模拟服务走通外，其余没有逐个用真实账号验证。
+「能」是按能力判断的结果。除 Dot 和 Cursor Cloud 用模拟服务走通外，其余没有逐个用真实账号验证。
