@@ -1288,22 +1288,50 @@ settings and the data directory; when the new one does not come up within 30 sec
 itself. An upgrade that asks for more (another host, another contribution place) shows what grew and asks again. No
 hub restart.
 
-A package with the **same version** as the installed one cannot be upgraded to. To run its programs anyway, remove
-the installed one keeping its data, then install again; this drops the extension's settings (set `demo_echo` again
-if you used it), not its data directory:
+A package with the **same version** as the installed one cannot be upgraded to. To run its programs, give the package
+a higher version and upgrade to that. Do not uninstall to get around it: the hub refuses a different package over the
+data it kept (see [Remove, and install again](#remove-and-install-again)).
+
+## Roll back
 
 ```sh
-personad extension uninstall personal-agent-club --keep-data
-personad extension install file:/path/to/personal-agent-club-<version>.tar.gz
+personad extension rollback personal-agent-club    # back to the version before the last upgrade (one step)
 ```
 
-## Roll back or remove
+Use `rollback`, not an uninstall, to go back to the previous version. It needs no package file: the hub keeps the
+previous version's, checks that it is unchanged and starts it with the current settings. It goes back one step only.
+
+`rollback` does not bring older data back: the data directory stays as the newer version left it. To go back to a
+data directory you backed up ("Back up first"), leave the extension installed: roll back first if the copy is from the
+previous version, `disable` it, move the current data directory aside, put the copy in its place (same owner and
+modes, see "The data directory"), then `enable` it.
+
+## Remove, and install again
 
 ```sh
-personad extension rollback personal-agent-club                 # back to the version before the last upgrade (one step)
-personad extension disable personal-agent-club                  # stop it; settings and data stay
+personad extension disable personal-agent-club                  # stop it; package, settings and data stay
 personad extension uninstall personal-agent-club --keep-data    # remove it but keep the data directory
 ```
 
-`uninstall` without `--keep-data` deletes the data directory, key file included. To go back to a state you backed up,
-uninstall with `--keep-data`, put the saved data directory back in place, and install the matching package again.
+To stop it for a while, `disable` is enough. After `uninstall --keep-data` the hub takes the extension back only when
+the new install matches what was removed:
+
+| Must match | Installed from a file, directory, upload or URL, or from a market that does not sign | Installed from a market with a verified signing key |
+| --- | --- | --- |
+| Source | The same source as written: the same `file:` path, not just the same file elsewhere | The same market and extension |
+| Package | The same contents, every file and mode | The same signing key; the contents may differ |
+| Version | The same, as the contents are the same | The same or higher, within the same major version, and for `0.x` the same minor (`0.7.1` to `0.7.2`, not to `0.8.0`) |
+
+Anything else is refused with `Invalid extension identity transition.` (`扩展身份变更无效。`), which does not say what
+differs. That covers the previous version, a newer version from a file, a rebuild of the same version and the same
+archive under another path. The refusal deletes nothing. The way out is to install the package that was removed,
+from the source it was installed from, and then `upgrade` from there. So before uninstalling, keep that package file
+at its path. `personad extension show personal-agent-club` gives the source as `origin`; after the uninstall,
+`personad extension audit personal-agent-club` still lists the origin and version of each install and upgrade.
+
+An install that matches gets the data directory and the plain settings back. Secrets and the grants you gave are not
+kept: it asks for consent again, and other settings may need setting again.
+
+Do not reach for `uninstall --purge` or `install --discard-retained` to get past the refusal: both permanently delete
+the kept data directory, key file included, and the hub's snapshots of it. Pass `--keep-data` explicitly: current hubs
+keep the data without it, older ones deleted it.
