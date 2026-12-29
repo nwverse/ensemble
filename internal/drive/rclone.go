@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/nwverse/ensemble/internal/safearchive"
 )
@@ -27,6 +29,9 @@ type CLI struct{ Bin string }
 // ErrNoRclone is the error when the rclone program cannot be found.
 var ErrNoRclone = errors.New("rclone is not installed on this computer (https://rclone.org/install/)")
 
+// maxErrBytes is how much of the end of rclone's stderr an error carries.
+const maxErrBytes = 600
+
 func (c CLI) Run(ctx context.Context, configPath string, args ...string) ([]byte, error) {
 	bin := c.Bin
 	if bin == "" {
@@ -42,11 +47,9 @@ func (c CLI) Run(ctx context.Context, configPath string, args ...string) ([]byte
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
-		if len(msg) > 600 {
-			msg = msg[len(msg)-600:]
-		}
-		return out.Bytes(), fmt.Errorf("rclone %s: %v: %s", args[0], err, redact(msg))
+		// Redact first: a credential cut in half is no longer recognised.
+		msg := lastBytes(redact(strings.TrimSpace(errb.String())), maxErrBytes)
+		return out.Bytes(), fmt.Errorf("rclone %s: %v: %s", args[0], err, msg)
 	}
 	return out.Bytes(), nil
 }
@@ -63,15 +66,32 @@ func childEnv() []string {
 	return env
 }
 
-// redact keeps tokens rclone might echo out of an error.
-func redact(s string) string {
-	s = safearchive.RedactSecrets(s)
-	for _, k := range []string{"access_token", "refresh_token", "client_secret"} {
-		if i := strings.Index(s, k); i >= 0 {
-			s = s[:i] + k + "=[redacted]"
-		}
+// lastBytes is at most the last n bytes of s, starting at a whole character.
+func lastBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return s
+	i := len(s) - n
+	for end := i + utf8.UTFMax - 1; i < end && i < len(s) && !utf8.RuneStart(s[i]); i++ {
+	}
+	return s[i:]
+}
+
+var (
+	// keyedSecret is a credential's key (JSON, an rclone config line, a form or a printed Go struct) and its value:
+	// quoted with escaped quotes, quoted, or bare.
+	keyedSecret = regexp.MustCompile(`(?i)((?:(?:access|refresh|id)_?token|client_?secret)\\*["']?[ \t]*(?:[:=]|%3D)[ \t]*)` +
+		`(?:\\+"[^"\n]*"?|"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|[^\s"'&]+)`)
+	// googleToken is a Google access or refresh token standing on its own.
+	googleToken = regexp.MustCompile(`ya29\.[0-9A-Za-z_.\-]+|\b1(?://|%2F%2F)[0-9A-Za-z_\-]{10,}`)
+)
+
+// redact keeps tokens rclone might echo out of an error; the text around them stays. It needs the whole text: cut
+// the result, never the input.
+func redact(s string) string {
+	s = keyedSecret.ReplaceAllString(s, "${1}[redacted]")
+	s = googleToken.ReplaceAllString(s, "[redacted]")
+	return safearchive.RedactSecrets(s)
 }
 
 // renderConfig is the rclone config of one run: the binding's remote with its OAuth client, token and root folder.
