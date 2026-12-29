@@ -35,6 +35,12 @@
         ]
       }
     ],
+    "entry_settings": [
+      {
+        "id": "accounts",
+        "title": "Accounts"
+      }
+    ],
     "ui": [
       {
         "id": "home",

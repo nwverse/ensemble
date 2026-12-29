@@ -308,6 +308,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			// The interactive WebShell (terminal_sessions, webshell_pty.go): the hub calls it only for a session the
 			// owner confirmed on a full device.
 			ext.TerminalNamespace: shells.handler(),
+			// Every paired account's settings for the assistant's persona_settings (entry_settings.go): the hub calls
+			// entry_settings.update only after the owner approved the change on the phone.
+			EntrySettingsNamespace: entrySettingsHandler(club, &runtimeOn),
 			ext.ConnectorNamespace: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				if ext.Contribution(params) == InboxConnector {
 					return in.handler()(ctx, method, params)

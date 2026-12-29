@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/nwverse/ensemble/internal/store"
@@ -65,7 +66,10 @@ const (
 	OpStart     Operation = "start"
 	OpInterrupt Operation = "interrupt"
 	// OpManage is pairing, unpairing, replacing a credential, signing in, issuing/revoking follow leases, repository
-	// permissions or changing assistant_control itself: never the assistant's, at any level.
+	// permissions or changing assistant_control itself: never the assistant's through club's own tools, at any level.
+	// The account's settings (assistant_control included) change only on the owner's own account page or through the
+	// Persona hub's entry settings (entry_settings.update, WithOwnerConfirmedSetting), which the hub sends only after
+	// the owner confirmed that exact change on the phone; no club_* tool reaches either path.
 	OpManage Operation = "manage"
 )
 
@@ -117,7 +121,8 @@ func Decide(level Control, op Operation, unattended bool) Verdict {
 // optional FollowLease into account at timestamp now (Unix ms).
 //
 // Red lines:
-//   - OpManage (and any unknown operation) is ALWAYS denied at every level, even with a lease.
+//   - OpManage (and any unknown operation) is ALWAYS denied at every level, even with a lease: the assistant's tools
+//     never manage an account (an owner-confirmed settings change comes through the hub's entry settings, not here).
 //   - Under ControlFollow, only OpSend and OpInterrupt on the exact sessionKey of an active, unexpired (ExpiresAt > now),
 //     unexhausted (UsedTurns < MaxTurns), unrevoked (RevokedAt == 0) lease are allowed directly.
 //   - When unattended is true under ControlFollow, the active matching lease must also have AllowBackground == true
@@ -148,3 +153,22 @@ func DecideWithLease(level Control, op Operation, unattended bool, sessionKey st
 	}
 	return Decide(level, op, unattended)
 }
+
+type ownerConfirmedSettingKey struct{}
+
+// WithOwnerConfirmedSetting marks ctx as a settings change the Persona hub sends through entry_settings.update, only
+// after the owner confirmed exactly that change on the phone (the extension's entry_settings.go). UpdateAccount
+// records such a change of assistant_control under that call rather than the page's, so the audit tells the two
+// apart. Nothing an assistant's tool calls carries it.
+func WithOwnerConfirmedSetting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownerConfirmedSettingKey{}, true)
+}
+
+// OwnerConfirmedSetting says whether ctx was marked by WithOwnerConfirmedSetting.
+func OwnerConfirmedSetting(ctx context.Context) bool {
+	v, _ := ctx.Value(ownerConfirmedSettingKey{}).(bool)
+	return v
+}
+
+// EntrySettingsUpdateTool is the audit's tool for a change made through the hub's entry settings.
+const EntrySettingsUpdateTool = "entry_settings.update"
