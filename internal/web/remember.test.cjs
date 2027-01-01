@@ -1,6 +1,6 @@
 // Staying signed in on a device. Run with Node, Playwright and a freshly built personal-agent-club binary
 // (CLUB, CHROMIUM as in inbox.test.cjs).
-const { chromium } = require('playwright');
+const browserType = require('playwright')[process.env.TEST_BROWSER || 'chromium']; // or firefox, webkit
 const { spawn } = require('node:child_process');
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -33,7 +33,7 @@ test('remember this device', {timeout:90000}, async t => {
   const stop = () => new Promise(resolve => { child.removeAllListeners('exit'); child.on('exit', resolve); child.kill(); });
   t.after(async () => { await stop(); rmSync(dir, {recursive:true, force:true}); });
   const url = await start(TOKEN) + '/?lang=en';
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM});
+  const browser = await browserType.launch({executablePath:process.env.TEST_BROWSER ? undefined : process.env.CHROMIUM});
   t.after(() => browser.close());
   const context = await browser.newContext({viewport:{width:390,height:844}});
   const urls = [];
