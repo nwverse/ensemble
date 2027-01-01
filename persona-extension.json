@@ -10,6 +10,7 @@
     "extension_protocol": 1
   },
   "runtime": {
+    "http": true,
     "command": {
       "linux-amd64": "bin/personal-agent-club-linux-amd64",
       "linux-arm64": "bin/personal-agent-club-linux-arm64",
@@ -115,6 +116,9 @@
   "configuration": {
     "type": "object",
     "properties": {
+      "companion_content":{"type":"boolean","title":"允许伴生工作台读取已授权会话正文","description":"限已选账号，仅读取用户和助手的文本消息。","default":false},
+      "companion_send":{"type":"boolean","title":"允许伴生工作台请求发信，每条须由主人确认","description":"每条请求须由主人在十分钟内明确批准，超时不会发送。","default":false},
+      "companion_account_ids": {"type": "array", "title": "允许 Ensemble 伴侣读取的账号", "description": "缺省无权限。只允许单独安装并获准的 Ensemble 伴侣桥读取这些在用账号和对话；不会发送任务或导出凭据。", "items": {"type": "string"}, "maxItems": 16, "default": []},
       "demo_echo": {
         "type": "boolean",
         "title": "演示账号（不用真账号先试试）",
@@ -266,6 +270,7 @@
   },
   "permissions": {
     "hub": [
+      "decisions.raise",
       "machines.read",
       "machines.exec",
       "browser.run",

@@ -1,0 +1,37 @@
+{
+  "manifest_version": 1,
+  "id": "ensemble-companion-bridge",
+  "name": "Ensemble Companion Bridge",
+  "version": "0.1.2",
+  "description": "Owner-confirmed text bridge for explicitly granted Ensemble accounts on this Persona Hub. New tasks and replies require individual Persona owner approval.",
+  "publisher": "nwverse",
+  "engines": {
+    "persona": ">=202612010000",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/ensemble-companion-bridge-linux-amd64",
+      "linux-arm64": "bin/ensemble-companion-bridge-linux-arm64",
+      "darwin-amd64": "bin/ensemble-companion-bridge-darwin-amd64",
+      "darwin-arm64": "bin/ensemble-companion-bridge-darwin-arm64"
+    }
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "permissions": {
+    "hub": [
+      "extensions.call:personal-agent-club"
+    ]
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "status",
+        "title": "Ensemble Companion",
+        "placement": "plugin_page"
+      }
+    ]
+  }
+}

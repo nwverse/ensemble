@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/ensemble/internal/companion"
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/web"
@@ -47,10 +48,12 @@ type unixConnKey struct{}
 
 // Options configure a standalone HTTP Server.
 type Options struct {
-	Tokens *Tokens
-	Web    bool
-	Demo   bool
-	Space  string
+	// Companion, when set, is the private transport to the Persona companion bridge.
+	Companion companion.Transport
+	Tokens    *Tokens
+	Web       bool
+	Demo      bool
+	Space     string
 	// LocalKey is the tokenless Web Hub's local key (see NewLocalKey); a random one is made when it is empty. It is
 	// not used with Tokens or without Web.
 	LocalKey string
@@ -58,8 +61,9 @@ type Options struct {
 
 // Server answers club's protocol over HTTP (and optionally serves the standalone Web Hub).
 type Server struct {
-	cursor *cursorflow.Flow
-	club   *core.Club
+	companion companion.Transport
+	cursor    *cursorflow.Flow
+	club      *core.Club
 	// tokens, when set, are required on every protocol request; nil trusts unix socket callers (and loopback Web UI when web is true).
 	tokens    *Tokens
 	web       bool
@@ -79,6 +83,7 @@ func New(club *core.Club, tokens *Tokens) *Server {
 func NewWithOptions(club *core.Club, opts Options) *Server {
 	s := &Server{
 		club:      club,
+		companion: opts.Companion,
 		tokens:    opts.Tokens,
 		web:       opts.Web || opts.Demo,
 		demo:      opts.Demo,
@@ -101,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/spaces/{space}/events", s.events)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	if s.web {
+		mux.HandleFunc("POST /v1/web/companion", s.companionRPC)
 		var routes web.Router = mux
 		if s.tokens == nil {
 			// Without tokens the Web Hub exists only for direct loopback callers: a proxied or remote one gets 404.
@@ -312,6 +318,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 
 // Config is where to listen.
 type Config struct {
+	// Companion, when set, is the private transport to the Persona companion bridge.
+	Companion companion.Transport
 	// Socket is a unix socket path.
 	Socket string
 	// Addr is a TCP address (host:port); it needs Tokens unless Web is true on a strict loopback address.
@@ -543,11 +551,12 @@ func Run(ctx context.Context, club *core.Club, c Config) ([]net.Addr, <-chan err
 	// Requests' contexts end with ctx, so event streams close on shutdown instead of holding it up.
 	base, cancelBase := context.WithCancel(context.WithoutCancel(ctx))
 	handler := NewWithOptions(club, Options{
-		Tokens:   c.Tokens,
-		Web:      c.Web,
-		Demo:     c.Demo,
-		Space:    c.Space,
-		LocalKey: c.LocalKey,
+		Companion: c.Companion,
+		Tokens:    c.Tokens,
+		Web:       c.Web,
+		Demo:      c.Demo,
+		Space:     c.Space,
+		LocalKey:  c.LocalKey,
 	}).Handler()
 	srv := &http.Server{
 		Handler:           handler,

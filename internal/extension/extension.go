@@ -46,9 +46,12 @@ const (
 
 // Config is the extension's configuration (persona-extension.json "configuration").
 type Config struct {
-	CursorCloudPlatform    string  `json:"cursor_cloud_platform"`
-	CursorCloudEnvironment *string `json:"cursor_cloud_environment"`
-	DemoEcho               bool    `json:"demo_echo"`
+	CompanionContent       bool     `json:"companion_content"`
+	CompanionSend          bool     `json:"companion_send"`
+	CompanionAccountIDs    []string `json:"companion_account_ids"`
+	CursorCloudPlatform    string   `json:"cursor_cloud_platform"`
+	CursorCloudEnvironment *string  `json:"cursor_cloud_environment"`
+	DemoEcho               bool     `json:"demo_echo"`
 	// BrowserProviders adds Muse, Claude Duet, Gemini Tasks and Dots through a paired computer's browser. On unless
 	// switched off (as the manifest's default says): nothing is reached until an account is paired on a computer.
 	BrowserProviders *bool `json:"browser_providers"`
@@ -155,6 +158,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 	driver := browser.NewPersonaHubDriver(&hubPtr)
 	var runtimeOn atomic.Bool
 	runtimeOn.Store(true)
+	var duplex atomic.Pointer[duplexHost]
 	var cfgPtr atomic.Pointer[Config]
 	cfgPtr.Store(&Config{})
 	inboxCfg := func() inboxConfig { return cfgPtr.Load().inbox() }
@@ -189,6 +193,9 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			}
 			runtimeOn.Store(cfg.assistantRuntimeEnabled())
 			cfgPtr.Store(&cfg)
+			if cfg.CompanionContent {
+				duplex.Store(openDuplex(ctx, init, club, cfgPtr.Load))
+			}
 			club.SetUnreadSync(cfg.unreadSync())
 			club.SetActionPolicy(cfg.actionPolicy())
 			if slices.Contains(init.Hub.Scopes, "notify") { // only when the owner granted it
@@ -301,6 +308,7 @@ func program(club *core.Club, version string, push pushFunc, onRound func()) ext
 			}
 			return map[string]any{"connectors": m.Contributes.Connectors}, nil
 		},
+		HTTP: companionSource(func() []string { return cfgPtr.Load().CompanionAccountIDs }, club.Call, duplex.Load),
 		UI: map[string]ext.Page{
 			inboxID: inboxPage(club, &hubPtr),
 			HomeUI:  page, HomeCardUI: page, AccountsUI: page, InboxItemUI: in.itemPage()},

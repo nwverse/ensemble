@@ -50,6 +50,13 @@ func TestBinaryAsExtension(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	// The hub gives a program with runtime.http its socket; socket paths are short, t.TempDir's may not be.
+	dir, err := os.MkdirTemp("/tmp", "pac-ext-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("PERSONA_EXTENSION_SOCKET", filepath.Join(dir, "http.sock"))
 	res := exttest.Check(t, pac.Manifest, exttest.Program(t, bin))
 	if res.Version != pac.Version() {
 		t.Fatalf("initialize answered version %q", res.Version)

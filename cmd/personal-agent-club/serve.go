@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/ensemble/internal/companion"
 	"github.com/nwverse/ensemble/internal/core"
 	"github.com/nwverse/ensemble/internal/datadir"
 	"github.com/nwverse/ensemble/internal/demo"
@@ -24,6 +25,7 @@ func runServe(args []string, d deps) int {
 	socket := fs.String("socket", "", "unix socket path (default <data>/club.sock; \"none\" to listen on TCP only)")
 	listen := fs.String("listen", "", "TCP address to listen on as well, e.g. 127.0.0.1:7655 (needs -tokens unless -web/-demo is on loopback)")
 	tokensFile := fs.String("tokens", "", `tokens file: {"read": [...], "write": [...], "admin": [...]}; required on non-loopback TCP`)
+	companionSocket := fs.String("companion-socket", "", "dedicated authorized Persona companion Unix transport; disabled unless set with -web and -tokens")
 	webUI := fs.Bool("web", false, "serve the standalone Conversational Web Hub on / (loopback TCP allowed without -tokens: direct connections only, opened with the one-time ?key= URL printed at startup; behind a proxy it needs -tokens)")
 	demoMode := fs.Bool("demo", false, "run zero-config in-memory standalone Web Hub with synthetic personal agent fixtures (never touches real data)")
 	spaceName := fs.String("space", core.DefaultSpace, "default space opened by the standalone Web UI")
@@ -83,6 +85,18 @@ func runServe(args []string, d deps) int {
 			return 1
 		}
 		cfg.Tokens = t
+	}
+	if *companionSocket != "" {
+		if !cfg.Web || cfg.Demo || cfg.Tokens == nil {
+			fmt.Fprintln(d.stderr, "serve: -companion-socket requires -web and -tokens without -demo")
+			return 2
+		}
+		c, err := companion.NewUnixClient(*companionSocket)
+		if err != nil {
+			fmt.Fprintln(d.stderr, "serve: -companion-socket must be an absolute clean file path")
+			return 2
+		}
+		cfg.Companion = c
 	}
 	if cfg.Web && cfg.Tokens == nil {
 		// Without tokens the Web Hub over TCP needs this start's local key, which only the startup log shows (#128).
