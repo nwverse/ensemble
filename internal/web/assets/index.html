@@ -4,11 +4,38 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ensemble · Personal Agent Conversational Hub</title>
-  <link rel="stylesheet" href="assets/styles.css" />
-  <link rel="stylesheet" href="assets/desktop.css" />
-  <link rel="stylesheet" href="assets/inbox.css" />
 </head>
 <body>
+  <!-- boot: painted before any other file arrives, so it styles itself and the style sheets come after it. They
+       start as print ones: Safari's engine paints nothing while one for the screen is on its way. app.js turns them on,
+       then removes this. Until then the page behind it is hidden, from screen readers too. Its hint appears by CSS alone, as app.js may be what never comes. -->
+  <section id="boot">
+    <style>
+      #boot { position:fixed; inset:0; z-index:9999; padding:18vh 24px 24px; overflow:auto; background:#f4f6f9; color:#0f172a; font:16px/1.6 system-ui,sans-serif; }
+      #boot ~ * { visibility:hidden; }
+      #boot > div { max-width:28rem; margin:auto; }
+      #boot strong { font-size:20px; }
+      #boot a { display:inline-block; margin-top:4px; padding:9px 18px; border-radius:8px; background:#2563eb; color:#fff; font-weight:600; text-decoration:none; }
+      #boot a:focus-visible { outline:3px solid #93c5fd; outline-offset:2px; }
+      #boot-wait { animation:boot-show 0s .4s both; }
+      #boot-stuck { animation:boot-show 0s 10s both; }
+      #boot.failed :is(#boot-wait,#boot-stuck) { animation:none; }
+      #boot.failed #boot-wait { display:none; }
+      @keyframes boot-show { from { visibility:hidden; } to { visibility:visible; } }
+    </style>
+    <div>
+      <strong>Ensemble</strong>
+      <p id="boot-wait" role="status"><span data-i18n="bootWait"><span lang="en">Opening the workspace…</span> <span lang="zh-CN">正在打开工作台…</span></span></p>
+      <div id="boot-stuck">
+        <p data-i18n="bootStuck"><span lang="en">Part of the page did not load. Check that the host is online, then reload.</span> <span lang="zh-CN">页面有一部分没有加载出来。请确认主机在线，然后重新加载。</span></p>
+        <a href="" data-i18n="bootReload"><span lang="en">Reload</span> <span lang="zh-CN">重新加载</span></a>
+      </div>
+    </div>
+  </section>
+  <link rel="stylesheet" href="assets/styles.css" media="print" />
+  <link rel="stylesheet" href="assets/desktop.css" media="print" />
+  <link rel="stylesheet" href="assets/inbox.css" media="print" />
+  <!-- /boot -->
   <div id="app" class="app-shell">
     <!-- Top Bar -->
     <header class="topbar">

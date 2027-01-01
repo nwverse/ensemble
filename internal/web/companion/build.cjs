@@ -6,7 +6,12 @@ const {createHash} = require('node:crypto');
 
 function snapshot() {
   const source = name => fs.readFileSync(path.join(__dirname,'../assets',name),'utf8');
+  let sheets;
+  // Persona shows its own loading state: drop the start screen and put the style sheets back in the head.
+  const links = /(?:  <link rel="stylesheet" [^\n]*\n)+/;
   const entry = source('index.html')
+    .replace(/  <!-- boot:[^]*<!-- \/boot -->\n/, boot => { sheets = boot.match(links)[0].replaceAll(' media="print"',''); return ''; })
+    .replace('</head>', () => sheets + '</head>')
     .replace(/  <script src="assets\/(standalone|desktop)\.js"><\/script>\n/g,'')
     .replace(/  <script src="assets\/(timeline|cursor|app).js"><\/script>\n/g,'')
     .replace('</body>','  <script type="module" src="assets/inbox.js"></script>\n</body>');
