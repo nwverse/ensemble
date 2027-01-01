@@ -389,6 +389,12 @@ func TestNanoBananaSavesPicturesAndFetchesOnlyGoogle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if shown, note := (&Adapter{}).ShowOutgoing("a cat", "nano-banana", false); shown != f.turns[0].Text || note != "" {
+		t.Fatalf("the card shows %q %q, %q went out", shown, note, f.turns[0].Text)
+	}
+	if shown, note := (&Adapter{}).ShowOutgoing("a cat", "", false); shown != "a cat" || note != provider.HistoryNote {
+		t.Fatalf("a plain turn's card: %q %q", shown, note)
+	}
 	if f.turns[0].Text != imagePrompt("a cat") || f.turns[0].Mode != 1 {
 		t.Fatalf("%+v", f.turns[0])
 	}

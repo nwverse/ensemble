@@ -186,7 +186,10 @@ const (
 
 // cleanName drops control and invisible formatting characters (bidi overrides and the like) from an agent-chosen
 // name, so it cannot fake lines or reorder text on the card, and clips it.
-func cleanName(s string) string {
+func cleanName(s string) string { return clipRunes(cleanText(s), maxArtifactNameRunes) }
+
+// cleanText is s without control and invisible formatting characters.
+func cleanText(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		if r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -194,7 +197,7 @@ func cleanName(s string) string {
 		}
 		b.WriteRune(r)
 	}
-	return clipRunes(b.String(), maxArtifactNameRunes)
+	return b.String()
 }
 
 // handoffArtifacts reads the metadata of a hand-off's artifacts (at most maxHandoffArtifactsShown), from the source

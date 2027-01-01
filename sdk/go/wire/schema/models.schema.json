@@ -9,7 +9,7 @@
   },
   "$defs": {
     "ModelErrorCode": {
-      "description": "error.code of model.complete besides permission_denied (data {scope: \"models\"}): invalid_params; assistant_offline (the manager is away: try again); model_unavailable (nothing to call for this extension: the user picks a model for it in Settings › Model configuration); model_paused (the connection is held for quota or load, nothing was sent; data ModelPause: try again after until); model_failed (the upstream failed the request: an error status or a dropped connection); model_refused (the model declined to answer this input, a refusal or a content filter: sending it again unchanged gets the same answer, so split it, drop a part or report it; data ModelRefusal); timeout (past timeout_seconds); invalid_output (with json_schema, the reply was still not JSON matching it after one more try; data ModelInvalidOutput); image_input_unsupported (the selected model or launcher does not accept image input; data ModelImageInputUnsupported: retry without images or pick a vision-capable model); model_candidates_failed (with two or more candidates, every one failed; data ModelCandidatesFailed names how each did; a single candidate that fails answers with its own code and data).",
+      "description": "error.code of model.complete besides permission_denied (data {scope: \"models\"}): invalid_params; assistant_offline (the manager is away: try again); model_unavailable (nothing to call for this extension: the user picks a model for it in Settings › Model configuration); model_paused (the connection is held for quota or load, nothing was sent; data ModelPause: try again after until); model_failed (the upstream failed the request: an error status or a dropped connection; data ModelFailed when the failure carried an upstream HTTP status code); model_refused (the model declined to answer this input, a refusal or a content filter: sending it again unchanged gets the same answer, so split it, drop a part or report it; data ModelRefusal); timeout (past timeout_seconds); invalid_output (with json_schema, the reply was still not JSON matching it after one more try; data ModelInvalidOutput); image_input_unsupported (the selected model or launcher does not accept image input; data ModelImageInputUnsupported: retry without images or pick a vision-capable model); model_candidates_failed (with two or more candidates, every one failed; data ModelCandidatesFailed names how each did; a single candidate that fails answers with its own code and data).",
       "type": "string",
       "enum": ["invalid_params", "assistant_offline", "model_unavailable", "model_paused", "model_failed", "model_refused", "timeout", "invalid_output", "model_candidates_failed", "image_input_unsupported"]
     },
@@ -78,6 +78,7 @@
         "system": {"type": "string", "description": "The system prompt."},
         "messages": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ModelMessage"}},
         "max_tokens": {"type": "integer", "minimum": 0, "maximum": 64000, "description": "Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none."},
+        "temperature": {"type": "number", "minimum": 0, "maximum": 2, "x-go-pointer": true, "description": "Optional sampling temperature, aligned with the hub's ai.Request.Temperature: higher values make the answer more random, 0 is the most deterministic. Omit it to keep the model/provider default; an explicit 0 is preserved and means fully deterministic. The hub forwards it only when the chosen protocol and model accept it and it is in that protocol's range; protocols that require temperature 1 with extended thinking, or that enable non-off reasoning, omit it per their existing compatibility rules."},
         "json_schema": {"description": "A JSON Schema the answer must match: the hub asks for JSON matching it, checks the reply (type, enum, const, properties, required, additionalProperties, items, prefixItems, lengths, bounds, allOf / anyOf / oneOf, local $ref) and asks once more when it does not match; the result's json has the decoded value. At most 64 KiB."},
         "timeout_seconds": {"type": "integer", "minimum": 0, "maximum": 600, "description": "Bounds the whole call, a second try included; 0 is 120."},
         "label": {"type": "string", "maxLength": 64, "description": "What the call is for (daily, weekly…): it goes in the hub's log line with the usage."},
@@ -121,6 +122,7 @@
         "code": {"type": "string"},
         "message": {"type": "string"},
         "until": {"type": "string", "description": "model_paused: when its connection lets go, an RFC 3339 time."},
+        "http_status": {"type": "integer", "description": "Upstream provider HTTP status code (e.g. 400, 413, 422, 429, 503) when the failure carried one; omitted otherwise."},
         "seconds": {"type": "number"},
         "usage": {"$ref": "#/$defs/ModelUsage"}
       },
@@ -133,6 +135,13 @@
         "model": {"type": "string"}
       },
       "required": ["model"]
+    },
+    "ModelFailed": {
+      "description": "Optional data of model_failed when the upstream failure carried an HTTP status code.",
+      "type": "object",
+      "properties": {
+        "http_status": {"type": "integer", "description": "Upstream provider HTTP status code (e.g. 400, 413, 422, 429, 503)."}
+      }
     },
     "ModelCandidatesFailed": {
       "description": "The data of model_candidates_failed: every candidate's failure in order, and what they spent together.",

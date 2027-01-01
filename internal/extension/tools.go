@@ -70,6 +70,7 @@ type tools struct {
 	panel        *taskPanel // nil: work handed out is not shown on Persona's to-do list
 	waits        *waitWatch // nil: a session waiting for confirmation is not told to the conversation that handed it work
 	autoConfirms autoConfirmVault
+	shown        shownCards
 	handoffs     *handoffWatch // the reverse MCP gateway's hand-offs; nil or without a database: none
 }
 
@@ -1107,7 +1108,13 @@ func startWords(code, providerID string) (string, bool) {
 	return "", false
 }
 
+// describe answers actions.describe: the owner's card for one write, whole (finishCard), or why there is none.
 func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
+	res, err := t.describeWrite(ctx, p)
+	return finishCard(p.Name, res, err)
+}
+
+func (t *tools) describeWrite(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
 	unattended := isUnattended(p.Track, p.TrackKind, string(p.OriginDeviceID))
 	switch p.Name {
 	case toolRepoBind, toolRepoAuthorize:
@@ -1156,6 +1163,13 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, explicitModel)
+		sent, note := space.ShowOutgoing(sess.Provider, text, model, false)
+		preview, err := messageCard(outgoing{op: previewOpSend, target: sessionTarget(ctx, space, sess, model), id: sess.SessionKey,
+			subject: note, body: strings.TrimSpace(sent), added: addedRunes(sent, a.Text)})
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		a.Text = text
 		actionName := "以你的身份发给 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
 		if sess.Provider == cursorcloud.Name {
@@ -1178,7 +1192,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			actionName += fmt.Sprintf("（跟进租约生效：剩余 %d/%d 轮）", lease.RemainingTurns(), lease.MaxTurns)
 		}
 		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
-			Visible: providerName("zh", sess.Provider)}, Summary: strings.TrimSpace(a.Text)}
+			Visible: providerName("zh", sess.Provider)}, Summary: preview.Body, Preview: preview}
+		t.shown.show(shownKey(p.Name, p.Args), shownDigest(a.Text, model), "", t.club.Now())
 		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
 			accountID: sess.AccountID, sessionKey: sess.SessionKey, leaseID: autoConfirmLeaseID(level, lease),
 			level: level, operation: core.OpSend,
@@ -1247,6 +1262,29 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		model := effectiveModel(ctx, space, acct.AccountID, acct.Provider, explicitModel)
+		outText, proofTag := text, ""
+		if a.Verify {
+			proofTag = t.shown.tagFor(shownKey(p.Name, p.Args), t.club.Now(), cursorcloud.NewProofTag)
+			outText = strings.TrimSpace(text) + cursorcloud.ProofRequest(proofTag)
+		}
+		sent, note := space.ShowOutgoing(acct.Provider, outText, model, true)
+		opens := "新开一个会话"
+		if title := strings.TrimSpace(a.Title); title != "" {
+			opens += "，标题「" + title + "」"
+		}
+		if repo := strings.TrimSpace(a.Repo); repo != "" {
+			opens += "，仓库 " + repo
+			if branch := strings.TrimSpace(a.Branch); branch != "" {
+				opens += "，分支 " + branch
+			}
+		}
+		preview, err := messageCard(outgoing{op: previewOpStart, id: acct.AccountID, subject: joinSubject(opens, note),
+			target: targetWords(acct, acct.Provider, "", model, acct.CurrentModel, space.SupportsModels(acct.Provider)),
+			body:   strings.TrimSpace(sent), added: addedRunes(sent, a.Text)})
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		a.Text = text
 		effModel := cmp.Or(explicitModel, acct.DefaultModel)
 		actionName := "以你的身份在 " + accountName(acct) + " 新开会话"
@@ -1286,7 +1324,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			}
 		}
 		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
-			Visible: providerName("zh", acct.Provider)}, Summary: strings.TrimSpace(a.Text)}
+			Visible: providerName("zh", acct.Provider)}, Summary: preview.Body, Preview: preview}
+		t.shown.show(shownKey(p.Name, p.Args), shownDigest(a.Text, model), proofTag, t.club.Now())
 		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
 			accountID: acct.AccountID, level: level, operation: core.OpStart,
 		}, core.Decide(level, core.OpStart, unattended))
@@ -1346,8 +1385,24 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if level == core.ControlFollow && lease != nil && verdict == core.Allow {
 			name += fmt.Sprintf("（跟进租约生效：剩余 %d/%d 轮）", lease.RemainingTurns(), lease.MaxTurns)
 		}
-		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: name, Visible: providerName("zh", sess.Provider)},
-			Summary: strings.TrimSpace(a.Then)}
+		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: name, Visible: providerName("zh", sess.Provider)}}
+		if strings.TrimSpace(a.Then) != "" {
+			subject := "先停掉它当前这一轮，再发这条消息"
+			if !canInterrupt {
+				subject = "这个 Agent 不能打断：这条消息排在当前这一轮之后发出"
+			}
+			model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, "")
+			sent, note := space.ShowOutgoing(sess.Provider, a.Then, model, false)
+			if res.Preview, err = messageCard(outgoing{op: previewOpInterrupt, target: sessionTarget(ctx, space, sess, model),
+				id: sess.SessionKey, subject: joinSubject(subject, note), body: strings.TrimSpace(sent), added: addedRunes(sent, a.Then)}); err != nil {
+				return wire.ConnectorDescribeResult{}, err
+			}
+			res.Summary = res.Preview.Body
+		} else {
+			acct, _ := space.Account(ctx, sess.AccountID)
+			res.Summary = "账号：" + cmp.Or(accountNameWithEmail(acct), providerName("zh", sess.Provider)) + "\n会话：" + sess.Title + "（" + sess.SessionKey + "）\n" +
+				"会停掉它当前正在做的这一轮，会话保留，不发送任何文字。"
+		}
 		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
 			accountID: sess.AccountID, sessionKey: sess.SessionKey, leaseID: autoConfirmLeaseID(level, lease),
 			level: level, operation: op,
@@ -1579,6 +1634,12 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 				return wire.ConnectorCallResult{}, err
 			}
 		}
+		if space, sess, _, err := t.session(ctx, a.SessionKey, core.OpSend); err == nil { // an error here is sendWithModel's to say
+			model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, strings.TrimSpace(a.Model))
+			if err := t.shown.take(shownKey(p.Name, p.Args), shownDigest(a.Text, model), t.club.Now()); err != nil {
+				return wire.ConnectorCallResult{}, err
+			}
+		}
 		res, err := t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend, approved)
 		if err == nil {
 			t.panel.dispatch(ctx, a.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
@@ -1614,6 +1675,17 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			return wire.ConnectorCallResult{}, err
 		}
 		if a.Text, _, err = t.withMCPRefs(ctx, space, acct.AccountID, acct.Provider, a.Text, a.mcpRefs); err != nil {
+			return wire.ConnectorCallResult{}, err
+		}
+		key := shownKey(p.Name, p.Args)
+		proofTag := ""
+		if a.Verify && acct.Provider == cursorcloud.Name {
+			// The tag is part of the text the owner allowed: without it a different text would go out.
+			if proofTag = t.shown.tagShown(key, t.club.Now()); proofTag == "" {
+				return wire.ConnectorCallResult{}, protocol.Conflict("找不到用户批准时看到的验证编号（扩展可能刚重启过），所以没有新开任务。请重新发起一次，让用户看新的批准卡。")
+			}
+		}
+		if err := t.shown.take(key, shownDigest(a.Text, effectiveModel(ctx, space, acct.AccountID, acct.Provider, explicitModel)), t.club.Now()); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
 		if err := exhausted(acct.Quota, t.club.Now().UnixMilli()); err != nil {
@@ -1664,6 +1736,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		}
 		if a.Verify {
 			startPayload["verify"] = true
+			startPayload["proof_tag"] = proofTag
 		}
 		if repo := strings.TrimSpace(a.Repo); repo != "" {
 			startPayload["repo"] = repo

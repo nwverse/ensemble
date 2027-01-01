@@ -675,6 +675,8 @@ type StartSessionParams struct {
 	Branch string `json:"branch,omitempty"`
 	// Verify asks a Cursor Cloud task to run its change end to end and leave evidence. Refused elsewhere.
 	Verify bool `json:"verify,omitempty"`
+	// ProofTag is the verify request's tag when the caller already showed the whole text to the owner; "" makes a new one.
+	ProofTag string `json:"proof_tag,omitempty"`
 	// ClientID names one confirmed request. Cursor Cloud never launches the same one twice.
 	ClientID string `json:"client_id,omitempty"`
 }

@@ -251,7 +251,7 @@ func (t *tools) actionResolveDescribe(ctx context.Context, p wire.ConnectorCallP
 		if turn.background {
 			return wire.ConnectorDescribeResult{}, t.refuseBackgroundResolve(space, sess, level)
 		}
-		snap, _, err := liveTextChoice(ctx, space, sess, fp, decision)
+		snap, reply, err := liveTextChoice(ctx, space, sess, fp, decision)
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
@@ -259,9 +259,18 @@ func (t *tools) actionResolveDescribe(ctx context.Context, p wire.ConnectorCallP
 			return wire.ConnectorDescribeResult{}, err
 		}
 		acct, _ := space.Account(ctx, sess.AccountID)
+		// Picking one of these sends its text as the owner's next message: that text is the card's body.
+		model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, "")
+		sent, note := space.ShowOutgoing(sess.Provider, reply, model, false)
+		preview, err := messageCard(outgoing{op: previewOpSend, target: sessionTarget(ctx, space, sess, model), id: sess.SessionKey,
+			subject: joinSubject("选第 "+strings.TrimPrefix(decision, provider.ActionDecisionOption)+" 项，作为回复发出", note), body: strings.TrimSpace(sent), added: addedRunes(sent, reply)})
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		return wire.ConnectorDescribeResult{
 			Action:  wire.ConnectorAction{Name: actionResolveTitle(sess, decision) + "（作为回复发出）", Visible: providerName("zh", sess.Provider)},
 			Summary: actionResolveSummary(acct, sess, snap, decision),
+			Preview: preview,
 		}, nil
 	}
 	if !space.SupportsPendingActions(sess.Provider) {
@@ -285,6 +294,9 @@ func (t *tools) actionResolveDescribe(ctx context.Context, p wire.ConnectorCallP
 		return wire.ConnectorDescribeResult{}, protocol.Conflict(fmt.Sprintf(
 			"页面上的待确认卡片已发生变化（指纹不一致：期望 %s，当前 %s，当前摘要：%s）。为防止误点已拒绝，请先重新调用 club_agent_action_inspect 读取最新卡片。",
 			fp, snap.Fingerprint, snap.Summary)).Because(protocol.ReasonFingerprintMismatch)
+	}
+	if err := checkPromptWhole(sess.Provider, snap, decision); err != nil {
+		return wire.ConnectorDescribeResult{}, err
 	}
 	acct, _ := space.Account(ctx, sess.AccountID)
 	res := wire.ConnectorDescribeResult{
@@ -433,11 +445,18 @@ func actionResolveSummary(acct protocol.Account, sess protocol.Session, snap *co
 		fmt.Fprintf(&b, "操作：点击「%s」（拒绝执行）\n", cmp.Or(snap.DenyLabel, "Don't allow"))
 	}
 	fmt.Fprintf(&b, "卡片类型：%s（%s）\n", cmp.Or(snap.Title, snap.Kind), snap.Kind)
-	if snap.Command != "" {
-		fmt.Fprintf(&b, "命令正文：\n%s\n", snap.Command)
+	command, prompt := snap.Command, snap.Prompt
+	if decision == provider.ActionDecisionDeny {
+		command, prompt = excerpt(command), excerpt(prompt)
 	}
-	if snap.Prompt != "" {
-		fmt.Fprintf(&b, "提示说明：%s\n", snap.Prompt)
+	if command != "" {
+		fmt.Fprintf(&b, "命令正文：\n%s\n", command)
+	}
+	if prompt != "" {
+		fmt.Fprintf(&b, "提示说明：%s\n", prompt)
+	}
+	if promptCut(sess.Provider, snap) {
+		b.WriteString("注意：页面上的提示说明很长，这里只读到了开头，后面可能还有内容；没把握就先拒绝，到网页上看全文。\n")
 	}
 	fmt.Fprintf(&b, "防篡改指纹：%s\n", snap.Fingerprint)
 	b.WriteString("安全校验：点击前会再次实时复核页面当前卡片指纹，若卡片已变化则自动中止，绝不误点。")

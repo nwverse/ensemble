@@ -316,6 +316,15 @@ func imagePrompt(text string) string {
 	return "Generate an image matching this description:\n\n" + text
 }
 
+// ShowOutgoing implements provider.OutgoingShower: an image turn goes out as a prompt around the text, without the
+// transcript; any other turn carries the recent transcript.
+func (a *Adapter) ShowOutgoing(text, model string, _ bool) (string, string) {
+	if spec, ok := ResolveModel(model); ok && spec.ImageGen {
+		return imagePrompt(strings.TrimSpace(text)), ""
+	}
+	return text, provider.HistoryNote
+}
+
 func modelUnavailable(cause string) error {
 	return &provider.Error{Code: provider.CodeModelUnavailable, Cause: cause}
 }

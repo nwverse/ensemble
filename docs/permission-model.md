@@ -126,6 +126,11 @@ Persona Hub 的 `connector_gate` 先按规则决定 `allow` / `confirm` / `deny`
   - **Drive 文件桥写操作（`club_drive_bind` / `club_drive_sync_in` / `club_drive_pull_out`）**：确认卡展示 dry-run 的文件数、总大小与按原因分类的排除统计；后台无人值守轨道一律拒绝（`drive_confirm_always_unattended`），审计记录 `drive_confirm_always` 且绝不 `Bypass`。详见 [drive-bridge.md](drive-bridge.md)。
   - **远端 MCP 连接器引导（`club_agent_mcp_connect`）**：只读检测连接状态、在账号所在电脑的浏览器里打开该 Agent 的连接器设置页，并返回 `state=needs_oauth` 与步骤；绝不点击、填写或索要令牌/密码/Client Secret，不绕过 GitHub 的登录、2FA 或人机验证；暂停的账号不会被操作；后台无人值守轨道一律拒绝（`mcp_confirm_always_unattended`），审计记录 `mcp_confirm_always` 且绝不 `Bypass`。`club_agent_start` / `club_agent_send` 的 `mcp_repos` / `mcp_server` 只在消息末尾附上仓库与唤醒说明，仍走常规写操作门禁。详见 [remote-mcp.md](remote-mcp.md)。
   - **反向 MCP 网关的工作移交（`club_mcp_handoff_resolve`）**：外部 Agent 通过 `ensemble_request_handoff` 只能写入一条待批准记录；扩展用 `assistant.event`（未授权时退回手机提醒）唤醒助手，批准或拒绝只能经由这个工具的手机确认卡。确认卡与 `actions.do` 都会校验 `handoff_fingerprint`（与记录、以及按记录字段重算的值都必须一致），请求在此期间被改动或已处理则拒绝；后台无人值守轨道一律拒绝（`mcp_handoff_confirm_always_unattended`），审计记录 `mcp_handoff_confirm_always` 且绝不 `Bypass`。详见 [mcp-gateway.md](mcp-gateway.md)。
+- **确认卡上写什么（`internal/extension/card_preview.go`）**：Persona 只让带完整正文（`message_preview`）的对外卡点「允许」，只有摘要的卡是灰的。因此 `actions.describe` 的每个写操作都带 `preview`：
+  - 发消息的（`club_agent_send`、`club_agent_start`、带 `then` 的 `club_agent_interrupt`、选回复末尾的选项）：正文就是批准后交给对方服务的完整文字，包括自动附带的 `mcp_repos` 仓库清单、`drive_refs` 说明和 `verify` 验证要求；另写收件账号、会话名和模型。批准后若附带内容或默认模型变了，不发送，要求重新发起。
+  - 其他操作：正文以「操作确认，不是聊天消息」开头，写清将要做什么，页内命令卡写命令原文。
+  - 正文超过 16000 字（Persona 卡片摘要的上限）或 20000 个 UTF-16 单位时，在出卡前就拒绝，并告诉助手缩短到多少字或拆成几条；绝不截断后让人批准。只有「拒绝」类的卡可以引用节选，并会注明。
+  - 有完整正文的卡本来符合 Persona「完全自主」档代答的条件。为了不因此变成免批准，没有拿到 guarded auto-confirm 凭证的卡会在附件栏写一行「没有文件；这一项每次都要你本人批准」：Persona 对列了附件的卡一律要求本人逐次批准，推送不显示内容，也不发到飞书。等 Persona 自己把 `confirm_always` 的动作排除在代答之外后可以去掉。
 - **严格白名单免打扰放行（`club_agent_action_approve_safe`）**：不放入 `confirm_always`，仅在 Go 侧确定性安全白名单（`core.EvaluateSafePendingActionWith`；默认即严格只读白名单，主人打开 `action_dev_build_whitelist` 后额外接受本地离线构建/测试命令）判定通过（单条只读无副作用命令，禁止任何 shell 注入、管道、重定向、提权、网络外发、删除或敏感凭据路径读取）且页面实时 `card_fingerprint` 校验完全一致时才允许放行；任何不符合白名单的命令都会被直接拒绝（`UNSAFE_ACTION`）并引导走 `club_agent_action_resolve` 手机确认卡。
 
 ### 2. Guarded conditional auto-confirm（`connector_auto_confirm`）

@@ -33,7 +33,12 @@ func (s *Space) startWithProof(ctx context.Context, p protocol.StartSessionParam
 		name, platform := a.Target()
 		scoped = a.ForTask(name, platform, nil)
 	}
-	tag := cursorcloud.NewProofTag()
+	tag := p.ProofTag
+	if tag == "" {
+		tag = cursorcloud.NewProofTag()
+	} else if !cursorcloud.ValidProofTag(tag) {
+		return protocol.Session{}, badInput("proof_tag is malformed")
+	}
 	// The record precedes the POST. Until the run is filled in, the evidence
 	// stays unattributed and can never read as a pass.
 	scoped.OnLaunch(func(agent, run string) error {
