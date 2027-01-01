@@ -42,6 +42,11 @@ import (
 //   - The model picker (button aria-haspopup=menu, aria-label 「选择 ChatGPT 模型」) carries the selected model's slug
 //     as data-model-selection-label. In chat mode chatgpt.com/?model=<slug> selects a chat model (and the chat
 //     mode); in Work mode the model is one of the picker's menuitemradio rows, by title.
+//   - Since 2027-01 (told by an owner, its markup not read yet) chat mode's Pro is no model of its own: it is the 6th
+//     stop of the effort slider in 6.3 Astra's picker, whose button then reads "6.3 Astra Pro". The home page may
+//     stay in Codex mode (the header's 「当前模式」 button, chatgpt_codex.go), whose slider ends in Ultra, not Pro. The
+//     first send with Pro opens a dialog (「Pro 的使用额度消耗速度更快」) and goes out only once 「知道了」 is clicked: that is
+//     the owner's to click, never this entry's.
 //   - Deep Research is not a model of the picker but a tool of the chat composer (its "+" menu, 深度研究 / Deep
 //     research), shown as a pill in the composer once selected: chosen there, never by ?model=.
 type chatgptSite struct {
@@ -774,14 +779,21 @@ const chatgptVisJS = `
 // chatgptPageJS defines, in the script (not the page), what a send and a start do on chatgpt.com:
 //   - __cgptState(): the composer's mode ("work", "chat", or "" where the page shows no switch, as in a
 //     conversation), and the slug the model picker names (data-model-selection-label), "" when it names none.
+//   - __cgptLeaveCodex(back): switches a page in Codex mode to ChatGPT and opens back; "" when it is not in Codex
+//     mode (any more), else "codex mode: …".
 //   - __cgptSetMode(want): clicks the header's switch to want and waits for it; "" when it took, else why not.
 //   - __cgptResolve(work, wanted): the slug and title of the model wanted ("6 Pro", "GPT-6.2 Sol", or a slug)
 //     among the page's own models of that mode, matched by slug, title or category name; null when it has none.
 //   - __cgptPick(slug, names): opens the picker and clicks the model's row (by data-testid or name, submenus too).
+//   - __cgptPickPro(base): selects base in the picker and the Pro stop of its effort slider, and reads the button
+//     back; "" when it reads "<base> Pro", else why not.
 //   - __cgptUseTool(src, hint): selects a composer tool (Deep research) from the "+" menu, else by the address hint.
 //   - __cgptPickerLabel(): the picker's slug, opening the picker to read it when its button does not say it.
 //   - __cgptType(text): types text into the composer and sends it (the send button, else Enter).
+//   - __cgptHeld(text): after a send, the answer when a dialog of the page holds the message back, else null.
 const chatgptPageJS = `
+const __cxSleep = ms => new Promise(r => setTimeout(r, ms));
+/*@MODE@*/
 const __cgptState = () => page.evaluate(() => {
   // The header's 「聊天 / 工作」 switch: a group of two controls (buttons, radios or tabs), whichever markup the page
   // uses this week, the selected one told by aria-pressed, aria-checked, aria-selected or data-state.
@@ -805,7 +817,8 @@ const __cgptState = () => page.evaluate(() => {
   const on = e => !!e && (["aria-pressed", "aria-checked", "aria-selected"].some(a => e.getAttribute(a) === "true") || /^(on|active|checked)$/.test(e.getAttribute("data-state") || ""));
   const chatB = pick(isChat), workB = pick(isWork);
   const mode = on(workB) ? "work" : (on(chatB) ? "chat" : "");
-  const picker = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(b => /模型|model/i.test(b.getAttribute("aria-label") || ""));
+` + chatgptPickerJS + `
+  const picker = __picker();
   const lab = picker && picker.querySelector("[data-model-selection-label]");
   return { mode, hasSwitch: !!(chatB && workB), label: lab ? String(lab.getAttribute("data-model-selection-label") || "") : "", picker: !!picker, href: String(location.href) };
 }).catch(() => ({ mode: "", hasSwitch: false, label: "", picker: false, href: "" }));
@@ -818,6 +831,18 @@ const __cgptWaitSwitch = async (n) => {
   }
   return st;
 };
+// In Codex mode the home page offers Codex's models only. Opening back again after the switch also shows whether the
+// page stays out of Codex mode when it is loaded.
+const __cgptLeaveCodex = async (back) => {
+  if (!(await __cxModeState()).codex) return "";
+  let why = "";
+  for (let i = 0; i < 2; i++) {
+    why = await __cxSwitchMode(false, 2);
+    await __open(back);
+    if (!(await __cxModeState()).codex) return "";
+  }
+  return "codex mode: " + (why || "came back");
+};
 // __cgptSetMode(want, reopen) switches the header's switch (div[role=group][aria-label=撰写器模式], 聊天 / 工作) to want:
 // "" when it is (or now is) want, else why not ("no switch", "did not take"). The bare home page
 // (https://chatgpt.com/) draws no switch at all (2026-12, its default -wm view), while the same page opened with a query
@@ -825,13 +850,15 @@ const __cgptWaitSwitch = async (n) => {
 // within 3 s, reopen is opened and the switch waited for again. It is clicked with a real pointer (the page's toggle
 // reacts to pointer events, not to a script's click()), then, failing that, with the events dispatched.
 const __cgptSetMode = async (want, reopen) => {
+  const stuck = await __cgptLeaveCodex(reopen || base);
+  if (stuck) return stuck;
   let st = await __cgptWaitSwitch(6);
   if (!st.hasSwitch && reopen) {
     await __open(reopen);
     st = await __cgptWaitSwitch(12);
   }
   if (st.mode === want) return "";
-  if (!st.hasSwitch) return "no switch";
+  if (!st.hasSwitch) return (await __cxModeState()).codex ? "codex mode: no switch" : "no switch";
   for (const how of ["pointer", "events"]) {
     const sel = await page.evaluate((a) => {
       const re = a.want === "work" ? /^(工作|Work)$/i : /^(聊天|Chat)$/i;
@@ -897,7 +924,8 @@ const __cgptResolve = (work, wanted) => page.evaluate(async (a) => {
 }, { work, wanted }).catch(e => ({ error: String((e && e.message) || e) }));
 const __cgptOpenPicker = async () => {
   const sel = await page.evaluate(() => {
-    const b = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(b => /模型|model/i.test(b.getAttribute("aria-label") || ""));
+` + chatgptPickerJS + `
+    const b = __picker();
     if (!b) return "";
     b.setAttribute("data-ensemble-picker", "1");
     return 'button[data-ensemble-picker="1"]';
@@ -958,6 +986,74 @@ const __cgptPick = async (slug, names) => {
   await new Promise(r => setTimeout(r, 900));
   await __cgptClosePicker();
   return res;
+};
+// __cgptPickerText() is what the picker's button reads ("6.3 Astra Pro"): its text, else its label; "" without one.
+const __cgptPickerText = () => page.evaluate(() => {
+` + chatgptPickerJS + `
+  const b = __picker();
+  return b ? (String(b.innerText || "").trim() || String(b.getAttribute("aria-label") || "")).replace(/\s+/g, " ").trim() : "";
+}).catch(() => "");
+// __cgptModelNorm is a model's name as compared: no case, spaces or punctuation, nor the GPT before it.
+const __cgptModelNorm = t => String(t || "").toLowerCase().replace(/[^a-z0-9一-鿿]+/g, "").replace(/^(chat)?gpt(?=\d)/, "");
+// __cgptEffort() is the effort slider shown in the open picker, stamped for its keys: {min, max, now}, null for none.
+const __cgptEffort = () => page.evaluate(() => {
+` + chatgptVisJS + `
+  const SL = '[role="slider"], input[type="range"]';
+  const boxes = Array.from(document.querySelectorAll('[role="menu"], [role="dialog"], [role="listbox"], [data-radix-popper-content-wrapper]')).filter(__vis);
+  const e = boxes.flatMap(b => Array.from(b.querySelectorAll(SL))).concat(Array.from(document.querySelectorAll(SL))).find(__vis);
+  if (!e) return null;
+  document.querySelectorAll("[data-ensemble-effort]").forEach(o => o.removeAttribute("data-ensemble-effort"));
+  e.setAttribute("data-ensemble-effort", "1");
+  const num = (aria, own, none) => { const v = e.getAttribute(aria) || e[own] || e.getAttribute(own); return v === null || v === undefined || v === "" ? none : Number(v); };
+  return { min: num("aria-valuemin", "min", 0), max: num("aria-valuemax", "max", -1), now: num("aria-valuenow", "value", -1) };
+}).catch(() => null);
+// __cgptMoveEffort(s, stop) moves the slider read as s to stop with the arrow keys and answers how it then reads.
+const __cgptMoveEffort = async (s, stop) => {
+  for (let i = 0; i < 12 && s && s.now !== stop; i++) {
+    await page.press('loc=css:[data-ensemble-effort="1"]', s.now < stop ? "ArrowRight" : "ArrowLeft").catch(() => {});
+    await __cxSleep(250);
+    s = await __cgptEffort();
+  }
+  return s;
+};
+// __cgptEffortWas is the stop the slider stood at before __cgptPickPro moved it (-1: not moved). __cgptRestoreEffort
+// puts it back, best effort: else the owner's own messages, and those sent without a model, would go on with Pro.
+let __cgptEffortWas = -1;
+const __cgptRestoreEffort = async () => {
+  if (__cgptEffortWas < 0 || await __cgptDialog() || !(await __cgptOpenPicker())) return;
+  await __cgptMoveEffort(await __cgptEffort(), __cgptEffortWas);
+  await __cgptClosePicker();
+};
+// Pro is the slider's 6th stop; a slider with fewer has none. What counts in the end is the button: it must read the
+// model and Pro.
+const __cgptPickPro = async (base) => {
+  const want = __cgptModelNorm(base + " Pro");
+  let seen = await __cgptPickerText();
+  for (let i = 0; i < 10 && !seen; i++) {
+    await __cxSleep(500);
+    seen = await __cgptPickerText();
+  }
+  if (__cgptModelNorm(seen) === want) return "";
+  if (!__cgptModelNorm(seen).startsWith(__cgptModelNorm(base))) {
+    const picked = await __cgptPick("", [base, "GPT-" + base]);
+    if (picked !== "clicked") return picked === "missing" ? "no " + base : picked;
+  }
+  if (!(await __cgptOpenPicker())) return "no picker";
+  const s = await __cgptEffort();
+  const stop = s ? s.min + 5 : 0;
+  const why = !s ? "no effort slider" : (s.max >= 0 && s.max < stop ? "no pro stop" : "");
+  if (!why) {
+    __cgptEffortWas = s.now;
+    await __cgptMoveEffort(s, stop);
+  }
+  await __cgptClosePicker();
+  if (why) return why;
+  for (let i = 0; i < 6; i++) {
+    seen = await __cgptPickerText();
+    if (__cgptModelNorm(seen) === want) return "";
+    await __cxSleep(500);
+  }
+  return "picker shows " + (seen || "nothing");
 };
 // __cgptToolOn(tool) says the composer shows the tool ({re, id}) selected: anything in the composer (a pill, a chip,
 // its close button's label, a placeholder), not only a button, naming it (re, from the start of its text) or carrying
@@ -1105,6 +1201,11 @@ const __cgptType = async (text, tool) => {
   // With a mention kept, the composer reads its label first ("app ", "深度研究 "): the text must end it.
   if (keep ? !norm(typed).endsWith(norm(text)) : norm(typed) !== norm(text)) return { error: "not sent", cause: "text not typed" };
   if (toolID && !(await __cgptMention(sel, toolID))) return { error: "model unavailable", cause: "tool mention lost" };
+  // A dialog already up would take the send's keys: nothing is sent into it.
+  if ((await __cgptDialog()) === "pro") {
+    await page.fill("loc=css:" + sel, "").catch(() => {});
+    return { error: "page confirm", cause: "pro usage dialog before the send" };
+  }
   const sendSel = await page.evaluate(() => {
     for (const sel of ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="发送提示"]', 'button[aria-label="发送"]', 'button[aria-label="Send prompt" i]', 'button[aria-label="Send" i]']) {
       const all = Array.from(document.querySelectorAll(sel)).filter(b => !b.disabled && b.getAttribute("aria-disabled") !== "true");
@@ -1113,8 +1214,40 @@ const __cgptType = async (text, tool) => {
     return "";
   }).catch(() => "");
   const clicked = sendSel ? await page.click("loc=css:" + sendSel, { timeout: 3000 }).then(() => true).catch(() => false) : false;
-  if (!clicked) await page.press("loc=css:" + sel, "Enter").catch(() => {});
+  // Never Enter with a dialog up: it may hold the focus, and Enter would answer it for the owner.
+  if (!clicked && !(await __cgptDialog())) await page.press("loc=css:" + sel, "Enter").catch(() => {});
   return { clicked };
+};
+// __cgptDialog() is the dialog the page shows: "pro" for the one that says Pro uses the allowance faster, "other" for
+// another, "" for none.
+const __cgptDialog = () => page.evaluate(() => {
+` + chatgptVisJS + `
+  const shown = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog')).filter(__vis);
+  const pro = t => /\bPro\b/i.test(t) && /额度|用量|allowance|usage|limit/i.test(t) && /更快|较快|加快|faster|quick/i.test(t);
+  return shown.some(d => pro(String(d.innerText || ""))) ? "pro" : (shown.length ? "other" : "");
+}).catch(() => "");
+// A dialog over the composer with the text still in it: the page waits for the owner's answer, nothing went out. The
+// dialog is theirs to answer, so it is not clicked. The text is cleared and the page opened afresh: neither a later
+// click in that dialog nor the page's own draft can then send the message besides a retry. A composer already empty
+// does not tell whether the message went: "page confirm unknown", and the page is left as it is. A dialog of other
+// words counts once the text still sits there on the third look (late).
+const __cgptHeld = async (text, late) => {
+  const d = await __cgptDialog();
+  if (!d || (d === "other" && !late)) return null;
+  const norm = t => String(t || "").replace(/\s+/g, " ").trim();
+  const ours = async () => {
+    const sel = await __cgptComposerSel();
+    const has = sel ? await page.evaluate((sel) => { const e = document.querySelector(sel); return e ? String(e.innerText || e.value || "") : ""; }, sel).catch(() => "") : "";
+    return norm(has).endsWith(norm(text)) ? sel : "";
+  };
+  const cause = d === "pro" ? "pro usage dialog" : "dialog";
+  let sel = await ours();
+  if (!sel) return d === "pro" ? { error: "page confirm unknown", cause } : null;
+  await page.fill("loc=css:" + sel, "").catch(() => {});
+  await __open(base);
+  sel = await ours();
+  if (sel) await page.fill("loc=css:" + sel, "").catch(() => {});
+  return { error: "page confirm", cause };
 };
 // __cgptSidebarIDs is the ids of the conversations the page's sidebar links to.
 const __cgptSidebarIDs = () => page.evaluate(async () => {
@@ -1183,6 +1316,49 @@ const __cgptFind = (conv, text, since) => page.evaluate(async (a) => {
   }
 }, { conv, text, since }).catch(() => null);
 `
+
+// chatgptPickerJS defines, inside the page, __picker(): the model picker's button, by its label, else one that opens
+// something and reads as a model ("6.3 Astra Pro") or carries the model's slug.
+const chatgptPickerJS = `
+    const __picker = () => {
+      const labelled = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find(b => /模型|model/i.test(b.getAttribute("aria-label") || ""));
+      return labelled || Array.from(document.querySelectorAll("button[aria-haspopup]")).find(b => !b.closest('nav, aside, [role="menu"]') &&
+        (b.offsetWidth || b.offsetHeight) && (b.querySelector("[data-model-selection-label]") || /^(gpt-?\s*)?\d+(\.\d+)?\s+[a-z]/i.test(String(b.innerText || "").trim())));
+    };
+`
+
+// chatgptProBase is the model whose effort slider ends in Pro: together they are chat mode's Pro, chatgptProName.
+const (
+	chatgptProBase = "6.3 Astra"
+	chatgptProName = chatgptProBase + " Pro"
+)
+
+// chatgptProOf says whether model names chat mode's Pro, and whether by a name from before it became a stop of
+// 6.3 Astra's slider ("6 Pro", "GPT-6 Pro", the slug gpt-6-pro). An old name means today's Pro: ChatGPT replaced the
+// one by the other, 6.3 Astra is still a GPT-6 model, accounts keep the old name as their default, and the answer
+// names what it went to. A Pro of another version ("7 Pro") is not taken for it.
+func chatgptProOf(work bool, model string) (pro, old bool) {
+	if work {
+		return false, false
+	}
+	n := strings.TrimPrefix(strings.TrimPrefix(chatgptModelNorm(model), "chat"), "gpt")
+	old = n == "6pro"
+	return old || n == chatgptModelNorm(chatgptProName), old
+}
+
+// chatgptOffered is the chat model list as offered: an old name of Pro gives way to today's.
+func chatgptOffered(models []provider.ModelOption) []provider.ModelOption {
+	out := make([]provider.ModelOption, 0, len(models))
+	for _, m := range models {
+		if _, old := chatgptProOf(false, m.Name); old {
+			m.Name = chatgptProName
+		}
+		if !slices.ContainsFunc(out, func(o provider.ModelOption) bool { return o.Name == m.Name }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
 
 // chatgptPick is the model a send or a start asks for: as asked (Model, "" for the page's current one), and what it
 // was resolved to before the page is opened: the slug and the names its picker row may carry (from the entry's last
@@ -1271,10 +1447,16 @@ func chatgptResolve(work bool, model string, models []provider.ModelOption) chat
 // page's current one): the page is loaded, the mode and model (or tool) checked before anything is typed, the text
 // sent and then read back from the conversation.
 func chatgptSendScript(mode, conv string, pick chatgptPick, text string, at int64) string {
-	args, _ := json.Marshal(map[string]any{"mode": mode, "conv": conv, "model": pick.Model, "slug": pick.Slug, "names": pick.Names,
+	pro, proOld := chatgptProOf(mode == "work", pick.Model)
+	proArg := map[string]any{"base": "", "old": proOld}
+	if pro {
+		proArg["base"] = chatgptProBase
+	}
+	args, _ := json.Marshal(map[string]any{"mode": mode, "conv": conv, "model": pick.Model, "slug": pick.Slug, "names": pick.Names, "pro": proArg,
 		"tool": pick.Tool, "toolSpec": map[string]string{"re": chatgptToolPatterns[pick.Tool], "id": chatgptToolIDs[pick.Tool]}, "text": text, "at": at})
 	return fmt.Sprintf(`
 const ARGS0 = %s;
+const __cgptT0 = Date.now();
 %s
 const __open = async (u) => {
   await page.goto(u);
@@ -1295,9 +1477,28 @@ if (!signedIn) return { error: "auth" };
 const work = ARGS0.mode === "work";
 // A new conversation's page reopened with a query when the bare home page draws no 聊天 / 工作 switch (__cgptSetMode).
 const reopen = ARGS0.conv ? "" : %q + "/?model=auto";
+const __flow = async () => {
 let slug = "";
 let toolModel = "";
-if (ARGS0.tool) {
+let proModel = "";
+if (ARGS0.model && !ARGS0.tool) {
+  // In Codex mode the picker holds Codex's models: back to ChatGPT before anything is chosen.
+  const why = await __cgptLeaveCodex(reopen || base);
+  if (why) return { error: "mode", cause: why };
+}
+if (ARGS0.pro.base) {
+  if (!ARGS0.conv) {
+    const why = await __cgptSetMode("chat", reopen);
+    if (why) return { error: "mode", cause: why };
+  }
+  const why = await __cgptPickPro(ARGS0.pro.base);
+  if (!why) proModel = ARGS0.pro.base + " Pro";
+  // A picker without the slider's model is the one from before: there the old name is a model of its own.
+  else if (!ARGS0.pro.old || !["no " + ARGS0.pro.base, "no effort slider"].includes(why)) return { error: "model unavailable", cause: why };
+}
+if (proModel) {
+  // Selected by the slider, read back below.
+} else if (ARGS0.tool) {
   // A composer tool (Deep Research), chat mode's only: the page's own model stays as it is, the tool's pill is checked.
   if (work) return { error: "model unavailable", cause: "tool in work mode" };
   const hint = base + (base.includes("?") ? "&" : "?") + "hints=" + encodeURIComponent(ARGS0.tool);
@@ -1345,7 +1546,12 @@ if (!ARGS0.conv) {
   const why = await __cgptSetMode(ARGS0.mode, reopen);
   if (why) return { error: "mode", cause: why };
 }
-const label = toolModel || await __cgptPickerLabel();
+const label = toolModel || proModel || await __cgptPickerLabel();
+// The picker's button once more, right before the typing: Pro when it was asked for, and never Pro (it uses the
+// allowance faster) when another model was.
+const reads = ARGS0.model && !toolModel ? await __cgptPickerText() : "";
+if (proModel && __cgptModelNorm(reads) !== __cgptModelNorm(proModel)) return { error: "model unavailable", cause: "picker shows " + (reads || "nothing") };
+if (!work && !proModel && /\bpro$/i.test(reads) && ![slug, ARGS0.model].some(n => /pro$/i.test(n))) return { error: "model unavailable", cause: "picker shows " + reads };
 if (slug && label !== slug) return { error: "model unavailable", cause: "picker shows " + (label || "nothing") };
 // The new conversation's id, wherever the page shows it first: its address (/c/<id>), the conversation_id the send's
 // own answer streams back, or a link to it the sidebar did not have before the send. Work mode may keep its address
@@ -1361,6 +1567,8 @@ for (let i = 0; i < 40 && !conv; i++) {
   await new Promise(r => setTimeout(r, 1000));
   const seen = await __cgptNewConv(sidebarBefore);
   if (seen.id) { conv = seen.id; via = seen.via; }
+  const held = conv ? null : await __cgptHeld(ARGS0.text, i >= 2);
+  if (held) return held;
 }
 if (!conv) return { sent: false, unknown: true, clicked: typed.clicked, cause: "no conversation" };
 let found = null;
@@ -1368,14 +1576,21 @@ for (let i = 0; i < (ARGS0.conv ? 20 : 10) && !found; i++) {
   await new Promise(r => setTimeout(r, 1500));
   found = await __cgptFind(conv, ARGS0.text, startedAt);
   if (found && found.error) return { error: found.error, conversation: conv };
+  const held = found || !ARGS0.conv ? null : await __cgptHeld(ARGS0.text, i >= 2);
+  if (held) return held;
 }
 if (!found) {
   // A new conversation the page made for this send: sent, even before the message reads back.
   if (!ARGS0.conv) return { sent: true, clicked: typed.clicked, conversation: conv, via, model: label, toolUnverified: __cgptToolUnverified };
   return { sent: false, clicked: typed.clicked, conversation: conv, model: label };
 }
-return { sent: true, clicked: typed.clicked, conversation: conv, via, id: found.id, origin: found.origin, originKnown: true, model: (toolModel || found.model || label), toolUnverified: __cgptToolUnverified };
-`, args, chatgptPageJS, dotsOrigin, challengeJS, dotsOrigin)
+return { sent: true, clicked: typed.clicked, conversation: conv, via, id: found.id, origin: found.origin, originKnown: true, model: (toolModel || proModel || found.model || label), toolUnverified: __cgptToolUnverified };
+};
+const out = await __flow();
+// Within the run's time (chatgptSendTimeout): the answer matters more than the slider.
+if (Date.now() - __cgptT0 < 100000) await __cgptRestoreEffort().catch(() => {});
+return out;
+`, args, strings.Replace(chatgptPageJS, "/*@MODE@*/", codexInject.Replace(codexModeJS), 1), dotsOrigin, challengeJS, dotsOrigin)
 }
 
 type chatgptSendAnswer struct {
@@ -1401,8 +1616,16 @@ func chatgptError(msg, cause string) error {
 	switch msg {
 	case "model unavailable":
 		pe = &provider.Error{Code: provider.CodeModelUnavailable}
+		if cause == "no pro stop" {
+			pe.Code = provider.CodeProNotOffered
+		}
 	case "mode":
 		pe = &provider.Error{Code: provider.CodeTaskMode}
+		if strings.HasPrefix(cause, "codex mode") {
+			pe.Code = provider.CodeCodexMode
+		}
+	case "page confirm", "page confirm unknown":
+		pe = &provider.Error{Code: provider.CodePageConfirm}
 	case "not sent":
 		pe = &provider.Error{Code: provider.CodeUpstreamError, Retryable: true}
 	case "http 429":
@@ -1450,8 +1673,8 @@ func (c chatgptSite) send(ctx context.Context, a *Adapter, credential string, se
 	}
 	switch r.Error {
 	case "":
-	case "auth", "human check", "model unavailable", "mode", "http 429", "not sent":
-		// Refused before anything was typed (or nothing was typed): nothing went out.
+	case "auth", "human check", "model unavailable", "mode", "http 429", "not sent", "page confirm":
+		// Refused before anything was typed (or nothing was typed, or the page held it back): nothing went out.
 		c.sendRefused(a, credential, r)
 		return provider.SendResult{}, chatgptError(r.Error, r.Cause)
 	default:
@@ -1499,7 +1722,7 @@ func (c chatgptSite) createSession(ctx context.Context, a *Adapter, credential, 
 	}
 	switch r.Error {
 	case "":
-	case "auth", "human check", "model unavailable", "mode", "http 429", "not sent":
+	case "auth", "human check", "model unavailable", "mode", "http 429", "not sent", "page confirm":
 		c.sendRefused(a, credential, r)
 		return provider.RemoteSession{}, provider.SendResult{}, chatgptError(r.Error, r.Cause)
 	default:
@@ -1604,6 +1827,9 @@ func (c chatgptSite) listModels(ctx context.Context, a *Adapter, credential stri
 	}
 	// Kept for starts and sends: they resolve the model asked for from it, without reading the throttled list again.
 	a.lists.keepModels(chatgptCredKey(credential), c.mode(), cat.Models)
+	if !c.work {
+		cat.Models = chatgptOffered(cat.Models)
+	}
 	return cat, nil
 }
 

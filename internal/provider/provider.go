@@ -602,6 +602,15 @@ const (
 	// offered by this account or could not be selected in the page's model picker. Nothing was typed or sent, and it
 	// never silently falls back to another model.
 	CodeModelUnavailable = "MODEL_UNAVAILABLE"
+	// CodeCodexMode: chatgpt.com's page is in Codex mode and would not switch to ChatGPT, so the chat or Work message
+	// was neither typed nor sent.
+	CodeCodexMode = "CODEX_MODE_ACTIVE"
+	// CodeProNotOffered: Pro was asked for and the model's effort slider on this account has no Pro stop. Nothing was
+	// typed or sent.
+	CodeProNotOffered = "PRO_NOT_OFFERED"
+	// CodePageConfirm: the page holds the message back behind a dialog only the owner may answer (ChatGPT's notice that
+	// Pro uses the allowance faster). As a refusal nothing was sent and the draft was cleared.
+	CodePageConfirm = "PAGE_CONFIRM_REQUIRED"
 	// CodeStartUnconfirmed: a new session's first message may have gone, but the new session could not be named.
 	// Starting again could start it twice: the next sync shows it if it went.
 	CodeStartUnconfirmed = "START_UNCONFIRMED"

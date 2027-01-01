@@ -358,6 +358,9 @@ const __cxRPC = (what, args) => page.evaluate(async (A) => {
 }, Object.assign({}, args || {}, { what })).then(r => r || { error: "evaluate" }).catch(() => ({ error: "evaluate" }));
 `
 
+// codexModeJS defines, in a script, the header's mode button: __cxModeState() and __cxSwitchMode() (codexPageJS). The
+// ChatGPT entries use it too, to leave Codex mode (chatgpt.go).
+//
 // codexPageJS defines, in a send's script, what it does on the page:
 //   - __cxSwitchMode(codex, waits): "" once the header's mode button says Codex (codex true) or ChatGPT (false),
 //     switching it through its menu when it says the other, else why not ("no switch", "no codex item", "no chatgpt
@@ -368,7 +371,7 @@ const __cxRPC = (what, args) => page.evaluate(async (A) => {
 //   - __cxModelState(names, stamp): the model button and the name of names it shows ({found, label, text}).
 //   - __cxPickModel(want, names): selects want in the model button's menu and reads the button again: {label}, or
 //     {error: "model unavailable", cause} when it is not there or the button then shows another.
-const codexPageJS = `
+const codexModeJS = `
 const __cxModeState = () => page.evaluate(() => {
 /*@DOM@*/
   for (const old of Array.from(document.querySelectorAll("[data-pac-cx-mode]"))) old.removeAttribute("data-pac-cx-mode");
@@ -418,6 +421,9 @@ const __cxSwitchMode = async (codex, waits) => {
   }
   return "did not take";
 };
+`
+
+const codexPageJS = codexModeJS + `
 const __cxEnsureCodex = () => __cxSwitchMode(true, 10);
 const __cxComposerSel = () => page.evaluate(() => {
 /*@DOM@*/

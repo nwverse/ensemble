@@ -7,6 +7,13 @@
 //     Research's reading 深度研究 then a subtitle; choosing it puts an inline mention <span data-appearance=
 //     inline-mention data-prompt-link-href=app://connector_openai_deep_research>深度研究</span> into the editor's <p>.
 //     page.fill rewrites the whole editor (the mention gone); keyboard.insertText adds at the caret (its end).
+// The "slider" scenarios are the page as its owner described it on 2027-01-01 (its markup is assumed, not read):
+//   - The home page may be in Codex mode ("codex"; "codexstuck": its switch does not take), whose effort slider ends in
+//     Ultra; a chat page (/c/<id>) never is.
+//   - In chat mode the picker holds the models and an effort slider; its 6th stop is Pro ("nopro": 5 stops) and the
+//     button then reads "6.3 Astra Pro". "othermodel": another model is selected at first, "atpro": Pro is.
+//   - The first send with Pro opens a dialog ("dialog"; "dialogempty": it empties the composer, too) and sends only
+//     after 知道了. The composer's draft outlives a reload.
 import fs from "node:fs";
 
 const [, , scriptPath, scenario] = process.argv;
@@ -96,6 +103,10 @@ const matches = (e, sel) => splitTop(sel, ",").some(alt => chainMatch(e, splitTo
 // The page.
 const ORIGIN = "https://chatgpt.com";
 const st = { loseMention: scenario.includes("lose"), echoPrefix: scenario.includes("bareecho") ? "" : "$app ", noPill: scenario.includes("nopill"), proByAddress: !scenario.includes("pro-submenu"), mode: "work", label: "gpt-6.2-astra-wm", sent: "", conv: "", pill: false, toolHintSelects: scenario.includes("hintselects"), noPlus: scenario.includes("noplus") };
+const slider = scenario.includes("slider");
+Object.assign(st, { codex: scenario.includes("codex"), base: scenario.includes("othermodel") ? "6.2 Sol" : "6.3 Astra", effort: scenario.includes("atpro") ? 5 : 2, draft: "" });
+const efforts = () => st.codex ? ["轻", "低", "中", "高", "超高", "Ultra"] : ["即时", "低", "中", "高", "超高", "Pro"].slice(0, scenario.includes("nopro") ? 5 : 6);
+const pickerText = () => (st.codex ? "GPT-6.2 Sol" : st.base) + " " + efforts()[st.effort];
 globalThis.window = globalThis;
 globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
 globalThis.PointerEvent = class { constructor(t) { this.type = t; } };
@@ -129,7 +140,37 @@ const render = (url) => {
       h("div", { role: "menuitemradio", "data-testid": "model-switcher-gpt-6-pro" }, "最近更新"))));
   const header = h("header", {});
   body.append(header);
-  if (q) {
+  if (slider) {
+    const modeB = h("button", { "aria-haspopup": "menu", "aria-label": "当前模式：" + (st.codex ? "Codex" : "ChatGPT") }, st.codex ? "Codex" : "ChatGPT");
+    modeB.onclick = () => {
+      const rows = ["ChatGPT", "Codex"].map(n => h("div", { role: "menuitem" }, h("span", {}, n), h("span", {}, n === "Codex" ? "构建、调试和发布" : "创建、学习和探索")));
+      rows[0].onclick = () => { closeMenus(); if (!scenario.includes("codexstuck")) { st.codex = false; render(ORIGIN + "/"); } };
+      body.append(h("div", { role: "menu", "data-sim-menu": "" }, ...rows));
+    };
+    header.append(modeB);
+    const picker = h("button", { "aria-haspopup": "menu", "aria-label": "选择 ChatGPT 模型" }, h("span", {}, pickerText()));
+    const shown = () => { picker.children[0].text = pickerText(); };
+    picker.onclick = () => {
+      const rows = (st.codex ? ["GPT-6.2 Sol"] : ["6.3 Astra", "6.2 Sol"]).map(n => {
+        const r = h("div", { role: "menuitemradio" }, n);
+        r.onclick = () => { if (!st.codex) st.base = n; shown(); closeMenus(); };
+        return r;
+      });
+      const s = h("span", { role: "slider", "aria-valuemin": "0", "aria-valuemax": String(efforts().length - 1), "aria-valuenow": String(st.effort) });
+      s.onkey = (k) => {
+        st.effort = Math.max(0, Math.min(efforts().length - 1, st.effort + (k === "ArrowRight" ? 1 : k === "ArrowLeft" ? -1 : 0)));
+        s.attrs["aria-valuenow"] = String(st.effort);
+        shown();
+      };
+      body.append(h("div", { role: "menu", "data-sim-menu": "" }, ...rows, s));
+    };
+    header.append(picker);
+  }
+  if (slider && (!q || u.pathname !== "/" || st.codex)) {
+    // No 聊天 / 工作 switch here.
+  } else if (slider) {
+    header.append(h("div", { role: "group", "aria-label": "撰写器模式" }, h("button", { "aria-pressed": "true" }, "聊天"), h("button", { "aria-pressed": "false" }, "工作")));
+  } else if (q) {
     const chat = h("button", { "aria-pressed": String(st.mode === "chat") }, "聊天");
     const work = h("button", { "aria-pressed": String(st.mode === "work") }, "工作");
     const lab = h("span", { "data-model-selection-label": st.label });
@@ -163,6 +204,7 @@ const render = (url) => {
   };
   st.composer = composer;
   if (st.pill) showPill();
+  if (st.draft) composer.append(h("p", {}, st.draft));
   if (!st.noPlus) {
     const plus = h("button", { "aria-label": "添加文件等内容", "data-state": "closed" });
     plus.onclick = () => {
@@ -180,10 +222,20 @@ const render = (url) => {
   }
   const send = h("button", { "data-testid": "send-button" });
   send.onclick = () => {
+    if (slider && scenario.includes("dialog") && !st.confirmed && pickerText().endsWith("Pro")) {
+      const ok = h("button", {}, "知道了");
+      ok.onclick = () => { st.confirmed = true; dialog.remove(); send.onclick(); };
+      const dialog = h("div", { role: "dialog" }, h("h2", {}, "Pro 的使用额度消耗速度更快"), ok);
+      body.append(dialog);
+      if (scenario.includes("dialogempty")) { composer.children = []; st.draft = ""; }
+      return;
+    }
+    st.sentOn = slider ? pickerText() : "";
+    st.draft = "";
     st.withTool = !!composer.querySelector('[data-prompt-link-href*="deep_research"]');
     st.sent = composer.innerText.replace(/^深度研究\s*/, "").trim();
     st.readBack = (st.withTool ? st.echoPrefix : "") + st.sent;
-    st.conv = "6b13aaaa-0000-83e8-0000-000000000001";
+    st.conv = location.pathname.startsWith("/c/") ? location.pathname.slice(3) : "6b13aaaa-0000-83e8-0000-000000000001";
     st.origin = st.mode === "work" ? "tpp" : "";
     st.at = Date.now();
     location.pathname = "/c/" + st.conv;
@@ -209,6 +261,7 @@ globalThis.fetch = async (u) => {
     return resp({ conversation_origin: st.origin, default_model_slug: st.label, current_node: "n1",
       mapping: { n1: { parent: null, message: { id: "m1", author: { role: "user" }, content: { content_type: "text", parts: [st.readBack] }, create_time: st.at / 1000 } } } });
   }
+  if (slider && u.includes("/backend-api/models")) return resp({ models: [{ slug: "gpt-6-3-astra", title: "6.3 Astra" }, { slug: "gpt-6-2-sol", title: "6.2 Sol" }] });
   return { ok: false, status: 404, json: async () => ({}), body: null, clone() { return this; } };
 };
 const realSetTimeout = setTimeout;
@@ -219,8 +272,8 @@ const page = {
   waitForLoadState: async () => {},
   evaluate: async (fn, arg) => fn(arg),
   click: async (s) => { const e = document.querySelector(sel(s)); if (!e) throw new Error("no element " + s); e.click(); },
-  fill: async (s, text) => { const e = document.querySelector(sel(s)); e.children = []; e.text = ""; e.append(h("p", {}, text)); log.push("fill"); },
-  press: async () => {},
+  fill: async (s, text) => { const e = document.querySelector(sel(s)); e.children = []; e.text = ""; e.append(h("p", {}, text)); log.push("fill"); if (slider) st.draft = text; },
+  press: async (s, k) => { const e = document.querySelector(sel(s)); if (e && e.onkey) { log.push("key " + k + " on slider"); e.onkey(k); } },
   keyboard: {
     press: async (k) => { log.push("key " + k); if (k === "Escape") closeMenus(); else if (k === "Shift+Enter") insertAtEnd("\n"); },
     insertText: async (t) => { log.push("insertText " + t); insertAtEnd(t); },
@@ -234,4 +287,4 @@ try {
 } catch (e) {
   out = { thrown: String(e && e.stack || e) };
 }
-console.log(JSON.stringify({ out, mode: st.mode, label: st.label, pill: st.pill, sent: st.sent, withTool: !!st.withTool, log }));
+console.log(JSON.stringify({ out, mode: st.mode, label: st.label, pill: st.pill, sent: st.sent, withTool: !!st.withTool, sentOn: st.sentOn || "", picker: slider ? pickerText() : "", codex: st.codex, composer: st.composer.innerText, log }));
