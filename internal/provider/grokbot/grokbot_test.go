@@ -618,6 +618,43 @@ func TestReadQuotaFromSandUsageStatusAndCurrentPeriod(t *testing.T) {
 	}
 }
 
+// A word that only contains a known one, such as NOT_PAUSED, is not that state.
+func TestBoxStateTakesOnlyWordsItKnows(t *testing.T) {
+	for raw, want := range map[string]string{
+		"SANDBOX_RUN_STATE_RUNNING":      "running",
+		"ready":                          "running",
+		"active":                         "running",
+		"SANDBOX_RUN_STATE_STARTING":     "starting",
+		"booting":                        "starting",
+		"creating":                       "starting",
+		"resuming":                       "starting",
+		"SANDBOX_RUN_STATE_PAUSED":       "paused",
+		" Paused ":                       "paused",
+		"sleeping":                       "paused",
+		"suspended":                      "paused",
+		"hibernated":                     "paused",
+		"SANDBOX_RUN_STATE_STOPPED":      "stopped",
+		"off":                            "stopped",
+		"terminated":                     "stopped",
+		"SANDBOX_RUN_STATE_NOT_PAUSED":   "unknown",
+		"SANDBOX_RUN_STATE_NOT_RUNNING":  "unknown",
+		"SANDBOX_RUN_STATE_NOT_STARTING": "unknown",
+		"SANDBOX_RUN_STATE_NOT_STOPPED":  "unknown",
+		"SANDBOX_RUN_STATE_PAUSING":      "unknown", // neither running nor paused yet
+		"SANDBOX_RUN_STATE_STOPPING":     "unknown",
+		"offline_pending":                "unknown",
+		"SANDBOX_RUN_STATE_UNSPECIFIED":  "unknown",
+		"":                               "unknown",
+	} {
+		srv := providertest.Serve(t, func(providertest.Call) providertest.Answer {
+			return providertest.Answer{Body: map[string]any{"state": raw}}
+		})
+		if got, err := New(Options{Origin: srv.URL}).BoxState(context.Background(), key); err != nil || got.State != want {
+			t.Errorf("%q: state = %q, err = %v, want %q", raw, got.State, err, want)
+		}
+	}
+}
+
 func TestBoxStateReadOnly(t *testing.T) {
 	srv := providertest.Serve(t, func(c providertest.Call) providertest.Answer {
 		if c.Path == "/aiserver.v1.SandBoxService/GetSandBoxRunState" {
