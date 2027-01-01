@@ -1196,6 +1196,9 @@ The connector `club` (**让 Persona 助手使用 Ensemble** in Settings › Conn
 - `club_agent_read` returns each message whole by default; with `max_chars` it cuts each message and gives
   `next_offset`, and `message_id` + `offset` continue one message. `has_more_text` says something can be continued;
   `incomplete_at_source` says the source has not captured the whole message yet (read again later).
+- `club_agent_delivery_pickup` (a read, from *只读* up) finds the patches a Claude Duet background task posted, checks
+  each against the SHA-256 asked for and answers their content. It sends nothing and keeps nothing. See
+  [duet-delivery.md](duet-delivery.md).
 - The repository writes need *可代发* like a message. `club_agent_repo_bind` only mounts repositories the Claude GitHub
   App was granted; `club_agent_repo_authorize` also adds the missing ones on GitHub (only those). Either answers
   `needs_github` with the direct link and the repositories to tick when GitHub needs the user.

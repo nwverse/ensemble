@@ -612,6 +612,7 @@ func (a *Adapter) Capabilities() []provider.Capability {
 		provider.CapBrowserMachines,
 		provider.CapIdleTabs,
 		provider.CapRepos,
+		provider.CapDelivery,
 		provider.CapMCPRead,
 		provider.CapMCPSettings,
 		provider.CapMCPPair,

@@ -391,6 +391,8 @@ func (t *tools) call(ctx context.Context, p wire.ConnectorCallParams) (wire.Conn
 		return t.mcpList(ctx, p.Args)
 	case toolHandoffList:
 		return t.handoffList(ctx, p.Args)
+	case toolDeliveryPickup:
+		return t.deliveryPickup(ctx, p.Args)
 	case toolGHList:
 		return t.ghList(ctx, p.Args)
 	case toolGatewayStatus:

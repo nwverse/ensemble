@@ -87,7 +87,7 @@ func TestBuiltinsEffectiveCapabilities(t *testing.T) {
 			[]C{provider.CapMCPSettings, provider.CapUnread}),
 		// Claude Duet adds the login's other claude.ai entries (entry_siblings).
 		"claude_duet": slices.Concat([]C{provider.CapQuota}, browserAlways,
-			[]C{provider.CapRepos, provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread,
+			[]C{provider.CapRepos, provider.CapDelivery, provider.CapMCPRead, provider.CapMCPSettings, provider.CapMCPPair, provider.CapUnread,
 				provider.CapSiblings}),
 		// claude.ai's chats start on a chosen model; Cowork and Claude Code sessions also report the service's own
 		// unread and their permission prompts (pending actions).
