@@ -1,7 +1,7 @@
 // Only the standalone document loads this HTTP transport. Persona uses its guest.
 const standalone = {
   meta: () => fetch('/v1/web/meta'),
-  events: (space, headers) => fetch(`/v1/spaces/${encodeURIComponent(space)}/events`, {headers}),
+  events: (space, headers, signal) => fetch(`/v1/spaces/${encodeURIComponent(space)}/events`, {headers, signal}),
   rpc: (space, headers, method, params) => fetch(`/v1/spaces/${encodeURIComponent(space)}/rpc`, {
     method: 'POST', headers, body: JSON.stringify({method, params: params || {}})
   }),

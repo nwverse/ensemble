@@ -1,7 +1,8 @@
 // @ts-check
 /** @typedef {{sessionKey:string, accountId:string, provider:string, title:string, canSend:boolean}} Thread */
 /** @typedef {{sessionKey:string, createTimeMs:number, role:string, externalId:string, blocks:object[], local?:{status:string}}} Entry */
-/** @typedef {{messages: (thread:Thread)=>Promise<Entry[]>, send:(thread:Thread,text:string,clientId:string,model?:string)=>Promise<unknown>}} TimelineAdapter */
+/** @typedef {{entries:Entry[], next:string}} Page */
+/** @typedef {{page: (thread:Thread,cursor?:string)=>Promise<Page>, messages: (thread:Thread)=>Promise<Entry[]>, send:(thread:Thread,text:string,clientId:string,model?:string)=>Promise<unknown>}} TimelineAdapter */
 
 /**
  * Standalone and companion share the space-scoped RPC contract.
@@ -10,12 +11,17 @@
  */
 function createTimelineAdapter(rpc) {
   return {
-    async messages(thread) {
-      const page = await rpc('agentsrc.messages', {session_key: thread.sessionKey, limit: 60}, {'X-Ensemble-View': 'open'});
+    // One page, oldest first; next asks for the one before it, '' at the start of the conversation.
+    async page(thread, cursor = '') {
+      const page = await rpc('agentsrc.messages', {session_key: thread.sessionKey, limit: 60, ...(cursor && {cursor})}, {'X-Ensemble-View': 'open'});
       if (page.session && (page.session.sessionKey !== thread.sessionKey || page.session.accountId !== thread.accountId)) {
         throw new Error('Unexpected conversation');
       }
-      return (page.messages || []).filter(/** @param {Entry} entry */ entry => entry.sessionKey === thread.sessionKey);
+      const entries = (page.messages || []).filter(/** @param {Entry} entry */ entry => entry.sessionKey === thread.sessionKey);
+      return {entries, next: page.nextCursor || ''};
+    },
+    async messages(thread) {
+      return (await this.page(thread)).entries;
     },
     async send(thread, text, clientId, model) {
       if (!thread.canSend) throw new Error('Read only');

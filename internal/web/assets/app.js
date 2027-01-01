@@ -9,8 +9,12 @@
       group: '新建群聊', create: '创建', groupName: '群聊名称', back: '‹ 会话列表', all: '全部账号',
       explain: '选 2–32 个可写会话。仅显示群内提案和回执，确认后仍需手动发送给单个成员。',
       propose: '提案', approve: '确认', revoke: '撤销', send: '发送', groupTitle: '群聊', reload: '刷新', denied: '无法访问会话，请重新打开或检查授权。',
-      target: '选择一个回复对象', empty: '没有会话', blank: '暂无消息', unknown: '未知', synced: '已同步',
-      offline: '加载失败，请重试', retry: '重新连接', reset: '额度重置', elapsed: '已过', stale: '读数过期',
+      target: '选择一个回复对象', empty: '没有会话', blank: '暂无消息', loading: '正在读取…', earlier: '更早的消息',
+      sendingMark: '发送中…', waiting: '等待回复…', noAccounts: '还没有账号。先在这台主机上接入一个，再点「刷新」。',
+      signedOut: '已掉登录', humanCheck: '需要人工验证', accountDown: '连接出错', paused: '已暂停', quotaOut: '额度用完',
+      signedOutHint: '重新登录前发不出消息，可以先看历史。', humanCheckHint: '请到这个账号的网页完成验证，再回来发送。', accountDownHint: '消息可能发不出去，正在等它恢复。', pausedHint: '恢复这个账号后才能发送。', quotaOutHint: '可以换一个账号，或等额度恢复。',
+      notSent: '没有发出，内容已放回输入框。', tooFast: '发送太频繁或额度用完', localNames: {pending:'发送中…', claimed:'发送中…', unconfirmed:'还没确认送达', failed:'没有发出'}, serviceDown: '对方服务出错', unknown: '未知', synced: '已同步',
+      offline: '加载失败，请重试', retry: '重新连接', reconnecting: '连接断了，正在自动重连…', reset: '额度重置', elapsed: '已过', stale: '读数过期',
       history: '近 30 天趋势暂无数据', preview: '拖入账号或会话预览授权', scope: '此会话 · 6 小时 · 最多 10 轮 · 允许后台执行',
       follow: '需要先在账号页启用跟随模式',
       brandSub: '个人 Agent 统一对话中枢',
@@ -36,9 +40,9 @@
       fieldFirstPrompt: '首条任务指令',
       btnCancel: '取消',
       btnLaunchTask: '立即发起',
-      authTitle: '输入访问令牌（Bearer Token）',
-      authDesc: '当前 Standalone 服务启用了令牌鉴权（-tokens）。请输入 read / write / admin 令牌以连接本地工作台。',
-      btnConnect: '连接工作台',
+      authTitle: '登录 Ensemble',
+      authDesc: '粘贴访问令牌。它在启动 Ensemble 时指定的令牌文件里。', tokenWrong: '令牌不对，请核对后再试。',
+      btnConnect: '登录',
       localKeyTitle: '需要本次启动的本地密钥',
       localKeyDesc: '未配置 -tokens 的 Web 工作台只接受本次启动的一次性本地密钥。请打开 serve 启动日志里 url= 后带 ?key= 的地址，或把其中的密钥粘贴到这里。',
       kpiAgents: '账号',
@@ -62,7 +66,7 @@
       openSessionsBtn: '进入对话流',
       grantLeaseBtn: '签发 6h/10轮 FollowLease',
       revokeLeaseBtn: '撤销租约',
-      quotaExhaustedGuard: '发送前额度门禁已拦截：该账号配额已耗尽（QUOTA_EXHAUSTED），请等待重置或切换其他个人 Agent。',
+      quotaExhaustedGuard: '没有发出：这个账号的额度用完了。内容已放回输入框。',
       searchPlaceholder: '跨所有个人 Agent 搜索消息与任务…',
       composerPlaceholder: '直接向当前个人 Agent 发消息或下达下一步指令…',
       connBrowser: '浏览器驱动',
@@ -84,8 +88,12 @@
       group: 'New group', create: 'Create', groupName: 'Group name', back: '‹ Conversations', all: 'All accounts',
       explain: 'Choose 2–32 writable chats. Only proposals and receipts appear here. Approve, then send to one recipient.',
       propose: 'Propose', approve: 'Approve', revoke: 'Revoke', send: 'Send', groupTitle: 'Group', reload: 'Refresh', denied: 'Access unavailable. Reopen the page or check authorization.',
-      target: 'Choose one recipient', empty: 'No conversations', blank: 'No messages yet', unknown: 'Unknown', synced: 'Synced',
-      offline: 'Unable to load', retry: 'Reconnect', reset: 'Quota resets', elapsed: 'Past', stale: 'Stale reading',
+      target: 'Choose one recipient', empty: 'No conversations', blank: 'No messages yet', loading: 'Loading…', earlier: 'Earlier messages',
+      sendingMark: 'Sending…', waiting: 'Waiting for the reply…', noAccounts: 'No accounts yet. Connect one on the host, then press Refresh.',
+      signedOut: 'Signed out', humanCheck: 'Needs a human check', accountDown: 'Connection error', paused: 'Paused', quotaOut: 'Out of quota',
+      signedOutHint: 'Nothing can be sent until it is signed in again. You can still read.', humanCheckHint: 'Finish the check on the account\'s own page, then send.', accountDownHint: 'A message may not go through until it recovers.', pausedHint: 'Resume this account to send.', quotaOutHint: 'Use another account, or wait for the reset.',
+      notSent: 'Not sent. Your text is back in the box.', tooFast: 'Sent too often, or out of quota', localNames: {pending:'Sending…', claimed:'Sending…', unconfirmed:'Delivery not confirmed', failed:'Not sent'}, serviceDown: 'The service had an error', unknown: 'Unknown', synced: 'Synced',
+      offline: 'Unable to load', retry: 'Reconnect', reconnecting: 'Connection lost. Reconnecting…', reset: 'Quota resets', elapsed: 'Past', stale: 'Stale reading',
       history: '30-day trends unavailable', preview: 'Drop an account or chat to review access', scope: 'This chat · 6 hours · up to 10 turns · background allowed',
       follow: 'Enable Follow on the account first',
       brandSub: 'Unified Personal Agent Hub',
@@ -111,9 +119,9 @@
       fieldFirstPrompt: 'Initial Prompt',
       btnCancel: 'Cancel',
       btnLaunchTask: 'Launch Task',
-      authTitle: 'Enter Bearer Token',
-      authDesc: 'This standalone server requires a Bearer token (-tokens). Enter a read, write, or admin token.',
-      btnConnect: 'Connect Hub',
+      authTitle: 'Sign in to Ensemble',
+      authDesc: 'Paste an access token. It is in the tokens file Ensemble was started with.', tokenWrong: 'That token is not right. Check it and try again.',
+      btnConnect: 'Sign in',
       localKeyTitle: 'Local key required',
       localKeyDesc: 'Without -tokens, this Web Hub only accepts the one-time local key of the current start. Open the url=…?key=… address from serve\'s startup log, or paste its key here.',
       kpiAgents: 'Agents',
@@ -137,7 +145,7 @@
       openSessionsBtn: 'Open Threads',
       grantLeaseBtn: 'Grant 6h/10-Turn Lease',
       revokeLeaseBtn: 'Revoke Lease',
-      quotaExhaustedGuard: 'Blocked by Quota Pre-check (QUOTA_EXHAUSTED): allowance is 0%. Wait for reset or switch agents.',
+      quotaExhaustedGuard: 'Not sent: this account is out of quota. Your text is back in the box.',
       searchPlaceholder: 'Search messages & tasks across all agents…',
       composerPlaceholder: 'Reply or dispatch a follow-up instruction to this personal agent…',
       connBrowser: 'Browser Tab',
@@ -203,6 +211,7 @@
     refreshId++;
     rooms = [];
     resetSelection(null);
+    drafts.clear();
     Object.assign(state, {sessions: [], accounts: [], providers: [], selectedAccount: null,
       searchHits: null, searchQuery: '', optionsBySession: {}, liveBySession: {}, leasesByAccount: {}});
     byId('group-picker').close();
@@ -234,6 +243,10 @@
   let refreshId = 0;
   let selection = 0;
   let sending = false;
+  let outgoing = null; // the message on its way: {clientId, text}, shown until the conversation has it
+  let awaited = null;  // where a reply is expected: {key, after}, after the message that was last before
+  let loaded = '';     // '' while a conversation is read for the first time, then 'yes' or 'failed'
+  let earlier = '';    // the cursor of the messages before the first one shown
 
   function members(group) {
     return group.threads.map(ref => state.sessions.find(s =>
@@ -250,7 +263,13 @@
       : state.sessions.find(s => s.sessionKey === state.selectedSessionKey);
   }
 
+  // What is typed stays with its conversation while another one is open.
+  const drafts = new Map();
+  const draftKey = () => room ? 'group:' + room.group_id : state.selectedSessionKey;
+
   function resetSelection(key, group = null) {
+    const left = draftKey();
+    if (left) drafts.set(left, byId('composer-input').value);
     selection++;
     revision++;
     state.selectedSessionKey = key;
@@ -260,7 +279,10 @@
     room = group;
     recipient = '';
     sending = false;
-    byId('composer-input').value = '';
+    outgoing = null;
+    loaded = '';
+    earlier = '';
+    byId('composer-input').value = drafts.get(draftKey()) || '';
     byId('composer-alert').classList.add('hidden');
     byId('message-stream').replaceChildren();
     desktop.sync(state);
@@ -438,6 +460,28 @@
     return Boolean(live && (live.running || live.composing));
   }
 
+  // What keeps an account from answering, in a few words: {label, hint, tone}; null when nothing does.
+  function accountTrouble(acct) {
+    if (!acct) return null;
+    if (acct.status === 'error') {
+      const name = {AUTH_FAILED:'signedOut', HUMAN_CHECK:'humanCheck'}[acct.lastError] || 'accountDown';
+      return {label:t(name), hint:t(name + 'Hint'), tone:'error'};
+    }
+    if (acct.status === 'paused') return {label:t('paused'), hint:t('pausedHint'), tone:'muted'};
+    if (acct.quota?.state === 'exhausted') {
+      const back = acct.quota.resetsAt > Date.now() ? ' · ' + resetIn(acct.quota.resetsAt) : '';
+      return {label:t('quotaOut') + back, hint:t('quotaOutHint'), tone:'warn'};
+    }
+    return null;
+  }
+
+  function sendError(err) {
+    const code = err.reason || err.code;
+    if (code === 'QUOTA_EXHAUSTED') return t('quotaExhaustedGuard');
+    const why = {AUTH_FAILED:'signedOut', NOT_PAIRED:'signedOut', HUMAN_CHECK:'humanCheck', RATE_LIMITED:'tooFast', UPSTREAM_ERROR:'serviceDown', UPSTREAM_UNAVAILABLE:'serviceDown'}[code];
+    return t('notSent') + ' ' + (why ? t(why) : err.message);
+  }
+
   function activeLeaseForSession(sessionKey, accountId) {
     const list = state.leasesByAccount[accountId] || [];
     return list.find((l) => l.sessionKey === sessionKey && l.status === 'active' && l.expiresAt > Date.now()) || null;
@@ -485,6 +529,9 @@
     }
     desktop.sync(state);
     renderAll();
+    // The messages do not wait for the live state, which asks every conversation's service.
+    const reading = room || state.selectedSessionKey
+      ? loadMessages(state.selectedSessionKey, false).then(() => { if (id === refreshId) renderStage(); }) : null;
     const liveMap = Object.create(null);
     const leases = Object.create(null);
 
@@ -507,20 +554,57 @@
     if (id !== refreshId) return;
     state.liveBySession = liveMap;
     state.leasesByAccount = leases;
-    if (room || state.selectedSessionKey) await loadMessages(state.selectedSessionKey, false);
     renderAll();
+    await reading;
+  }
+
+  // The newest page, after the earlier ones already on screen when the two still join.
+  function joinPage(page, thread) {
+    const entries = page.entries.map(entry => ({...entry, thread}));
+    const at = entries.length ? state.messages.findIndex(m => m.externalId && m.externalId === entries[0].externalId) : -1;
+    if (at > 0) return state.messages.slice(0, at).concat(entries);
+    earlier = page.next;
+    return entries;
+  }
+
+  async function loadEarlier() {
+    const thread = targetThread();
+    const id = selection;
+    const button = byId('load-earlier');
+    if (!thread || !earlier || button?.disabled) return;
+    if (button) button.disabled = true;
+    try {
+      const page = await adapter.page(thread, earlier);
+      if (id !== selection) return;
+      const known = new Set(state.messages.map(m => m.externalId).filter(Boolean));
+      state.messages = page.entries.filter(m => !known.has(m.externalId)).map(entry => ({...entry, thread})).concat(state.messages);
+      earlier = page.next;
+      // What was being read stays where it was.
+      const stream = byId('message-stream');
+      const fromEnd = stream.scrollHeight - stream.scrollTop;
+      renderStage();
+      stream.scrollTop = stream.scrollHeight - fromEnd;
+    } catch (_) {
+      if (id !== selection) return;
+      if (button) button.disabled = false;
+      showRecovery();
+    }
   }
 
   async function loadMessages(sessionKey, markReadIfUnread) {
     const id = ++revision;
     const threads = [targetThread()].filter(Boolean);
     try {
-      const entries = room ? await groups.entries(room) : await readTimeline(adapter, threads);
+      const entries = room ? await groups.entries(room) : threads.length ? await adapter.page(threads[0]) : [];
       if (id !== revision) return;
-      state.messages = entries;
+      state.messages = Array.isArray(entries) ? entries : joinPage(entries, threads[0]);
+      loaded = 'yes';
       if (byId('sse-indicator').classList.contains('online')) byId('recovery').classList.add('hidden');
     } catch (error) {
-      if (id === revision) showRecovery();
+      if (id === revision) {
+        loaded = loaded || 'failed';
+        showRecovery();
+      }
       return;
     }
     if (room) return;
@@ -612,6 +696,7 @@
         ? `Follow · ${leases[0].remainingTurns}/${leases[0].maxTurns}`
         : (t('controlNames')[ctrl] || ctrl);
       const activeCls = state.selectedAccount === a.accountId ? 'active' : '';
+      const trouble = accountTrouble(a);
       const statusCls = a.status === 'paused' ? 'paused' : (a.status === 'error' ? 'error' : '');
 
       let quotaHTML = '';
@@ -645,8 +730,9 @@
                 ${unread > 0 ? `<span class="acct-unread-pill">${unread}</span>` : ''}
               </div>
               <div class="acct-sub-row">
-                <span class="gate-chip ${escapeHTML(ctrl)}">${escapeHTML(ctrlText)}</span>
-                <span>· ${a.sessionCount || 0} ${state.lang === 'zh' ? '会话' : 'chats'}</span>
+                ${trouble ? `<span class="trouble ${trouble.tone}">${escapeHTML(trouble.label)}</span>`
+                  : `<span class="gate-chip ${escapeHTML(ctrl)}">${escapeHTML(ctrlText)}</span>`}
+                ${trouble ? '' : `<span>· ${a.sessionCount || 0} ${state.lang === 'zh' ? '会话' : 'chats'}</span>`}
               </div>
             </div>
           </div>
@@ -699,7 +785,7 @@
     const picker = byId('account-picker');
     picker.setAttribute('aria-label', t('agentsHeader'));
     picker.innerHTML = '<option value="">' + t('all') + '</option>' + state.accounts.map(a =>
-      '<option value="' + escapeHTML(a.accountId) + '">' + escapeHTML(accountName(a)) + '</option>').join('');
+      '<option value="' + escapeHTML(a.accountId) + '">' + escapeHTML([accountName(a), accountTrouble(a)?.label].filter(Boolean).join(' · ')) + '</option>').join('');
     picker.value = state.selectedAccount || '';
     byId('rooms').replaceChildren();
     if (!state.selectedAccount && !state.searchHits && state.sessionFilter === 'all') {
@@ -740,6 +826,7 @@
 
     const markup = list.map((s) => {
       const acct = acctMap[s.accountId];
+      const trouble = accountTrouble(acct);
       const needs = sessionNeedsYou(s);
       const running = sessionRunning(s);
       const lease = activeLeaseForSession(s.sessionKey, s.accountId);
@@ -763,6 +850,7 @@
           <div class="sess-preview">${escapeHTML(stripMarkdown(s.previewText || ''))}</div>
           <div class="sess-badges">
             ${needs ? `<span class="badge badge-needs"><span class="pulse-dot"></span>${escapeHTML(t('needsYouBadge'))}</span>` : ''}
+            ${trouble ? `<span class="trouble ${trouble.tone}">${escapeHTML(trouble.label)}</span>` : ''}
             ${running ? `<span class="badge badge-running"><span class="pulse-dot"></span>${escapeHTML(t('runningBadge'))}</span>` : ''}
             ${lease ? `<span class="badge badge-lease">FollowLease · ${lease.remainingTurns}/${lease.maxTurns}</span>` : ''}
           </div>
@@ -772,7 +860,7 @@
     if (list.length && container.lastMarkup === markup) return;
     container.lastMarkup = markup;
     container.innerHTML = markup;
-    if (!list.length) container.textContent = t('empty');
+    if (!list.length) container.textContent = t(state.accounts.length ? 'empty' : 'noAccounts');
     container.querySelectorAll('.sess-item').forEach((el) => {
       el.ondragstart = event => event.dataTransfer.setData('application/x-ensemble-chat', el.dataset.sessionKey);
       el.onclick = () => selectSession(el.dataset.sessionKey, true);
@@ -870,7 +958,7 @@
       });
     }
     byId('btn-send').disabled = sending || !target?.canSend || !acct;
-    byId('composer-input').disabled = sending || !target?.canSend || !acct;
+    byId('composer-input').disabled = (sending && !!room) || !target?.canSend || !acct;
     picker.disabled = sending;
 
     // Render messages
@@ -907,7 +995,8 @@
       const actions = actionable ? [task.status === 'approved' ? 'send' : 'approve', 'revoke'] : [];
       const controls = actionable ? `<div class="task-actions"><span>${stamp(task.expires_at)}</span>
         ${actions.map(action => `<button type="button" class="btn btn-secondary" data-task="${index}" data-action="${action}">${t(action)}</button>`).join('')}</div>` : '';
-      const localStatus = ' · ' + escapeHTML(m.local?.status || t('synced'));
+      // Only what is not simply there is worth a word.
+      const localStatus = m.local?.status && m.local.status !== 'sent' ? ' · ' + escapeHTML(t('localNames')[m.local.status] || m.local.status) : '';
       return `
         <div class="msg-row ${isUser ? 'user' : 'assistant'}">
           <div class="msg-avatar">${avatarInner}</div>
@@ -923,12 +1012,33 @@
       `;
     }).join('');
 
-    const liveBanner = (live.running || live.composing)
-      ? `<div class="live-banner"><span class="pulse-dot"></span>${escapeHTML(accountName(acct))} · ${escapeHTML(live.composing ? t('composingBadge') : t('runningBadge'))}</div>`
+    const last = state.messages[state.messages.length - 1];
+    if (awaited?.key === sess.sessionKey && last && (last.local?.status === 'failed' || (last.role !== 'user' && last.externalId !== awaited.after))) awaited = null;
+    const waiting = !room && awaited?.key === sess.sessionKey;
+    const liveBanner = (live.running || live.composing || waiting)
+      ? `<div class="live-banner"><span class="pulse-dot"></span>${escapeHTML(accountName(acct))} · ${escapeHTML(t(live.composing ? 'composingBadge' : live.running ? 'runningBadge' : 'waiting'))}</div>`
       : '';
+    // What was just sent shows at once, until the conversation itself has it.
+    const going = outgoing && !state.messages.some(m => m.local?.clientId === outgoing.clientId) ? `
+        <div class="msg-row user outgoing">
+          <div class="msg-avatar">YOU</div>
+          <div class="msg-card">
+            <div class="msg-meta"><span class="msg-author">${escapeHTML(t('youAuthor'))}</span><span>${escapeHTML(t('sendingMark'))}</span></div>
+            <div class="msg-text">${formatInlineCode(outgoing.text)}</div>
+          </div>
+        </div>` : '';
+    const more = earlier && !room ? `<button id="load-earlier" type="button" class="btn btn-secondary">${escapeHTML(t('earlier'))}</button>` : '';
+    const note = loaded === 'yes' ? 'blank' : loaded ? 'offline' : 'loading';
+    const markup = more + msgHTML + going + liveBanner || '<p class="muted-note">' + t(note) + '</p>';
 
     const follow = !stream.childElementCount || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 40;
-    stream.innerHTML = msgHTML + liveBanner || '<p class="muted-note">' + t('blank') + '</p>';
+    // The same words are not drawn again: that would drop a selection and cost time in a long conversation.
+    if (stream.lastMarkup !== markup || !stream.childElementCount || stream.querySelector('[data-task]')) {
+      stream.innerHTML = markup;
+      stream.lastMarkup = markup;
+      const button = byId('load-earlier');
+      if (button) button.onclick = loadEarlier;
+    }
     for (const button of stream.querySelectorAll('[data-task]')) {
       const {task} = state.messages[Number(button.dataset.task)];
       const current = selection;
@@ -949,7 +1059,17 @@
         }
       };
     }
-    if (follow) stream.scrollTop = stream.scrollHeight;
+    if (follow || going) stream.scrollTop = stream.scrollHeight;
+
+    const trouble = accountTrouble(acct);
+    const notice = byId('account-notice');
+    notice.className = 'account-notice ' + (trouble ? trouble.tone : 'hidden');
+    notice.replaceChildren();
+    if (trouble) {
+      const name = document.createElement('strong');
+      name.textContent = trouble.label;
+      notice.append(name, ' ' + trouble.hint);
+    }
 
     // Needs You Decision Bar
     const opts = room ? [] : state.optionsBySession[sess.sessionKey] || [];
@@ -991,12 +1111,6 @@
       modelWrap.classList.add('hidden');
     }
 
-    const alertBox = document.getElementById('composer-alert');
-    if (alertBox.textContent === t('quotaExhaustedGuard')) alertBox.classList.add('hidden');
-    if (qState === 'exhausted') {
-      alertBox.textContent = t('quotaExhaustedGuard');
-      alertBox.classList.remove('hidden');
-    }
   }
 
   function stamp(ms) {
@@ -1042,6 +1156,7 @@
 
     const grid = document.getElementById('fleet-cards-grid');
     grid.innerHTML = state.accounts.map((a) => {
+      const trouble = accountTrouble(a);
       const buckets = (a.quota && a.quota.buckets) || [];
       const leases = state.leasesByAccount[a.accountId] || [];
       const ctrl = a.assistantControl || 'off';
@@ -1095,7 +1210,7 @@
             </div>
             <button class="btn btn-secondary btn-open-acct" data-acct="${escapeHTML(a.accountId)}" type="button">${escapeHTML(t('openSessionsBtn'))}</button>
           </div>
-          <div class="fleet-card-sub">${escapeHTML(a.status || t('unknown'))} · ${stamp(a.lastSyncedAt)} · ${t('reset')} / ${stamp(a.quota?.checkedAt)}</div>
+          <div class="fleet-card-sub">${trouble ? `<span class="trouble ${trouble.tone}">${escapeHTML(trouble.label)}</span>` : escapeHTML(a.status || t('unknown'))} · ${stamp(a.lastSyncedAt)} · ${t('reset')} / ${stamp(a.quota?.checkedAt)}</div>
           ${models ? `<div class="fleet-card-sub">Models: <strong>${escapeHTML(models)}</strong></div>` : ''}
           ${bucketsHTML}
           ${leaseHTML}
@@ -1173,19 +1288,39 @@
     alertBox.classList.add('hidden');
 
     sending = true;
+    const typed = overrideText == null;
+    const from = draftKey();
+    const after = state.messages[state.messages.length - 1]?.externalId;
+    if (!room) outgoing = {clientId: state.pendingClientId, text};
+    if (typed && !room) input.value = '';
     renderStage();
     try {
       if (room) await groups.propose(room, sess, text, state.pendingClientId);
       else await adapter.send(sess, text, state.pendingClientId, model);
+      if (!room) awaited = {key: sess.sessionKey, after};
       if (selection !== id) return;
-      if (room) recipient = '';
       state.pendingClientId = null;
-      if (overrideText == null) input.value = '';
+      if (room) {
+        recipient = '';
+        if (typed) input.value = '';
+        await refreshAll().catch(showRecovery);
+        return;
+      }
       state.liveBySession[sess.sessionKey] = { supported: true, running: false, composing: false, waitingForUser: false };
-      await refreshAll().catch(showRecovery);
-    } catch (err) {
+      await loadMessages(sess.sessionKey, false);
       if (selection !== id) return;
-      alertBox.textContent = err.reason === 'QUOTA_EXHAUSTED' ? t('quotaExhaustedGuard') : err.message;
+      outgoing = null;
+      void refreshAll().catch(showRecovery);
+    } catch (err) {
+      // The text goes back to where it was typed, also when another conversation is open by now.
+      const back = later => later && later !== text ? text + '\n' + later : text;
+      if (selection !== id) {
+        if (typed) drafts.set(from, back(drafts.get(from)));
+        return;
+      }
+      outgoing = null;
+      if (typed) input.value = back(input.value);
+      alertBox.textContent = room ? err.message : sendError(err);
       alertBox.classList.remove('hidden');
     } finally {
       if (selection === id) {
@@ -1332,53 +1467,92 @@
     modal.querySelector('h3').setAttribute('data-i18n', state.localKey ? 'localKeyTitle' : 'authTitle');
     modal.querySelector('p.muted-note').setAttribute('data-i18n', state.localKey ? 'localKeyDesc' : 'authDesc');
     renderI18nStatic();
+    byId('recovery').classList.add('hidden'); // nothing failed: it only needs a sign-in
     modal.classList.remove('hidden');
   }
 
+  let feed = null; // {abort, wake} of the event stream's loop
+
+  // One refresh at a time, and one more when something changed meanwhile.
+  let catching = 0;
+  async function catchUp() {
+    if (catching) return void (catching = 2);
+    do {
+      catching = 1;
+      await refreshAll().catch(showRecovery);
+    } while (catching === 2);
+    catching = 0;
+  }
+
+  // Keeps the event stream open. When it drops, the page tries again by itself, sooner once the network or the tab is
+  // back, and catches up. Nothing is reloaded, so what was typed stays.
   async function connectEventStream() {
-    try {
-      const resp = await standalone.events(state.space, headers());
-      if (!resp.ok || !resp.body) throw new Error(t('offline'));
-      document.getElementById('sse-indicator').classList.add('online');
-      renderI18nStatic();
-      const reader = resp.body.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf('\n\n')) >= 0) {
-          const chunk = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          if (chunk.includes('event: agentsrc.updated')) {
-            await refreshAll().catch(showRecovery);
+    feed?.abort();
+    const mine = feed = {abort() {}, wake() {}};
+    for (let wait = 1000, first = true; mine === feed; first = false) {
+      const control = new AbortController();
+      mine.abort = () => control.abort();
+      // The server pings every 25 seconds: a silent stream is a dead one.
+      let silence = setTimeout(mine.abort, 60000);
+      try {
+        if (!first) await refreshAll();
+        const resp = await standalone.events(state.space, headers(), control.signal);
+        if (!resp.ok || !resp.body) throw new Error(t('offline'));
+        if (mine !== feed) return control.abort();
+        byId('sse-indicator').classList.add('online');
+        byId('recovery').classList.add('hidden');
+        renderI18nStatic();
+        wait = 1000;
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          clearTimeout(silence);
+          silence = setTimeout(mine.abort, 60000);
+          buf += dec.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n\n')) >= 0) {
+            const chunk = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            if (chunk.includes('event: agentsrc.updated')) void catchUp();
           }
         }
+      } catch (err) {
+        if (err.code === 'unauthorized' && mine === feed) feed = null; // signing in starts a new one
+      } finally {
+        clearTimeout(silence);
       }
-    } catch (_) {
-      // A dropped connection and EOF share the same retry path.
-    } finally {
+      if (mine !== feed) return;
       byId('sse-indicator').classList.remove('online');
       byId('sse-label').textContent = t('offline');
       showRecovery();
+      await new Promise(done => { mine.wake = done; setTimeout(done, wait); });
+      wait = Math.min(wait * 2, 15000);
     }
   }
 
   function showRecovery() {
-    if (!locked) byId('recovery').classList.remove('hidden');
+    if (locked) return;
+    const note = byId('recovery').firstElementChild;
+    note.setAttribute('data-i18n', feed && !byId('sse-indicator').classList.contains('online') ? 'reconnecting' : 'offline');
+    note.textContent = t(note.getAttribute('data-i18n'));
+    byId('recovery').classList.remove('hidden');
   }
 
   function bindEvents() {
     byId('reload-groups').onclick = () => refreshAll().catch(showRecovery);
     byId('retry').onclick = async () => {
-      if (!byId('sse-indicator').classList.contains('online')) {
-        window.location.reload();
-        return;
-      }
+      if (feed && !byId('sse-indicator').classList.contains('online')) return feed.wake();
+      if (!feed && !companion) return window.location.reload(); // the page never got as far as its data
       await refreshAll().catch(showRecovery);
     };
+    if (!companion) {
+      window.addEventListener('offline', () => feed?.abort());
+      window.addEventListener('online', () => feed?.wake());
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) feed?.wake(); });
+    }
     byId('back-list').onclick = () => byId('view-hub').classList.remove('reading');
     byId('account-picker').onchange = event => pickAccount(event.target.value || null);
     byId('composer-model-select').onchange = event => {
@@ -1589,7 +1763,7 @@
         connectEventStream();
       } catch (err) {
         const authErr = document.getElementById('auth-error');
-        authErr.textContent = err.message;
+        authErr.textContent = err.code === 'unauthorized' ? t('tokenWrong') : err.message;
         authErr.classList.remove('hidden');
       }
     });
@@ -1677,7 +1851,7 @@
         }
       }
       connectEventStream();
-    } catch (_) { showRecovery(); }
+    } catch (err) { if (err.code !== 'unauthorized') showRecovery(); }
   }
 
   init();
