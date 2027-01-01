@@ -353,23 +353,34 @@ func TestShownCards(t *testing.T) {
 		t.Fatal("key")
 	}
 	k := shownKey("t", nil)
-	if s.take(k, a, now) != nil {
-		t.Fatal("nothing was shown: nothing to compare")
+	take := func(d [32]byte, at time.Time) bool {
+		_, err := s.take(k, d, at)
+		if err != nil && (!strings.Contains(err.Error(), "没有发送") || !strings.Contains(err.Error(), showAgain)) {
+			t.Errorf("refusal: %v", err)
+		}
+		return err == nil
+	}
+	if take(a, now) {
+		t.Fatal("nothing was shown")
 	}
 	// Two cards of the same call that say different things: which one was allowed is not known.
 	s.show(k, a, "", now)
 	s.show(k, b, "", now)
-	if s.take(k, b, now) == nil {
+	if take(b, now) || take(b, now) {
 		t.Fatal("two different cards")
 	}
 	s.show(k, b, "", now)
 	s.show(k, b, "", now)
-	if s.take(k, b, now) != nil || s.take(k, b, now) != nil || len(s.m) != 0 {
+	if !take(b, now) || !take(b, now) || take(b, now) || len(s.m) != 0 {
 		t.Fatal("two equal cards")
 	}
-	s.show(k, a, "", now)
-	if s.take(k, b, now.Add(shownCardTTL+time.Second)) != nil {
+	s.show(k, b, "", now)
+	if take(b, now.Add(shownCardTTL+time.Second)) {
 		t.Fatal("an old card still counts")
+	}
+	s.show(k, b, "", now)
+	if !take(b, now.Add(shownCardTTL)) {
+		t.Fatal("the limit itself")
 	}
 	// The verify tag: one for the cards waiting, used up by one launch.
 	n := 0
@@ -378,8 +389,11 @@ func TestShownCards(t *testing.T) {
 		t.Fatal("tag")
 	}
 	s.show(k, a, "tag1", now)
-	if s.tagFor(k, now, fresh) != "tag1" || s.tagShown(k, now) != "tag1" || s.take(k, a, now) != nil || s.tagShown(k, now) != "" || s.tagFor(k, now, fresh) != "tag2" {
+	if s.tagFor(k, now, fresh) != "tag1" {
 		t.Fatal("tag reuse")
+	}
+	if tag, err := s.take(k, a, now); err != nil || tag != "tag1" || take(a, now) || s.tagFor(k, now, fresh) != "tag2" {
+		t.Fatalf("tag %q %v", tag, err)
 	}
 }
 

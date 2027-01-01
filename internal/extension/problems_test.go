@@ -160,6 +160,11 @@ func (g *geminiHub) surface(t *testing.T, id string) surface {
 func (g *geminiHub) send(t *testing.T, key string) string {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"session_key": key, "text": "继续"})
+	var card wire.ConnectorDescribeResult
+	if err := g.h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: toolSend, Args: raw,
+		OriginDeviceID: attendedOrigin}, &card); err != nil {
+		return "error: " + err.Error()
+	}
 	var res wire.ConnectorCallResult
 	if err := g.h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: toolSend, Args: raw,
 		RequestID: "req-" + g.mode + time.Now().String(), OriginDeviceID: attendedOrigin}, &res); err != nil {

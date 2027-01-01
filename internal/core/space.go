@@ -75,6 +75,8 @@ type Space struct {
 	audits            []AuditEntry
 
 	unread unreadClears // guarded by mu
+
+	startReceiptsMu sync.Mutex // guards the start receipts (start_receipts.go)
 }
 
 func newSpace(name string, c *Club, st store.Store, v vault.Vault) *Space {

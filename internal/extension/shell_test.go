@@ -256,7 +256,7 @@ func TestAssistantTools(t *testing.T) {
 	do := func(name string, args any) (string, error) {
 		raw, _ := json.Marshal(args)
 		var res wire.ConnectorCallResult
-		err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-1",
+		err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: name, Args: raw, RequestID: "req-" + name + string(raw),
 			OriginDeviceID: attendedOrigin}, &res)
 		return res.Text, err
 	}
@@ -318,6 +318,9 @@ func TestAssistantTools(t *testing.T) {
 	}
 	if d, err := describe(toolStart, map[string]any{"account_id": id, "text": "x"}); err != nil || !strings.Contains(d.Action.Name, "新开会话") || d.Summary != "x" {
 		t.Fatalf("start: %+v %v", d, err)
+	}
+	if _, err := describe(toolStart, map[string]any{"account_id": id, "text": "new task", "title": "派活"}); err != nil {
+		t.Fatal(err)
 	}
 	if out, err := do(toolStart, map[string]any{"account_id": id, "text": "new task", "title": "派活"}); err != nil || !strings.Contains(out, "已新开会话") || !strings.Contains(out, `"title":"派活"`) {
 		t.Fatalf("start done: %q %v", out, err)

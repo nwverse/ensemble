@@ -197,10 +197,11 @@ func joinSubject(parts ...string) string {
 	return strings.Join(out, "；")
 }
 
-// shownCards remembers what the cards of club_agent_send and club_agent_start showed, so that after the owner's yes
-// the same text goes to the same model. Both can change in between: a Drive binding, the account's default model. It
-// lives in memory only; after a restart there is nothing to compare, and only a start with verify is then refused
-// (its tag was on the card).
+// shownCards remembers what the card of every write that sends a text showed, so that after the yes the same text goes
+// to the same model. Both can change in between: a Drive binding, the account's default model. No record, no send.
+// Persona describes a write before every way it lets one through (the phone card, guarded auto-confirm, a connector_gate
+// rule), so a missing record means the card is from before this process started, or too old. It lives in memory only,
+// on purpose: nothing vouches for a card of an earlier run.
 type shownCards struct {
 	mu sync.Mutex
 	m  map[[sha256.Size]byte]*shownCard
@@ -271,24 +272,19 @@ func (s *shownCards) show(key, digest [sha256.Size]byte, tag string, now time.Ti
 	c.digests, c.tag, c.at = append(c.digests, digest), tag, now
 }
 
-// tagShown is the verify tag on the card the owner allowed, "" when it is not known any more.
-func (s *shownCards) tagShown(key [sha256.Size]byte, now time.Time) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c := s.live(key, now); c != nil && !c.stale {
-		return c.tag
-	}
-	return ""
-}
+// showAgain ends every refusal of take. Persona cannot tell a refusal before the send from a failure during it, and wraps
+// both in "the execution outcome is uncertain"; the words say which this is.
+const showAgain = "这是确定的：在发出之前就拦下了，外层若说“结果不确定”，以这句为准。请重新发起一次，让用户看新的批准卡。"
 
 // take checks that what is about to be sent is what every unanswered card of these arguments showed (which of them
-// the yes was for is not known) and uses one of them up.
-func (s *shownCards) take(key, digest [sha256.Size]byte, now time.Time) error {
+// the yes was for is not known), uses one of them up and returns its verify tag. Callers answer a repeated request
+// first (writtenOnce): its card is used up although it was sent.
+func (s *shownCards) take(key, digest [sha256.Size]byte, now time.Time) (tag string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.live(key, now)
 	if c == nil {
-		return nil
+		return "", protocol.Conflict("找不到用户批准时看到的那张卡（扩展重启过，或批准时离出卡已超过 30 分钟），没有发送。" + showAgain)
 	}
 	same := !c.stale
 	for _, d := range c.digests {
@@ -296,12 +292,12 @@ func (s *shownCards) take(key, digest [sha256.Size]byte, now time.Time) error {
 	}
 	if !same {
 		c.stale = true
-		return protocol.Conflict("你在手机上看到的内容和现在要发的不一样了（附带的 Drive 说明或账号的默认模型刚刚变过），所以没有发送。请重新发起一次，让用户看新的批准卡。")
+		return "", protocol.Conflict("用户在手机上看到的内容和现在要发的不一样了（附带的 Drive 说明或账号的默认模型刚刚变过），没有发送。" + showAgain)
 	}
 	if c.digests = c.digests[1:]; len(c.digests) == 0 || c.tag != "" {
 		delete(s.m, key) // a verify tag names one launch
 	}
-	return nil
+	return c.tag, nil
 }
 
 // promptCaps is how much of a page card's own words the page readers keep (provider/browser), in UTF-16 units.

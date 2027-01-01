@@ -267,6 +267,7 @@ func (t *tools) actionResolveDescribe(ctx context.Context, p wire.ConnectorCallP
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		t.shown.show(shownKey(p.Name, p.Args), shownDigest(reply, model), "", t.club.Now())
 		return wire.ConnectorDescribeResult{
 			Action:  wire.ConnectorAction{Name: actionResolveTitle(sess, decision) + "（作为回复发出）", Visible: providerName("zh", sess.Provider)},
 			Summary: actionResolveSummary(acct, sess, snap, decision),
@@ -529,13 +530,17 @@ func (t *tools) actionResolveDo(ctx context.Context, p wire.ConnectorDoParams, a
 		if err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
+		model, err := t.takeShown(ctx, p, space, sess, reply, "")
+		if err != nil {
+			return wire.ConnectorCallResult{}, err
+		}
 		space.RecordAudit(core.AuditEntry{AccountID: sess.AccountID, SessionKey: sess.SessionKey, Tool: toolActionResolve,
 			Operation: core.OpSend, Level: level, Unattended: turn.unattended, Verdict: core.Confirm, Guard: "action_confirm_always",
 			Reason: "text_choice_confirmed_by_owner_" + decision})
 		if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, false, p.RequestID, toolActionResolve, reply, nil, nil); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
-		out, err := t.sendAuthorized(ctx, space, sess, reply, p.RequestID, "已选「"+optionLabel(snap, decision)+"」，作为回复发出。")
+		out, err := t.sendAuthorizedWithModel(ctx, space, sess, reply, model, p.RequestID, "已选「"+optionLabel(snap, decision)+"」，作为回复发出。")
 		if err == nil {
 			t.panel.dispatch(ctx, sess.SessionKey, clientID(p.RequestID), "", reply)
 			t.waits.origin(sess.SessionKey, string(p.ConversationID), "")

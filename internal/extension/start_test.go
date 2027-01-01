@@ -95,7 +95,7 @@ func TestAgentStartIsPerProvider(t *testing.T) {
 	if err := call("connector.actions.do", toolStart, map[string]any{"account_id": grok.AccountID, "text": "x"}, &res); err == nil || !strings.Contains(err.Error(), "不支持新开会话") {
 		t.Fatalf("grok start done: %+v %v", res, err)
 	}
-	if err := call("connector.actions.describe", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "跑 uname -a"}, &d); err != nil ||
+	if err := call("connector.actions.describe", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "跑 uname -a", "title": "巡检"}, &d); err != nil ||
 		!strings.Contains(d.Action.Name, "任务模式") || d.Summary != "跑 uname -a" {
 		t.Fatalf("gemini start described: %+v %v", d, err)
 	}
@@ -110,7 +110,11 @@ func TestAgentStartIsPerProvider(t *testing.T) {
 
 	for code, words := range map[string]string{provider.CodeTaskMode: "没能切换到「任务」模式", provider.CodeStartUnconfirmed: "不要重新派活"} {
 		gemini.err = &provider.Error{Code: code}
-		err := call("connector.actions.do", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "again " + code}, &res)
+		again := map[string]any{"account_id": gAcct.AccountID, "text": "again " + code}
+		if err := call("connector.actions.describe", toolStart, again, &d); err != nil {
+			t.Fatal(err)
+		}
+		err := call("connector.actions.do", toolStart, again, &res)
 		if err == nil || !strings.Contains(err.Error(), words) || strings.Contains(err.Error(), "start session failed") {
 			t.Errorf("%s: %v", code, err)
 		}

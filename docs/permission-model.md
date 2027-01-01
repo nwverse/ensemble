@@ -130,7 +130,9 @@ Persona Hub 的 `connector_gate` 先按规则决定 `allow` / `confirm` / `deny`
   - 发消息的（`club_agent_send`、`club_agent_start`、带 `then` 的 `club_agent_interrupt`、选回复末尾的选项）：正文就是批准后交给对方服务的完整文字，包括自动附带的 `mcp_repos` 仓库清单、`drive_refs` 说明和 `verify` 验证要求；另写收件账号、会话名和模型。批准后若附带内容或默认模型变了，不发送，要求重新发起。
   - 其他操作：正文以「操作确认，不是聊天消息」开头，写清将要做什么，页内命令卡写命令原文。
   - 正文超过 16000 字（Persona 卡片摘要的上限）或 20000 个 UTF-16 单位时，在出卡前就拒绝，并告诉助手缩短到多少字或拆成几条；绝不截断后让人批准。只有「拒绝」类的卡可以引用节选，并会注明。
-  - 有完整正文的卡本来符合 Persona「完全自主」档代答的条件。为了不因此变成免批准，没有拿到 guarded auto-confirm 凭证的卡会在附件栏写一行「没有文件；这一项每次都要你本人批准」：Persona 对列了附件的卡一律要求本人逐次批准，推送不显示内容，也不发到飞书。等 Persona 自己把 `confirm_always` 的动作排除在代答之外后可以去掉。
+  - 没有出卡记录就不发：发消息的写操作在 `actions.do` 里会核对正文和模型与卡上一致。扩展重启过、离出卡超过 30 分钟，或附带内容、默认模型变了，都不发送，要求重新发起。会话改名不影响。Persona 放行这些工具的每条路（手机卡、guarded auto-confirm、`connector_gate` 规则）都会先调 `actions.describe`，所以没有例外。
+  - 同一个 `request_id` 只发一次（`internal/extension/write_once.go`）：重复的请求在核对卡片之前就得到第一次的结果。重启后，发送按 outbox 认，新开会话按最近 64 条启动回执认；回执没有结果时说「不确定」，不说「没有发送」。
+  - 有完整正文的卡本来符合 Persona「完全自主」档代答的条件。为了不因此变成免批准，没有拿到 guarded auto-confirm 凭证的卡会在附件栏写一行「没有文件；这一项每次都要你本人批准」：Persona 对列了附件的卡一律要求本人逐次批准，推送不显示内容，也不发到飞书。手写的 `connector_gate` 精确放行规则因此也会先弹卡；要免卡请用 `connector_auto_confirm`。等 Persona 自己把 `confirm_always` 的动作排除在代答之外后可以去掉。
 - **严格白名单免打扰放行（`club_agent_action_approve_safe`）**：不放入 `confirm_always`，仅在 Go 侧确定性安全白名单（`core.EvaluateSafePendingActionWith`；默认即严格只读白名单，主人打开 `action_dev_build_whitelist` 后额外接受本地离线构建/测试命令）判定通过（单条只读无副作用命令，禁止任何 shell 注入、管道、重定向、提权、网络外发、删除或敏感凭据路径读取）且页面实时 `card_fingerprint` 校验完全一致时才允许放行；任何不符合白名单的命令都会被直接拒绝（`UNSAFE_ACTION`）并引导走 `club_agent_action_resolve` 手机确认卡。
 
 ### 2. Guarded conditional auto-confirm（`connector_auto_confirm`）

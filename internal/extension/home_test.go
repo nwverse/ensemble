@@ -783,6 +783,10 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 	// Advance clock by 2 minutes to clear previous burst window.
 	nowMs.Add(2 * 60_000)
 
+	// A card drawn before the burst, allowed after it.
+	if _, err := describeTrack(toolSend, "main", map[string]any{"session_key": mainKey, "text": "auto-overflow"}); err != nil {
+		t.Fatal(err)
+	}
 	// Burst rate limit: BurstMaxWrites (5) succeed in 60s, the 6th is blocked with RATE_LIMITED.
 	for i := range core.BurstMaxWrites {
 		reqID := fmt.Sprintf("req-auto-burst-%d", i)
@@ -804,6 +808,12 @@ func TestFollowAndAutoToolsGuardsAndAudit(t *testing.T) {
 
 	// Advance clock past burst window and trigger LocalUnconfirmed via echo.MarkUnconfirmed ("#unconfirmed").
 	nowMs.Add(2 * 60_000)
+	// Cards drawn before the unconfirmed send and allowed after it, one with the same text.
+	for _, text := range []string{"blind-follow-up", "after-settle", "ping " + echo.MarkLost} {
+		if _, err := describeTrack(toolSend, "main", map[string]any{"session_key": mainKey, "text": text}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	unconfirmedArgs := map[string]any{"session_key": mainKey, "text": "ping " + echo.MarkLost}
 	d, err := describeTrack(toolSend, "main", unconfirmedArgs)
 	if err != nil || d.AutoConfirm == nil {
