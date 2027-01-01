@@ -1,6 +1,6 @@
 // The start screen: a file or answer that never comes must not leave a blank or unexplained page.
 // Run with Node, Playwright and a freshly built personal-agent-club binary (CLUB, CHROMIUM as in inbox.test.cjs).
-const { chromium } = require('playwright');
+const browserType = require('playwright')[process.env.TEST_BROWSER || 'chromium']; // or firefox, webkit
 const { spawn } = require('node:child_process');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -29,7 +29,7 @@ const visible = (page, selector) => page.locator(selector).isVisible();
 
 test('start screen', {timeout:90000, concurrency:true}, async t => {
   const [demo, tokens] = await Promise.all([serve(t,'--demo'), serve(t,'--web','--tokens','DIR/tokens.json')]);
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM});
+  const browser = await browserType.launch({executablePath:process.env.TEST_BROWSER ? undefined : process.env.CHROMIUM});
   t.after(() => browser.close());
 
   // open loads the demo with one kind of request held, dropped or refused. mend() lets new ones through, release()
@@ -60,6 +60,7 @@ test('start screen', {timeout:90000, concurrency:true}, async t => {
       await page.locator('#boot-wait, #boot-stuck').first().waitFor({state:'attached'});
       // Painted although the file never came: a stalled style sheet used to keep the page white for good.
       await page.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length);
+      if (how === 'hang') await page.locator('#boot-wait').waitFor({timeout:5000});
       const reload = page.locator('#boot a');
       // A style sheet that failed is known at once; anything else shows after ten seconds.
       await reload.waitFor({timeout:part === '/styles.css' && how === 'drop' ? 5000 : 15000});
@@ -79,6 +80,21 @@ test('start screen', {timeout:90000, concurrency:true}, async t => {
       assert.equal(await page.locator('#boot').count(), 0);
       await context.close();
     }),
+    ...['/styles.css','/inbox.css'].map(part => t.test(`a late ${part} opens the workspace, styled`, async () => {
+      const {page, context, release} = await open(part, 'hang');
+      const sheets = [];
+      page.on('request', r => { if (r.resourceType() === 'stylesheet') sheets.push(r.url()); });
+      await page.locator('#boot-wait').waitFor();
+      await page.waitForTimeout(1000);
+      assert(await visible(page,'#boot') && !await visible(page,'#app') && !await visible(page,'#recovery'), 'an unstyled workspace is not shown');
+      release();
+      await page.locator('#session-list .sess-item').first().waitFor();
+      assert.equal(await page.locator('#boot').count(), 0);
+      assert.equal(await page.evaluate(() => [...document.styleSheets].filter(s => s.href && matchMedia(s.media.mediaText || 'all').matches).length), 3);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.topbar')).display), 'grid');
+      assert.equal(new Set(sheets).size, sheets.length, 'a style sheet is fetched twice');
+      await context.close();
+    })),
     t.test('a late answer still opens the workspace', async () => {
       const {page, context, release} = await open('/rpc','hang','zh');
       await page.locator('#boot a').waitFor({timeout:15000});
@@ -90,7 +106,7 @@ test('start screen', {timeout:90000, concurrency:true}, async t => {
     }),
     t.test('an error shows the reconnect bar, not the start screen', async () => {
       const {page, context} = await open('/v1/web/meta','refuse');
-      await page.locator('#recovery').waitFor();
+      await page.locator('#recovery:not(.hidden)').waitFor();
       assert.equal(await visible(page,'#boot'), false);
       await context.close();
     }),
@@ -116,6 +132,7 @@ test('start screen', {timeout:90000, concurrency:true}, async t => {
 test('the Persona page has no start screen', () => {
   const html = require('./companion/build.cjs')().files.get('index.html');
   assert(!/boot/.test(html));
+  assert(!/media=/.test(html));
   const head = html.slice(0, html.indexOf('</head>'));
   assert.equal(head.match(/rel="stylesheet"/g).length, 3);
   assert.equal(html.match(/rel="stylesheet"/g).length, 3);

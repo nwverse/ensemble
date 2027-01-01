@@ -10,7 +10,7 @@ function snapshot() {
   // Persona shows its own loading state: drop the start screen and put the style sheets back in the head.
   const links = /(?:  <link rel="stylesheet" [^\n]*\n)+/;
   const entry = source('index.html')
-    .replace(/  <!-- boot:[^]*<!-- \/boot -->\n/, boot => { sheets = boot.match(links)[0]; return ''; })
+    .replace(/  <!-- boot:[^]*<!-- \/boot -->\n/, boot => { sheets = boot.match(links)[0].replaceAll(' media="print"',''); return ''; })
     .replace('</head>', () => sheets + '</head>')
     .replace(/  <script src="assets\/(standalone|desktop)\.js"><\/script>\n/g,'')
     .replace(/  <script src="assets\/(timeline|cursor|app).js"><\/script>\n/g,'')

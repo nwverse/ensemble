@@ -1381,11 +1381,21 @@
   function bootDone() {
     const boot = byId('boot');
     if (!boot) return;
-    const loaded = link => {
-      try { return link.sheet.cssRules.length > 0; } catch { return false; } // the rules of a failed one cannot be read
-    };
-    if (Array.from(document.querySelectorAll('link[rel=stylesheet]')).every(loaded)) boot.remove();
+    if (Array.from(document.querySelectorAll('link[rel=stylesheet]')).every(sheetLoaded)) boot.remove();
     else boot.classList.add('failed');
+  }
+
+  function sheetLoaded(link) {
+    try { return link.sheet.cssRules.length > 0; } catch { return false; } // the rules of a failed one cannot be read
+  }
+
+  // Turns on the style sheets that index.html starts as print ones, once each has come or failed. The workspace opens
+  // after that, never unstyled. Changing the sheet, not the link's attribute, does not fetch it again.
+  async function styleSheets() {
+    const links = Array.from(document.querySelectorAll('link[rel=stylesheet][media=print]'));
+    const settled = new Promise(done => window.addEventListener('load', done, {once:true})); // also when one failed early
+    await Promise.all(links.map(link => sheetLoaded(link) || Promise.race([settled, new Promise(done => { link.onload = link.onerror = done; })])));
+    for (const link of links) if (sheetLoaded(link)) link.sheet.media.mediaText = 'all';
   }
 
   function bindEvents() {
@@ -1638,6 +1648,7 @@
 
   async function init() {
     bindEvents();
+    if (!companion) await styleSheets();
     renderI18nStatic();
     try {
       if (companion) {

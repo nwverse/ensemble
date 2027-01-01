@@ -6,11 +6,13 @@
   <title>Ensemble · Personal Agent Conversational Hub</title>
 </head>
 <body>
-  <!-- boot: painted before any other file arrives, so it styles itself and the style sheets come after it. Its hint
-       appears by CSS alone: a stalled style sheet also holds back every script. app.js removes it. -->
+  <!-- boot: painted before any other file arrives, so it styles itself and the style sheets come after it. They
+       start as print ones: Safari's engine paints nothing while one for the screen is on its way. app.js turns them on,
+       then removes this. Until then the page behind it is hidden, from screen readers too. Its hint appears by CSS alone, as app.js may be what never comes. -->
   <section id="boot">
     <style>
       #boot { position:fixed; inset:0; z-index:9999; padding:18vh 24px 24px; overflow:auto; background:#f4f6f9; color:#0f172a; font:16px/1.6 system-ui,sans-serif; }
+      #boot ~ * { visibility:hidden; }
       #boot > div { max-width:28rem; margin:auto; }
       #boot strong { font-size:20px; }
       #boot a { display:inline-block; margin-top:4px; padding:9px 18px; border-radius:8px; background:#2563eb; color:#fff; font-weight:600; text-decoration:none; }
@@ -30,9 +32,9 @@
       </div>
     </div>
   </section>
-  <link rel="stylesheet" href="assets/styles.css" />
-  <link rel="stylesheet" href="assets/desktop.css" />
-  <link rel="stylesheet" href="assets/inbox.css" />
+  <link rel="stylesheet" href="assets/styles.css" media="print" />
+  <link rel="stylesheet" href="assets/desktop.css" media="print" />
+  <link rel="stylesheet" href="assets/inbox.css" media="print" />
   <!-- /boot -->
   <div id="app" class="app-shell">
     <!-- Top Bar -->
