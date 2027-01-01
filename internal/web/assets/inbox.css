@@ -95,8 +95,10 @@ button:disabled { opacity:.48; cursor:default }
 .account-notice.hidden { display:none }
 #load-earlier { align-self:center }
 .msg-row.outgoing { opacity:.7 }
-/* What an account needs comes before the table of reset times. */
-#health { order:1 }
+#session-list:not(:has(.sess-item)) { padding:16px 14px; color:var(--text-muted); font-size:14px }
+/* What an account needs comes before the settings and the table of reset times. */
+.memory-policy { order:1 }
+#health { order:2 }
 @media(max-width:760px) {
   .fleet-hero-left p { display:none }
   /* One line for the conversation's facts, and its buttons beside the way back. */

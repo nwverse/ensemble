@@ -212,7 +212,7 @@
     rooms = [];
     resetSelection(null);
     drafts.clear();
-    Object.assign(state, {sessions: [], accounts: [], providers: [], selectedAccount: null,
+    Object.assign(state, {ready: false, sessions: [], accounts: [], providers: [], selectedAccount: null,
       searchHits: null, searchQuery: '', optionsBySession: {}, liveBySession: {}, leasesByAccount: {}});
     byId('group-picker').close();
     for (const el of document.querySelectorAll('input,textarea')) el.value = '';
@@ -512,6 +512,7 @@
     if (id !== refreshId) return;
     const previous = targetThread();
     const priorKey = state.selectedSessionKey;
+    state.ready = true;
     state.accounts = statusRes.accounts || [];
     state.providers = statusRes.providers || [];
     state.sessions = sessions;
@@ -860,7 +861,7 @@
     if (list.length && container.lastMarkup === markup) return;
     container.lastMarkup = markup;
     container.innerHTML = markup;
-    if (!list.length) container.textContent = t(state.accounts.length ? 'empty' : 'noAccounts');
+    if (!list.length) container.textContent = !state.ready ? '' : t(state.accounts.length ? 'empty' : 'noAccounts');
     container.querySelectorAll('.sess-item').forEach((el) => {
       el.ondragstart = event => event.dataTransfer.setData('application/x-ensemble-chat', el.dataset.sessionKey);
       el.onclick = () => selectSession(el.dataset.sessionKey, true);
@@ -1534,7 +1535,7 @@
   }
 
   function showRecovery() {
-    if (locked) return;
+    if (locked || !byId('modal-auth').classList.contains('hidden')) return; // signing in comes first
     const note = byId('recovery').firstElementChild;
     note.setAttribute('data-i18n', feed && !byId('sse-indicator').classList.contains('online') ? 'reconnecting' : 'offline');
     note.textContent = t(note.getAttribute('data-i18n'));
