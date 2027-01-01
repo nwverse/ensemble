@@ -13,6 +13,7 @@
       offline: '加载失败，请重试', retry: '重新连接', reset: '额度重置', elapsed: '已过', stale: '读数过期',
       history: '近 30 天趋势暂无数据', preview: '拖入账号或会话预览授权', scope: '此会话 · 6 小时 · 最多 10 轮 · 允许后台执行',
       follow: '需要先在账号页启用跟随模式',
+      bootWait: '正在打开工作台…', bootStuck: '页面有一部分没有加载出来。请确认主机在线，然后重新加载。', bootReload: '重新加载',
       brandSub: '个人 Agent 统一对话中枢',
       tabHub: '统一对话',
       tabFleet: '账号与额度',
@@ -88,6 +89,7 @@
       offline: 'Unable to load', retry: 'Reconnect', reset: 'Quota resets', elapsed: 'Past', stale: 'Stale reading',
       history: '30-day trends unavailable', preview: 'Drop an account or chat to review access', scope: 'This chat · 6 hours · up to 10 turns · background allowed',
       follow: 'Enable Follow on the account first',
+      bootWait: 'Opening the workspace…', bootStuck: 'Part of the page did not load. Check that the host is online, then reload.', bootReload: 'Reload',
       brandSub: 'Unified Personal Agent Hub',
       tabHub: 'Chats',
       tabFleet: 'Accounts & quota',
@@ -223,6 +225,7 @@
     byId('view-fleet').classList.add('hidden');
     byId('app').hidden = true;
     byId('app').classList.add('hidden');
+    bootDone();
     const notice = document.createElement('p');
     notice.id = 'access-denied';
     notice.textContent = t('denied');
@@ -485,6 +488,7 @@
     }
     desktop.sync(state);
     renderAll();
+    bootDone();
     const liveMap = Object.create(null);
     const leases = Object.create(null);
 
@@ -1333,6 +1337,7 @@
     modal.querySelector('p.muted-note').setAttribute('data-i18n', state.localKey ? 'localKeyDesc' : 'authDesc');
     renderI18nStatic();
     modal.classList.remove('hidden');
+    bootDone();
   }
 
   async function connectEventStream() {
@@ -1368,6 +1373,19 @@
 
   function showRecovery() {
     if (!locked) byId('recovery').classList.remove('hidden');
+    bootDone();
+  }
+
+  // The start screen goes once the page can say how things stand: data, sign-in or an error. Without its style
+  // sheets the page is unreadable, so the start screen stays and says so. Persona's page has no start screen.
+  function bootDone() {
+    const boot = byId('boot');
+    if (!boot) return;
+    const loaded = link => {
+      try { return link.sheet.cssRules.length > 0; } catch { return false; } // the rules of a failed one cannot be read
+    };
+    if (Array.from(document.querySelectorAll('link[rel=stylesheet]')).every(loaded)) boot.remove();
+    else boot.classList.add('failed');
   }
 
   function bindEvents() {
