@@ -524,21 +524,20 @@ func (a *Adapter) BoxState(ctx context.Context, credential string) (provider.Box
 	}, nil
 }
 
+// normalizeBoxState takes only the words it knows. The service documents none of them, so any other word is unknown,
+// never the nearest one: NOT_PAUSED is not paused.
 func normalizeBoxState(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	s = strings.TrimPrefix(s, "sandbox_run_state_")
-	switch {
-	case strings.Contains(s, "running") || s == "ready" || s == "active":
+	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "sandbox_run_state_") {
+	case "running", "ready", "active":
 		return "running"
-	case strings.Contains(s, "starting") || strings.Contains(s, "boot") || strings.Contains(s, "creating"):
+	case "starting", "booting", "creating", "resuming":
 		return "starting"
-	case strings.Contains(s, "paus") || strings.Contains(s, "sleep") || strings.Contains(s, "suspend"):
+	case "paused", "sleeping", "suspended", "hibernated":
 		return "paused"
-	case strings.Contains(s, "stop") || strings.Contains(s, "off") || strings.Contains(s, "terminat"):
+	case "stopped", "off", "terminated":
 		return "stopped"
-	default:
-		return "unknown"
 	}
+	return "unknown"
 }
 
 func parseSandQuota(status, period map[string]any) []provider.QuotaReading {
