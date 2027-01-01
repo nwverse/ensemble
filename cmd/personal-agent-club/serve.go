@@ -83,6 +83,9 @@ func runServe(args []string, d deps) int {
 			return 1
 		}
 		cfg.Tokens = t
+		if cfg.Web && !cfg.Demo {
+			cfg.DevicesFile = filepath.Join(*data, "web-devices.json")
+		}
 	}
 	if cfg.Web && cfg.Tokens == nil {
 		// Without tokens the Web Hub over TCP needs this start's local key, which only the startup log shows (#128).

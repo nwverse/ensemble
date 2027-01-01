@@ -129,6 +129,10 @@ bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
 bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
 
+配置了 `-tokens` 时，登录页可以让浏览器保持登录 30 天（「在此设备上保持登录」，默认不勾选）。此时浏览器只在 `HttpOnly`、
+`SameSite=Strict` 的 Cookie 里保存一个随机密钥，不保存令牌，标签页也会丢掉令牌；服务器只在 `<data>/web-devices.json` 里保存该密钥的
+哈希。点「**退出**」会在服务器上立即作废。从令牌文件里删掉某个令牌并重启 `serve`，用它登录的所有设备都会失效。
+
 未配置 `-tokens` 时，`serve` 每次启动都会生成一个随机的**本地密钥**，并在日志中打印带密钥的 Web 工作台地址，例如
 `url="http://127.0.0.1:7655/?key=3q2-…"`。打开该地址后，工作台会把密钥写入 `HttpOnly`、`SameSite=Strict` 的会话 Cookie，
 并重定向去掉地址栏中的密钥。密钥从不落盘，每次重启都会更换（届时请打开新地址）；脚本可通过 `X-Ensemble-Local-Key: <key>`

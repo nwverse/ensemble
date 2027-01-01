@@ -124,6 +124,11 @@ bin/personal-agent-club serve --web --listen 0.0.0.0:7655 --tokens tokens.json
 bin/personal-agent-club serve --web --listen 127.0.0.1:7655 --tokens tokens.json
 ```
 
+With `-tokens`, the sign-in page can keep a browser signed in for 30 days ("Keep me signed in on this device", off by
+default). The browser then holds a random secret in an `HttpOnly`, `SameSite=Strict` cookie, not the token, and the tab
+forgets the token. The server keeps only the secret's hash, in `<data>/web-devices.json`. **Sign out** ends it on the
+server. Taking the token out of the tokens file and restarting `serve` ends every device that signed in with it.
+
 Without `-tokens`, `serve` makes a random **local key** at every start and logs the Web Hub's URL with it, e.g.
 `url="http://127.0.0.1:7655/?key=3q2-…"`. Open that URL: the Hub keeps the key in an `HttpOnly`, `SameSite=Strict`
 session cookie and redirects the key out of the address bar. The key is never written to disk and changes on every

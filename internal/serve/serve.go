@@ -51,6 +51,8 @@ type Options struct {
 	Web    bool
 	Demo   bool
 	Space  string
+	// DevicesFile keeps the devices that stay signed in to a Web Hub with Tokens; "" keeps them in memory.
+	DevicesFile string
 	// LocalKey is the tokenless Web Hub's local key (see NewLocalKey); a random one is made when it is empty. It is
 	// not used with Tokens or without Web.
 	LocalKey string
@@ -68,6 +70,8 @@ type Server struct {
 	heartbeat time.Duration
 	// localKey, set when web is on without tokens, must be carried by every tokenless Web request over TCP (#128).
 	localKey *localKey
+	// devices, set when web is on with tokens, are the browsers that stay signed in.
+	devices *devices
 }
 
 // New is a server for club. tokens nil trusts every caller with admin: use it only on the unix socket.
@@ -88,6 +92,9 @@ func NewWithOptions(club *core.Club, opts Options) *Server {
 	if s.web && !s.demo {
 		s.cursor = cursorflow.New(club, s.space, func(context.Context, string, json.RawMessage) error { return nil }) // admin checked on each RPC
 	}
+	if s.tokens != nil && s.web {
+		s.devices = openDevices(opts.DevicesFile, s.tokens)
+	}
 	if s.tokens == nil && s.web {
 		s.localKey = newLocalKey(cmp.Or(strings.TrimSpace(opts.LocalKey), NewLocalKey()))
 	}
@@ -100,6 +107,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/spaces/{space}/rpc", s.rpc)
 	mux.HandleFunc("GET /v1/spaces/{space}/events", s.events)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+	if s.devices != nil {
+		mux.HandleFunc("POST /v1/web/device", s.rememberDevice)
+		mux.HandleFunc("DELETE /v1/web/device", s.forgetDevice)
+	}
 	if s.web {
 		var routes web.Router = mux
 		if s.tokens == nil {
@@ -153,7 +164,11 @@ func (s *Server) level(r *http.Request) Level {
 		}
 		return LevelAdmin
 	}
-	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	auth := r.Header.Get("Authorization")
+	if auth == "" {
+		return s.deviceLevel(r)
+	}
+	tok, ok := strings.CutPrefix(auth, "Bearer ")
 	if !ok {
 		return LevelNone
 	}
@@ -166,6 +181,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, need Level) b
 	switch {
 	case have == LevelNone:
 		if s.tokens != nil {
+			s.dropDeadDevice(w, r)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="personal-agent-club"`)
 			writeJSON(w, http.StatusUnauthorized, rpcResponse{Error: &protocol.Error{Code: "unauthorized", Message: "a valid token is required"}})
 		} else if !isDirectLoopback(r) {
@@ -295,6 +311,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-tick.C:
+			if s.level(r) < LevelRead { // a remembered device signed out or past its time
+				return
+			}
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return
 			}
@@ -324,6 +343,8 @@ type Config struct {
 	Demo bool
 	// Space is the default space the Web UI opens ("default" when empty).
 	Space string
+	// DevicesFile is where the devices that stay signed in to the Web Hub are kept (see Options).
+	DevicesFile string
 	// LocalKey is the tokenless Web Hub's local key (see NewLocalKey); Run makes a random one when it is empty, which
 	// no one can then open the Hub over TCP with, so a caller that prints the URL sets it.
 	LocalKey string
@@ -548,6 +569,8 @@ func Run(ctx context.Context, club *core.Club, c Config) ([]net.Addr, <-chan err
 		Demo:     c.Demo,
 		Space:    c.Space,
 		LocalKey: c.LocalKey,
+
+		DevicesFile: c.DevicesFile,
 	}).Handler()
 	srv := &http.Server{
 		Handler:           handler,
