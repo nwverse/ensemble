@@ -277,6 +277,26 @@ func problemOf(l lang, code string, w place) (problem, bool) {
 			label+" could not switch to the requested model (it may not be offered on this account, or the page did not select it), so nothing was sent and no fallback model was used.")
 		p.Do = l.t("请打开账号页点「刷新可用模型」确认可用模型名，再重试。",
 			"Open the account page, tap Refresh models to check the available names, and try again.")
+	case code == provider.CodeCodexMode:
+		p.NeedsUser = true
+		p.Short = l.t("页面停在 Codex 模式", "the page is in Codex mode")
+		p.What = l.t("chatgpt.com 的页面停在 Codex 模式，没能切回 ChatGPT，所以什么都没输入、也没有发出去。",
+			"The chatgpt.com page is in Codex mode and would not switch to ChatGPT, so nothing was typed or sent.")
+		p.Do = l.t("请在"+browserFirst+"里打开 chatgpt.com，用左上角的模式切换选「ChatGPT」，然后再试一次。",
+			"Open chatgpt.com in "+browserFirst+", choose ChatGPT in the mode switch at the top left, and try again.")
+	case code == provider.CodeProNotOffered:
+		p.Short = l.t("这个账号没有 Pro 档", "no Pro on this account")
+		p.What = l.t("这个 ChatGPT 账号的模型选择器里，思考强度滑杆没有 Pro 这一档，所以什么都没输入、也没有改用别的档位发出去。",
+			"The effort slider in this ChatGPT account's model picker has no Pro stop, so nothing was typed, and it was not sent at another effort.")
+		p.Do = l.t("请确认登录的是有 Pro 的账号或工作区，或者换一个模型再发。",
+			"Check that the account or workspace signed in there has Pro, or send with another model.")
+	case code == provider.CodePageConfirm:
+		p.NeedsUser = true
+		p.Short = l.t("要你先在网页上确认一次", "confirm once on the page")
+		p.What = l.t("chatgpt.com 弹出了一个要你本人确认的提示（用 Pro 时是「Pro 的使用额度消耗速度更快」），确认之前它不会把消息发出去。Ensemble 没有替你点。",
+			"chatgpt.com shows a dialog only you can answer (with Pro: that Pro uses your allowance faster) and does not send the message before that. Ensemble did not click it for you.")
+		p.Do = l.t("请在"+browserFirst+"里打开 chatgpt.com，选同一个模型手动发一条，在弹窗里点「知道了」；输入框里如果还留着这条消息，先删掉。然后看看会话里有没有这条消息，没有再重发。",
+			"Open chatgpt.com in "+browserFirst+", send something by hand with the same model and click \"Got it\" in the dialog; if this message is still in the box, delete it first. Then check the conversation, and send this message again only if it is not there.")
 	case code == provider.CodeNoPendingAction:
 		p.Short = l.t("没有待确认卡片", "no pending action")
 		p.What = l.t(label+" 这个会话页面上当前没有待确认的操作卡片（可能已被处理或已消失）。",
@@ -336,6 +356,7 @@ func providerCode(code string) bool {
 	case provider.CodeAuthFailed, provider.CodeRateLimited, provider.CodeNotFound, provider.CodeUnavailable,
 		provider.CodeBadResponse, provider.CodeNetworkError, provider.CodeBrowserBusy, provider.CodeUpstreamError,
 		provider.CodeRequestFailed, provider.CodeHumanCheck, provider.CodeModelUnavailable,
+		provider.CodeCodexMode, provider.CodeProNotOffered, provider.CodePageConfirm,
 		provider.CodeNoPendingAction, provider.CodeFingerprintMismatch, protocol.ReasonAccountMismatch, provider.CodeDriveAccess:
 		return true
 	}
