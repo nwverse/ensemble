@@ -3,6 +3,7 @@
 const browserType = require('playwright')[process.env.TEST_BROWSER || 'chromium']; // or firefox, webkit
 const { spawn } = require('node:child_process');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { connect, createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -14,9 +15,9 @@ async function hub(t) {
   const tokens = dir + '/tokens.json';
   writeFileSync(tokens, JSON.stringify({admin:[TOKEN]}), {mode:0o600});
   let child;
-  const start = port => new Promise((resolve, reject) => {
+  const start = () => new Promise((resolve, reject) => {
     child = spawn(process.env.CLUB || 'bin/personal-agent-club',
-      ['serve','--demo','--listen','127.0.0.1:' + port,'--data',dir,'--poll','0','--tokens',tokens]);
+      ['serve','--demo','--listen','127.0.0.1:0','--data',dir,'--poll','0','--tokens',tokens]);
     child.on('error', reject);
     child.on('exit', () => reject(Error('Demo stopped')));
     for (const stream of [child.stdout, child.stderr]) stream.on('data', data => {
@@ -24,11 +25,24 @@ async function hub(t) {
       if (match) resolve(new URL(match[1]));
     });
   });
-  const stop = () => new Promise(done => { child.once('exit', done); child.kill(); });
-  const url = await start(0);
+  // The browser comes through a small relay, so that the network can go away while the Hub keeps its data.
+  const hubURL = await start();
+  const wires = new Set();
+  const relay = createServer(from => {
+    const to = connect(hubURL.port, '127.0.0.1');
+    for (const [a, b] of [[from, to], [to, from]]) {
+      wires.add(a);
+      a.on('error', () => b.destroy()).on('close', () => { wires.delete(a); b.destroy(); }).pipe(b);
+    }
+  });
+  const listen = port => new Promise(done => relay.listen(port, '127.0.0.1', done));
+  await listen(0);
+  const {port} = relay.address();
+  const url = new URL('http://127.0.0.1:' + port);
+  const stop = () => { relay.close(); for (const wire of wires) wire.destroy(); };
   const browser = await browserType.launch({executablePath:process.env.TEST_BROWSER ? undefined : process.env.CHROMIUM});
-  t.after(async () => { await browser.close(); child.kill(); rmSync(dir, {recursive:true, force:true}); });
-  return {url:url.origin, stop, restart:() => start(url.port), async open({width = 1280, lang = 'en', signedIn = true} = {}) {
+  t.after(async () => { await browser.close(); stop(); child.kill(); rmSync(dir, {recursive:true, force:true}); });
+  return {url:url.origin, stop, restart:() => listen(port), async open({width = 1280, lang = 'en', signedIn = true} = {}) {
     const page = await browser.newPage({viewport:{width, height:800}});
     page.setDefaultTimeout(10000);
     page.errors = [];

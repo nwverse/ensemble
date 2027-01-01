@@ -212,6 +212,7 @@
     rooms = [];
     resetSelection(null);
     drafts.clear();
+    byId('view-hub').classList.remove('reading');
     Object.assign(state, {ready: false, sessions: [], accounts: [], providers: [], selectedAccount: null,
       searchHits: null, searchQuery: '', optionsBySession: {}, liveBySession: {}, leasesByAccount: {}});
     byId('group-picker').close();
