@@ -244,10 +244,12 @@ test('the phone header leaves the way back free', {timeout:60000}, async t => {
   for (const lang of ['en', 'zh']) for (const width of [390, 320]) {
     const page = await server.open({width, lang});
     await item(page, 0).click();
-    const box = s => page.locator(s).boundingBox();
-    const [back, actions, title] = [await box('#back-list'), await box('.stage-head-actions'), await box('.stage-title-line')];
-    assert(back.x + back.width <= actions.x, `${lang} ${width}: back is free`);
-    assert(actions.y + actions.height <= title.y + 1, `${lang} ${width}: the title is free`);
+    await page.locator('.msg-row').first().waitFor();
+    // Measured in one go: a refresh draws the header anew.
+    const [back, actions, title] = await page.evaluate(() => ['#back-list','.stage-head-actions','.stage-title-line'].map(s =>
+      document.querySelector(s).getBoundingClientRect().toJSON()));
+    assert(back.right <= actions.left, `${lang} ${width}: back is free`);
+    assert(actions.bottom <= title.top + 1, `${lang} ${width}: the title is free`);
     await page.click('#back-list');
     await page.close();
   }
