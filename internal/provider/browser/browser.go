@@ -612,6 +612,7 @@ func (a *Adapter) Capabilities() []provider.Capability {
 		provider.CapBrowserMachines,
 		provider.CapIdleTabs,
 		provider.CapRepos,
+		provider.CapDelivery,
 		provider.CapMCPRead,
 		provider.CapMCPSettings,
 		provider.CapMCPPair,
@@ -702,6 +703,12 @@ func (a *Adapter) run(ctx context.Context, rawCred, script string, out any) erro
 	return a.exec(ctx, rawCred, script, out, true)
 }
 
+// runUntil is run for a caller with no use for an answer after until: the script, and the one more try after no result,
+// have until then at most, each told so. A run that ends for that alone says nothing about the tab's health.
+func (a *Adapter) runUntil(ctx context.Context, rawCred, script string, out any, until time.Time) error {
+	return a.execMode(ctx, rawCred, script, out, true, false, until)
+}
+
 // runSend runs a send script: it never closes the tab, and no read closes the tab while it runs.
 func (a *Adapter) runSend(ctx context.Context, rawCred, script string, out any) error {
 	return a.exec(ctx, rawCred, script, out, false)
@@ -727,14 +734,15 @@ var errMainTabInUse = notRun{&provider.Error{Code: provider.CodeBrowserBusy, Ret
 // runMainProbe runs a read script that navigates the space's own tab and closes it afterwards, for a browser without
 // temporary pages. It runs only when the tab is idle (tabs.beginMainProbe) and answers errMainTabInUse otherwise.
 func (a *Adapter) runMainProbe(ctx context.Context, rawCred, script string, out any) error {
-	return a.execMode(ctx, rawCred, script, out, true, true)
+	return a.execMode(ctx, rawCred, script, out, true, true, time.Time{})
 }
 
 func (a *Adapter) exec(ctx context.Context, rawCred, script string, out any, read bool) error {
-	return a.execMode(ctx, rawCred, script, out, read, false)
+	return a.execMode(ctx, rawCred, script, out, read, false, time.Time{})
 }
 
-func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any, read, mainProbe bool) error {
+// execMode runs a script; until, when not zero, is when it has to have ended (runUntil).
+func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any, read, mainProbe bool, until time.Time) error {
 	if a.driver == nil {
 		return notRun{&provider.Error{Code: provider.CodeUpstreamError}}
 	}
@@ -820,14 +828,26 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 	if !read && a.site.SendTimeout > timeout {
 		timeout = a.site.SendTimeout
 	}
+	limit := func() time.Duration { // looked at anew for each run
+		if until.IsZero() {
+			return timeout
+		}
+		return min(timeout, time.Until(until))
+	}
+	cut := false // the last run had less than the usual time
 	runWithSlot := func(s string) (RunResult, error) {
+		left := limit()
+		if left < time.Millisecond { // a timeout of 0 is none at all
+			return RunResult{}, context.DeadlineExceeded
+		}
+		cut = left < timeout
 		return a.driver.Run(ctx, RunRequest{
 			MachineID: cred.MachineID,
 			Backend:   cred.Backend,
 			ProfileID: cred.ProfileID,
 			Slot:      s,
 			Script:    script,
-			TimeoutMS: int(timeout / time.Millisecond),
+			TimeoutMS: int(left / time.Millisecond),
 		})
 	}
 	runStart := a.clock()
@@ -841,7 +861,7 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 		// For read operations, immediately retry once on the fresh task space so a wedged ego-browser space
 		// self-heals transparently without losing cookies or origin-wide localStorage. For sends/writes we rotate
 		// the slot for subsequent calls without risking an automatic double-send.
-		if read && ctx.Err() == nil && nextSlot != slot {
+		if read && ctx.Err() == nil && nextSlot != slot && limit() >= time.Millisecond {
 			runStart = a.clock()
 			res, err = runWithSlot(nextSlot)
 			runEnd = a.clock()
@@ -849,7 +869,9 @@ func (a *Adapter) execMode(ctx context.Context, rawCred, script string, out any,
 	}
 	if a.health != nil {
 		timedOut := isRunTimedOut(ctx, err, res.Error)
-		a.health.record(leaseKey, read, runEnd.Sub(runStart), timedOut, runEnd)
+		if !cut || !timedOut {
+			a.health.record(leaseKey, read, runEnd.Sub(runStart), timedOut, runEnd)
+		}
 	}
 	if err != nil {
 		return classifyDriverError(ctx, err)

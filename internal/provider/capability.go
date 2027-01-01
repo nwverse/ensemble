@@ -44,6 +44,7 @@ const (
 	CapBrowserMachines   Capability = "browser_machines"   // BrowserMachineLister
 	CapIdleTabs          Capability = "idle_tabs"          // IdleTabCloser
 	CapRepos             Capability = "repos"              // RepoMounter
+	CapDelivery          Capability = "delivery"           // DeliveryReader
 	CapMCPRead           Capability = "mcp_read"           // MCPConnectorReader
 	CapMCPSettings       Capability = "mcp_settings"       // MCPSettingsOpener
 	CapMCPPair           Capability = "mcp_pair"           // MCPAutoPairer
@@ -92,6 +93,7 @@ var catalog = []CapabilityInfo{
 	{CapBrowserMachines, "BrowserMachineLister", true, has[BrowserMachineLister]},
 	{CapIdleTabs, "IdleTabCloser", true, has[IdleTabCloser]},
 	{CapRepos, "RepoMounter", true, has[RepoMounter]},
+	{CapDelivery, "DeliveryReader", true, has[DeliveryReader]},
 	{CapMCPRead, "MCPConnectorReader", false, has[MCPConnectorReader]},
 	{CapMCPSettings, "MCPSettingsOpener", true, has[MCPSettingsOpener]},
 	{CapMCPPair, "MCPAutoPairer", true, has[MCPAutoPairer]},
@@ -196,6 +198,10 @@ func switchedOn(a Adapter, c Capability) bool {
 	case CapRepos:
 		if m, ok := a.(RepoMounter); ok {
 			return m.MountsRepos()
+		}
+	case CapDelivery:
+		if r, ok := a.(DeliveryReader); ok {
+			return r.ReadsDeliveries()
 		}
 	case CapHistory:
 		if h, ok := a.(HistoryWanter); ok {

@@ -84,6 +84,7 @@ type Adapter interface {
 | `browser_machines` | `BrowserMachineLister` | 列出用户的电脑 | ❌ 仅进程内 |
 | `idle_tabs` | `IdleTabCloser` | 回收空闲标签页 | ❌ 仅进程内 |
 | `repos` | `RepoMounter` | 挂仓库、改 GitHub App 授权 | ❌ 仅进程内 |
+| `delivery` | `DeliveryReader` | 无损读取后台任务交付的原文（[duet-delivery.md](duet-delivery.md)） | ❌ 仅进程内 |
 | `mcp_settings` | `MCPSettingsOpener` | 打开 MCP 设置页 | ❌ 仅进程内 |
 | `mcp_pair` | `MCPAutoPairer` | 在用户浏览器里把 Ensemble 反向 MCP 网关加为连接器并完成配对 | ❌ 仅进程内 |
 | `unread` | `UnreadClearer`（+`UnreadSupporter`） | 报告并清除服务自己的未读标记（未读同步设置） | ❌（暂不开放） |
