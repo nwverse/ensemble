@@ -39,6 +39,12 @@
       authTitle: '输入访问令牌（Bearer Token）',
       authDesc: '当前 Standalone 服务启用了令牌鉴权（-tokens）。请输入 read / write / admin 令牌以连接本地工作台。',
       btnConnect: '连接工作台',
+      tokenPlaceholder: '至少 32 位访问令牌…',
+      rememberDevice: '在此设备上保持登录 30 天', rememberHint: '只在你自己的设备上勾选。点「退出」即可随时结束。',
+      rememberFailed: '没能记住此设备，本次登录只在当前标签页有效。',
+      rememberUnsure: '不能确定有没有记住此设备：它可能已经保持登录。如果不想这样，请点「退出」。',
+      signOut: '退出', signOutFailed: '没有退出：服务器没有确认，此设备仍保持登录。请稍后再试。',
+      signOutUnsure: '这个标签页已经退出，但服务器没有确认。如果这个浏览器保持过登录，它可能仍然有效。连上服务器后请重新打开工作台，仍是登录状态就再点一次「退出」。',
       localKeyTitle: '需要本次启动的本地密钥',
       localKeyDesc: '未配置 -tokens 的 Web 工作台只接受本次启动的一次性本地密钥。请打开 serve 启动日志里 url= 后带 ?key= 的地址，或把其中的密钥粘贴到这里。',
       kpiAgents: '账号',
@@ -114,6 +120,12 @@
       authTitle: 'Enter Bearer Token',
       authDesc: 'This standalone server requires a Bearer token (-tokens). Enter a read, write, or admin token.',
       btnConnect: 'Connect Hub',
+      tokenPlaceholder: 'At least 32 characters…',
+      rememberDevice: 'Keep me signed in on this device for 30 days', rememberHint: 'Only on a device of your own. Sign out ends it at any time.',
+      rememberFailed: 'This device could not be remembered. You are signed in for this tab only.',
+      rememberUnsure: 'It is not certain whether this device was remembered: it may already stay signed in. Press Sign out if you do not want that.',
+      signOut: 'Sign out', signOutFailed: 'Not signed out: the server did not confirm it, so this device is still signed in. Try again later.',
+      signOutUnsure: 'This tab is signed out, but the server did not confirm it. If this browser was kept signed in, it may still be. Open the Hub again once the server answers. If you are still signed in, press Sign out again.',
       localKeyTitle: 'Local key required',
       localKeyDesc: 'Without -tokens, this Web Hub only accepts the one-time local key of the current start. Open the url=…?key=… address from serve\'s startup log, or paste its key here.',
       kpiAgents: 'Agents',
@@ -304,11 +316,13 @@
       }
     }
     const epoch = generation;
+    const sent = state.token;
     const resp = await standalone.rpc(state.space, Object.assign(headers(), extraHeaders || {}), method, params);
     const data = await resp.json().catch(() => ({}));
     if (epoch !== generation) throw Error(t('denied'));
     if (resp.status === 401 || (data.error && data.error.code === 'local_key_required')) {
       state.localKey = state.localKey || resp.status !== 401;
+      if (sent === state.token) keepTabToken('');
       clearOwner();
       showAuthModal();
       const err = new Error((data.error && data.error.message) || 'Unauthorized');
@@ -324,6 +338,41 @@
       throw err;
     }
     return data.result;
+  }
+
+  // The tab's own copy of the token. A remembered device holds none: the server knows it by its cookie.
+  function keepTabToken(token) {
+    state.token = token;
+    if (token) sessionStorage.setItem('ensemble_token', token);
+    else sessionStorage.removeItem('ensemble_token');
+    if (!token) byId('btn-sign-out').classList.add('hidden');
+  }
+
+  const forgetDevice = () => standalone.device('DELETE', headers()).then(resp => resp.ok, () => false);
+
+  // Trades the token for the device cookie. The tab lets go of its token only once the cookie alone opens the Hub.
+  // Otherwise the server forgets the device again. The answer is what to tell the owner, '' when all went well.
+  async function rememberDevice() {
+    try {
+      const {Authorization, ...bare} = headers();
+      if ((await standalone.device('POST', headers())).ok && (await standalone.rpc(state.space, bare, 'agentsrc.status')).ok) {
+        keepTabToken('');
+        return '';
+      }
+    } catch { /* the cookie may be set all the same */ }
+    return await forgetDevice() ? 'rememberFailed' : 'rememberUnsure';
+  }
+
+  const signOuts = !companion && 'BroadcastChannel' in window ? new BroadcastChannel('ensemble-sign-out') : null;
+
+  async function signOut() {
+    const ok = await forgetDevice();
+    // Without the server a cookie stays, and no script can see whether there is one. This tab's own token goes anyway.
+    if (!ok && !state.token) return alert(t('signOutFailed'));
+    keepTabToken('');
+    if (!ok) alert(t('signOutUnsure'));
+    signOuts?.postMessage('');
+    window.location.reload();
   }
 
   function tileURL(provider) {
@@ -567,6 +616,7 @@
     document.getElementById('btn-lang').textContent = state.lang === 'zh' ? 'EN' : '中文';
     document.getElementById('search-input').placeholder = t('searchPlaceholder');
     document.getElementById('composer-input').placeholder = t('composerPlaceholder');
+    byId('auth-token-input').placeholder = t('tokenPlaceholder');
     byId('sse-label').textContent = companion ? 'Persona' : state.demo ? t('sseDemo') :
       byId('sse-indicator').classList.contains('online') ? t('sseConnected') : '…';
   }
@@ -1329,6 +1379,8 @@
     desktop.close();
     document.getElementById('btn-task-desktop')?.remove();
     const modal = document.getElementById('modal-auth');
+    // Over plain HTTP from another machine the browser refuses the cookie.
+    byId('remember-row').classList.toggle('hidden', state.localKey || !window.isSecureContext);
     modal.querySelector('h3').setAttribute('data-i18n', state.localKey ? 'localKeyTitle' : 'authTitle');
     modal.querySelector('p.muted-note').setAttribute('data-i18n', state.localKey ? 'localKeyDesc' : 'authDesc');
     renderI18nStatic();
@@ -1571,6 +1623,14 @@
       document.getElementById('modal-inspector').classList.add('hidden');
     });
 
+    byId('auth-token-input').onkeydown = event => {
+      if (event.key === 'Enter' && !event.isComposing) byId('auth-submit').click();
+    };
+    byId('btn-sign-out').onclick = signOut;
+    if (signOuts) signOuts.onmessage = () => {
+      keepTabToken('');
+      window.location.reload();
+    };
     document.getElementById('auth-submit').addEventListener('click', async () => {
       const tok = document.getElementById('auth-token-input').value.trim();
       if (state.localKey) {
@@ -1580,11 +1640,17 @@
         window.location.assign('/?' + qs.toString());
         return;
       }
+      const remember = byId('remember-device').checked && !byId('remember-row').classList.contains('hidden');
       clearOwner();
       state.token = tok;
-      sessionStorage.setItem('ensemble_token', tok);
       try {
         await refreshAll();
+        keepTabToken(tok);
+        const problem = remember ? await rememberDevice() : '';
+        byId('btn-sign-out').classList.remove('hidden');
+        if (problem) alert(t(problem));
+        byId('remember-device').checked = false;
+        byId('auth-error').classList.add('hidden');
         document.getElementById('modal-auth').classList.add('hidden');
         connectEventStream();
       } catch (err) {
@@ -1633,6 +1699,7 @@
         await refreshAll();
         return;
       }
+      let tokens = false;
       const metaResp = await standalone.meta();
       if (!metaResp.ok) throw new Error(t("offline"));
       if (metaResp.ok) {
@@ -1646,6 +1713,7 @@
         document.getElementById('demo-badge').classList.toggle('hidden', !state.demo);
         byId("mobile-demo").classList.toggle("hidden", !state.demo);
         state.localKey = Boolean(meta.localKeyRequired);
+        tokens = Boolean(meta.authRequired);
         if (state.localKey && !meta.localKeyOK) {
           showAuthModal();
           return;
@@ -1657,6 +1725,7 @@
         state.sessionFilter = qs.get('filter');
       }
       await refreshAll();
+      byId('btn-sign-out').classList.toggle('hidden', !tokens);
       if (qs.get('session')) {
         const q = qs.get('session').toLowerCase();
         const found = state.sessions.find((s) => s.sessionKey.toLowerCase().includes(q) || (s.title || '').toLowerCase().includes(q));

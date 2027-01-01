@@ -3,6 +3,7 @@ package serve
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -110,6 +111,25 @@ func (t *Tokens) Level(token string) Level {
 		}
 	}
 	return level
+}
+
+// tokenMark names the token of hash in the remembered devices' file, without being the hash.
+func tokenMark(hash [32]byte) string {
+	h := sha256.Sum256(append([]byte("ensemble-device\x00"), hash[:]...))
+	return hex.EncodeToString(h[:])
+}
+
+// markLevel is the level of the token that mark names; LevelNone when serve does not run with it (any more).
+func (t *Tokens) markLevel(mark string) Level {
+	if t == nil || mark == "" {
+		return LevelNone
+	}
+	for _, e := range t.entries {
+		if tokenMark(e.hash) == mark {
+			return e.level
+		}
+	}
+	return LevelNone
 }
 
 // Required is the level a method needs. mark_read needs write because it changes unread state, as the Lark gateway's
