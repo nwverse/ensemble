@@ -42,6 +42,7 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 	var ready atomic.Bool
 	var agent atomic.Value
 	agent.Store("")
+	var prompt atomic.Value
 	a := cursorcloud.New(&http.Client{Transport: cursorFixtureHTTP(func(r *http.Request) (*http.Response, error) {
 		user, pass, ok := r.BasicAuth()
 		if r.URL.Host != "api.cursor.com" || !ok || user != key || pass != "" {
@@ -90,6 +91,7 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 			if !strings.Contains(b.Prompt["text"], "Report only guest OS") || !strings.Contains(b.Prompt["text"], "端到端验证要求") {
 				t.Error("verification request not attached")
 			}
+			prompt.Store(b.Prompt["text"])
 			agent.Store(b.AgentID)
 			body = fmt.Sprintf(`{"agent":{"id":%q,"status":"ACTIVE","name":"Smoke"},"run":{"id":%q,"agentId":%q}}`, b.AgentID, run, b.AgentID)
 		case r.Method == "GET" && r.URL.Path == ap+"/runs":
@@ -145,6 +147,9 @@ func testCursorCloudEntry(t *testing.T, platform string) {
 	call := wire.ConnectorDoParams{Contribution: Connector, Name: toolStart, Args: raw, Track: "main", RequestID: "cursor-launch-test", OriginDeviceID: attendedOrigin}
 	if err := h.Call("connector.actions.do", call, &reply); err != nil || posts.Load() != 1 || !strings.Contains(reply.Text, "已新开会话") {
 		t.Fatalf("fixture launch: %+v %v, posts=%d", reply, err, posts.Load())
+	}
+	if result.Preview == nil || prompt.Load() != result.Preview.Body { // with the verify request and its tag
+		t.Fatalf("the card showed\n%+v\nCursor got\n%v", result.Preview, prompt.Load())
 	}
 	sessions, err := space.Sessions(t.Context())
 	if err != nil || len(sessions.Sessions) != 1 || sessions.Sessions[0].Kind != protocol.KindTask {

@@ -551,6 +551,12 @@ func (p *Provider) markDone(ctx context.Context, dir, task, outcome string) {
 	})
 }
 
+// ShowOutgoing implements provider.OutgoingShower: the text is written to a file in the task's folder, and the app is
+// told to read it (turnPrompt).
+func (p *Provider) ShowOutgoing(text, _ string, _ bool) (string, string) {
+	return text, "这段文字写进任务目录的说明文件，再让 Gemini 桌面版读它照做，并把结果写回同一目录"
+}
+
 // CreateSession starts a task: a new task directory with the owner's text as its first brief, dispatched into an
 // idle pooled conversation of the same folder and account (checked live first) or a new one.
 func (p *Provider) CreateSession(ctx context.Context, credential string, title, text string) (provider.RemoteSession, provider.SendResult, error) {

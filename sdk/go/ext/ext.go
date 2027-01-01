@@ -38,13 +38,17 @@ type Handler func(ctx context.Context, method string, params json.RawMessage) (a
 
 // Program is an extension program.
 type Program struct {
-	ID, Version string
+	memoryEntriesV2 []string
+	ID, Version     string
 	// Manifest is its persona-extension.json, answered to manifest (an extension running elsewhere must have it; one
 	// the hub starts from its package may leave it out).
 	Manifest json.RawMessage
 	// Init is called once, with what the hub sent; it says what the program contributes this run (a subset of its
 	// manifest's; nil is all of them), and may start the program's own work with ctx (which ends with the program).
 	Init func(ctx context.Context, init *Init, hub *Hub) (contributes map[string]any, err error)
+	// Drain handles idempotent requests to pause background work, resume it or report progress.
+	// It can run concurrently with business handlers. Status must never change admission.
+	Drain func(ctx context.Context, req wire.DrainParams) (wire.DrainResult, error)
 	// Namespaces are the handlers by namespace ("connector", "quota", …). "ui" is UI's unless given here.
 	Namespaces map[string]Handler
 	// UI are the pages by ui contribution id: ui.render and ui.action go to them (widgets too: placement widget).
@@ -155,8 +159,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, prog Program) error
 }
 
 // Main runs prog as the hub starts it: the protocol on stdin / stdout (unless the manifest says rpc: none, when
-// the hub sends nothing there), HTTP on the hub's socket when prog has HTTP. It returns only to exit: when the hub
-// closes stdin or stops the program, after the HTTP requests in flight are answered (see ServeHTTP).
+// the hub sends nothing there), HTTP on the hub's socket when prog has HTTP. The socket listens before initialize is
+// answered; a program that cannot listen exits. Main returns only to exit: when the hub closes stdin or stops the
+// program, after the HTTP requests in flight are answered (see ServeHTTP).
 func Main(prog Program) {
 	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -175,8 +180,14 @@ func Main(prog Program) {
 			fmt.Fprintln(os.Stderr, "no PERSONA_EXTENSION_SOCKET: runtime.http is not set in the manifest")
 			os.Exit(2)
 		}
+		// Listen before Serve can answer initialize: the hub counts the program as up then, and connects.
+		serveHTTP, err := bindFresh(ctx, sock, prog.HTTP)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		httpDone = make(chan error, 1)
-		go func() { httpDone <- ServeHTTP(ctx, sock, prog.HTTP) }()
+		go func() { httpDone <- serveHTTP() }()
 	}
 	in := &counting{r: os.Stdin}
 	rpcDone := make(chan error, 1)
@@ -304,6 +315,16 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 	if method == wire.MethodPing {
 		return struct{}{}, nil
 	}
+	if method == wire.MethodDrain {
+		if s.prog.Drain == nil {
+			return nil, UnknownMethod(method)
+		}
+		var req wire.DrainParams
+		if err := json.Unmarshal(params, &req); err != nil || !req.Action.Valid() || req.TimeoutMS < 0 {
+			return nil, &Error{Code: "invalid_params", Message: "invalid drain request"}
+		}
+		return s.prog.Drain(ctx, req)
+	}
 	ns, rest, found := strings.Cut(method, ".")
 	if !found {
 		return nil, UnknownMethod(method)
@@ -382,7 +403,7 @@ func (s *server) initialize(raw json.RawMessage) (any, error) {
 			res.Contributes[k] = v
 		}
 	}
-	return res, nil
+	return s.prog.Initialization(res), nil
 }
 
 // NoContribution is the error for a call to a contribution the program does not have.

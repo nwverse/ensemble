@@ -315,6 +315,11 @@ func TestWaitingTellsTheSendingConversationThroughTheHub(t *testing.T) {
 	})
 	setControl(t, club, acctID, core.ControlAuto)
 	raw, _ := json.Marshal(map[string]any{"session_key": kRun, "text": "下载公开数据"})
+	var card wire.ConnectorDescribeResult
+	if err := h.Call("connector.actions.describe", wire.ConnectorCallParams{Contribution: Connector, Name: toolSend, Args: raw,
+		ConversationID: "conv_origin", OriginDeviceID: attendedOrigin}, &card); err != nil {
+		t.Fatal(err)
+	}
 	var res wire.ConnectorCallResult
 	if err := h.Call("connector.actions.do", wire.ConnectorDoParams{Contribution: Connector, Name: toolSend, Args: raw,
 		RequestID: "r-wait-1", ConversationID: "conv_origin", OriginDeviceID: attendedOrigin}, &res); err != nil {

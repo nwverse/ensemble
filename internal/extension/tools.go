@@ -70,6 +70,8 @@ type tools struct {
 	panel        *taskPanel // nil: work handed out is not shown on Persona's to-do list
 	waits        *waitWatch // nil: a session waiting for confirmation is not told to the conversation that handed it work
 	autoConfirms autoConfirmVault
+	shown        shownCards
+	writes       writtenOnce
 	handoffs     *handoffWatch // the reverse MCP gateway's hand-offs; nil or without a database: none
 }
 
@@ -1107,7 +1109,13 @@ func startWords(code, providerID string) (string, bool) {
 	return "", false
 }
 
+// describe answers actions.describe: the owner's card for one write, whole (finishCard), or why there is none.
 func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
+	res, err := t.describeWrite(ctx, p)
+	return finishCard(p.Name, res, err)
+}
+
+func (t *tools) describeWrite(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorDescribeResult, error) {
 	unattended := isUnattended(p.Track, p.TrackKind, string(p.OriginDeviceID))
 	switch p.Name {
 	case toolRepoBind, toolRepoAuthorize:
@@ -1156,6 +1164,13 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, explicitModel)
+		sent, note := space.ShowOutgoing(sess.Provider, text, model, false)
+		preview, err := messageCard(outgoing{op: previewOpSend, target: sessionTarget(ctx, space, sess, model), id: sess.SessionKey,
+			subject: note, body: strings.TrimSpace(sent), added: addedRunes(sent, a.Text)})
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		a.Text = text
 		actionName := "以你的身份发给 " + providerName("zh", sess.Provider) + "「" + sess.Title + "」"
 		if sess.Provider == cursorcloud.Name {
@@ -1178,7 +1193,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			actionName += fmt.Sprintf("（跟进租约生效：剩余 %d/%d 轮）", lease.RemainingTurns(), lease.MaxTurns)
 		}
 		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
-			Visible: providerName("zh", sess.Provider)}, Summary: strings.TrimSpace(a.Text)}
+			Visible: providerName("zh", sess.Provider)}, Summary: preview.Body, Preview: preview}
+		t.shown.show(shownKey(p.Name, p.Args), shownDigest(a.Text, model), "", t.club.Now())
 		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
 			accountID: sess.AccountID, sessionKey: sess.SessionKey, leaseID: autoConfirmLeaseID(level, lease),
 			level: level, operation: core.OpSend,
@@ -1247,6 +1263,29 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if err != nil {
 			return wire.ConnectorDescribeResult{}, err
 		}
+		model := effectiveModel(ctx, space, acct.AccountID, acct.Provider, explicitModel)
+		outText, proofTag := text, ""
+		if a.Verify {
+			proofTag = t.shown.tagFor(shownKey(p.Name, p.Args), t.club.Now(), cursorcloud.NewProofTag)
+			outText = strings.TrimSpace(text) + cursorcloud.ProofRequest(proofTag)
+		}
+		sent, note := space.ShowOutgoing(acct.Provider, outText, model, true)
+		opens := "新开一个会话"
+		if title := strings.TrimSpace(a.Title); title != "" {
+			opens += "，标题「" + title + "」"
+		}
+		if repo := strings.TrimSpace(a.Repo); repo != "" {
+			opens += "，仓库 " + repo
+			if branch := strings.TrimSpace(a.Branch); branch != "" {
+				opens += "，分支 " + branch
+			}
+		}
+		preview, err := messageCard(outgoing{op: previewOpStart, id: acct.AccountID, subject: joinSubject(opens, note),
+			target: targetWords(acct, acct.Provider, "", model, acct.CurrentModel, space.SupportsModels(acct.Provider)),
+			body:   strings.TrimSpace(sent), added: addedRunes(sent, a.Text)})
+		if err != nil {
+			return wire.ConnectorDescribeResult{}, err
+		}
 		a.Text = text
 		effModel := cmp.Or(explicitModel, acct.DefaultModel)
 		actionName := "以你的身份在 " + accountName(acct) + " 新开会话"
@@ -1286,7 +1325,8 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 			}
 		}
 		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: actionName,
-			Visible: providerName("zh", acct.Provider)}, Summary: strings.TrimSpace(a.Text)}
+			Visible: providerName("zh", acct.Provider)}, Summary: preview.Body, Preview: preview}
+		t.shown.show(shownKey(p.Name, p.Args), shownDigest(a.Text, model), proofTag, t.club.Now())
 		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
 			accountID: acct.AccountID, level: level, operation: core.OpStart,
 		}, core.Decide(level, core.OpStart, unattended))
@@ -1346,8 +1386,25 @@ func (t *tools) describe(ctx context.Context, p wire.ConnectorCallParams) (wire.
 		if level == core.ControlFollow && lease != nil && verdict == core.Allow {
 			name += fmt.Sprintf("（跟进租约生效：剩余 %d/%d 轮）", lease.RemainingTurns(), lease.MaxTurns)
 		}
-		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: name, Visible: providerName("zh", sess.Provider)},
-			Summary: strings.TrimSpace(a.Then)}
+		res := wire.ConnectorDescribeResult{Action: wire.ConnectorAction{Name: name, Visible: providerName("zh", sess.Provider)}}
+		if strings.TrimSpace(a.Then) != "" {
+			subject := "先停掉它当前这一轮，再发这条消息"
+			if !canInterrupt {
+				subject = "这个 Agent 不能打断：这条消息排在当前这一轮之后发出"
+			}
+			model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, "")
+			sent, note := space.ShowOutgoing(sess.Provider, a.Then, model, false)
+			if res.Preview, err = messageCard(outgoing{op: previewOpInterrupt, target: sessionTarget(ctx, space, sess, model),
+				id: sess.SessionKey, subject: joinSubject(subject, note), body: strings.TrimSpace(sent), added: addedRunes(sent, a.Then)}); err != nil {
+				return wire.ConnectorDescribeResult{}, err
+			}
+			res.Summary = res.Preview.Body
+			t.shown.show(shownKey(p.Name, p.Args), shownDigest(a.Then, model), "", t.club.Now())
+		} else {
+			acct, _ := space.Account(ctx, sess.AccountID)
+			res.Summary = "账号：" + cmp.Or(accountNameWithEmail(acct), providerName("zh", sess.Provider)) + "\n会话：" + sess.Title + "（" + sess.SessionKey + "）\n" +
+				"会停掉它当前正在做的这一轮，会话保留，不发送任何文字。"
+		}
 		res.AutoConfirm = t.issueAutoConfirm(p, autoConfirmRecord{
 			accountID: sess.AccountID, sessionKey: sess.SessionKey, leaseID: autoConfirmLeaseID(level, lease),
 			level: level, operation: op,
@@ -1536,7 +1593,17 @@ func (t *tools) accountWithSpace(ctx context.Context, id string, op core.Operati
 	return nil, protocol.Account{}, "", protocol.NotFound("没有这个账号，或用户没有把它交给助手")
 }
 
+// do answers actions.do. A write that sends a text runs once for a request id: a repeat gets the first one's answer.
 func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.ConnectorCallResult, error) {
+	return t.writes.do(ctx, p, t.club.Now, func() (wire.ConnectorCallResult, error) {
+		if res, ok, err := t.alreadyWritten(ctx, p); ok || err != nil {
+			return res, err
+		}
+		return t.doWrite(ctx, p)
+	})
+}
+
+func (t *tools) doWrite(ctx context.Context, p wire.ConnectorDoParams) (wire.ConnectorCallResult, error) {
 	approved, err := t.takeAutoConfirm(p)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
@@ -1579,7 +1646,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 				return wire.ConnectorCallResult{}, err
 			}
 		}
-		res, err := t.sendWithModel(ctx, a.SessionKey, a.Text, a.Model, p.RequestID, "", unattended, toolSend, approved)
+		res, err := t.sendShown(ctx, p, a.SessionKey, a.Text, a.Model, "", unattended, approved)
 		if err == nil {
 			t.panel.dispatch(ctx, a.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
 			t.waits.origin(a.SessionKey, string(p.ConversationID), a.TodoID)
@@ -1614,6 +1681,11 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			return wire.ConnectorCallResult{}, err
 		}
 		if a.Text, _, err = t.withMCPRefs(ctx, space, acct.AccountID, acct.Provider, a.Text, a.mcpRefs); err != nil {
+			return wire.ConnectorCallResult{}, err
+		}
+		model := effectiveModel(ctx, space, acct.AccountID, acct.Provider, explicitModel)
+		proofTag, err := t.shown.take(shownKey(p.Name, p.Args), shownDigest(a.Text, model), t.club.Now())
+		if err != nil {
 			return wire.ConnectorCallResult{}, err
 		}
 		if err := exhausted(acct.Quota, t.club.Now().UnixMilli()); err != nil {
@@ -1656,14 +1728,19 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			Bypass:     bypass,
 			Reason:     reason,
 		})
+		// On record before the launch: a repeat after a restart must not start a second one.
+		if err := t.noteStart(ctx, space, p); err != nil {
+			return wire.ConnectorCallResult{}, err
+		}
 		var res json.RawMessage
 		startPayload := map[string]any{"account_id": a.AccountID,
 			"text": a.Text, "title": a.Title, "client_id": clientID(p.RequestID)}
-		if explicitModel != "" {
-			startPayload["model"] = explicitModel
+		if model != "" { // the one on the card, also when it is the account's default
+			startPayload["model"] = model
 		}
 		if a.Verify {
 			startPayload["verify"] = true
+			startPayload["proof_tag"] = proofTag
 		}
 		if repo := strings.TrimSpace(a.Repo); repo != "" {
 			startPayload["repo"] = repo
@@ -1673,10 +1750,15 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		}
 		if err := call(ctx, t.club, protocol.MethodClubSessionsStart, startPayload, &res); err != nil {
 			if words, ok := startWords(protocol.ReasonOf(err), acct.Provider); ok {
-				return wire.ConnectorCallResult{}, protocol.Failure(protocol.ReasonOf(err), words)
+				err = protocol.Failure(protocol.ReasonOf(err), words)
+			} else {
+				err = t.explained(ctx, a.AccountID, err)
 			}
-			return wire.ConnectorCallResult{}, t.explained(ctx, a.AccountID, err)
+			t.settleStart(ctx, space, p, "", err)
+			return wire.ConnectorCallResult{}, err
 		}
+		text := "已新开会话：" + string(res)
+		t.settleStart(ctx, space, p, text, nil)
 		var started struct {
 			SessionKey string `json:"sessionKey"`
 		}
@@ -1684,7 +1766,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			t.panel.dispatch(ctx, started.SessionKey, clientID(p.RequestID), strings.TrimSpace(a.TodoID), a.Text)
 			t.waits.origin(started.SessionKey, string(p.ConversationID), a.TodoID)
 		}
-		return wire.ConnectorCallResult{Text: "已新开会话：" + string(res)}, nil
+		return wire.ConnectorCallResult{Text: text}, nil
 	case toolInterrupt:
 		var a interruptArgs
 		if err := args(p.Args, &a); err != nil {
@@ -1694,7 +1776,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 			if strings.TrimSpace(a.Then) == "" {
 				return wire.ConnectorCallResult{}, protocol.Unsupported("这个 Agent 不能打断")
 			}
-			return t.sendWithContext(ctx, a.SessionKey, a.Then, p.RequestID, "没有打断成功（这个 Agent 不能打断），新指令排在当前这一轮之后。", unattended, toolInterrupt, approved)
+			return t.sendShown(ctx, p, a.SessionKey, a.Then, "", interruptQueued, unattended, approved)
 		}
 		op := core.OpInterrupt
 		if strings.TrimSpace(a.Then) != "" {
@@ -1703,6 +1785,12 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		space, sess, level, lease, _, err := t.sendableWithLease(ctx, a.SessionKey, a.Then, op, unattended, toolInterrupt)
 		if err != nil {
 			return wire.ConnectorCallResult{}, err
+		}
+		model := ""
+		if op == core.OpSend {
+			if model, err = t.takeShown(ctx, p, space, sess, a.Then, ""); err != nil {
+				return wire.ConnectorCallResult{}, err
+			}
 		}
 		if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, op, unattended, p.RequestID, toolInterrupt, a.Then, lease, approved); err != nil {
 			return wire.ConnectorCallResult{}, err
@@ -1713,7 +1801,7 @@ func (t *tools) do(ctx context.Context, p wire.ConnectorDoParams) (wire.Connecto
 		if strings.TrimSpace(a.Then) == "" {
 			return wire.ConnectorCallResult{Text: "已打断。"}, nil
 		}
-		return t.sendAuthorized(ctx, space, sess, a.Then, p.RequestID, "已打断。")
+		return t.sendAuthorizedWithModel(ctx, space, sess, a.Then, model, p.RequestID, interruptDone)
 	}
 	return wire.ConnectorCallResult{}, ext.UnknownMethod(p.Name)
 }
@@ -1851,37 +1939,36 @@ func (t *tools) authorizeAndAuditSessionWrite(ctx context.Context, space *core.S
 	return nil
 }
 
-func (t *tools) send(ctx context.Context, key, text, requestID, before string) (wire.ConnectorCallResult, error) {
-	return t.sendWithModel(ctx, key, text, "", requestID, before, false, toolSend, nil)
-}
-
-// sendWithContext is the non-model entry used by the interrupt-fallback path and other callers that carry no model
-// argument; the guarded auto-confirm credential (if any) is threaded through to the shared model-aware path.
-func (t *tools) sendWithContext(ctx context.Context, key, text, requestID, before string, unattended bool, toolName string, approved *autoConfirmRecord) (wire.ConnectorCallResult, error) {
-	return t.sendWithModel(ctx, key, text, "", requestID, before, unattended, toolName, approved)
-}
-
-func (t *tools) sendWithModel(ctx context.Context, key, text, model, requestID, before string, unattended bool, toolName string, approved *autoConfirmRecord) (wire.ConnectorCallResult, error) {
-	explicitModel, err := core.ValidateModelName(model)
+// sendShown sends text to a session after checking it, and the model, against the card the owner allowed.
+func (t *tools) sendShown(ctx context.Context, p wire.ConnectorDoParams, key, text, explicit, before string, unattended bool, approved *autoConfirmRecord) (wire.ConnectorCallResult, error) {
+	explicit, err := core.ValidateModelName(explicit)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
-	space, sess, level, lease, _, err := t.sendableWithLease(ctx, key, text, core.OpSend, unattended, toolName)
+	space, sess, level, lease, _, err := t.sendableWithLease(ctx, key, text, core.OpSend, unattended, p.Name)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
-	if explicitModel != "" && !space.SupportsModels(sess.Provider) {
+	if explicit != "" && !space.SupportsModels(sess.Provider) {
 		return wire.ConnectorCallResult{}, protocol.Unsupported(providerName("zh", sess.Provider) + " 不支持指定模型，请去掉 model 参数再试。").
 			Because(provider.CodeModelUnavailable)
 	}
-	if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, unattended, requestID, toolName, text, lease, approved); err != nil {
+	model, err := t.takeShown(ctx, p, space, sess, text, explicit)
+	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
-	return t.sendAuthorizedWithModel(ctx, space, sess, text, explicitModel, requestID, before)
+	if err := t.authorizeAndAuditSessionWrite(ctx, space, sess, level, core.OpSend, unattended, p.RequestID, p.Name, text, lease, approved); err != nil {
+		return wire.ConnectorCallResult{}, err
+	}
+	return t.sendAuthorizedWithModel(ctx, space, sess, text, model, p.RequestID, before)
 }
 
-func (t *tools) sendAuthorized(ctx context.Context, space *core.Space, sess protocol.Session, text, requestID, before string) (wire.ConnectorCallResult, error) {
-	return t.sendAuthorizedWithModel(ctx, space, sess, text, "", requestID, before)
+// takeShown uses up the card for text and returns the model it named, which the send then asks for by name: the
+// account's default may change once more before it goes out.
+func (t *tools) takeShown(ctx context.Context, p wire.ConnectorDoParams, space *core.Space, sess protocol.Session, text, explicit string) (string, error) {
+	model := effectiveModel(ctx, space, sess.AccountID, sess.Provider, explicit)
+	_, err := t.shown.take(shownKey(p.Name, p.Args), shownDigest(text, model), t.club.Now())
+	return model, err
 }
 
 func (t *tools) sendAuthorizedWithModel(ctx context.Context, space *core.Space, sess protocol.Session, text, model, requestID, before string) (wire.ConnectorCallResult, error) {
@@ -1889,6 +1976,11 @@ func (t *tools) sendAuthorizedWithModel(ctx context.Context, space *core.Space, 
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
+	return t.sentWords(ctx, space, sess.AccountID, msg, before), nil
+}
+
+// sentWords says how a send ended.
+func (t *tools) sentWords(ctx context.Context, space *core.Space, accountID string, msg protocol.Message, before string) wire.ConnectorCallResult {
 	status := ""
 	if msg.Local != nil {
 		status = msg.Local.Status
@@ -1900,7 +1992,7 @@ func (t *tools) sendAuthorizedWithModel(ctx context.Context, space *core.Space, 
 	case protocol.LocalUnconfirmed:
 		words = "可能已经送达，但没有得到确认：先用 club_agent_read 确认，再决定是否重发；不要直接重发。"
 		if msg.Local.Error != "" && providerCode(msg.Local.Error) {
-			acct, _ := space.Account(ctx, sess.AccountID)
+			acct, _ := space.Account(ctx, accountID)
 			if p, ok := problemOf("zh", msg.Local.Error, newPlacer(space, t.browser).of(ctx, acct, msg.Local.Error)); ok {
 				words += "没确认的原因：" + p.What
 			}
@@ -1908,7 +2000,7 @@ func (t *tools) sendAuthorizedWithModel(ctx context.Context, space *core.Space, 
 	case protocol.LocalFailed:
 		words = "没有发出去"
 		if msg.Local.Error != "" {
-			words += "：" + t.problemWords(ctx, space, sess.AccountID, msg.Local.Error)
+			words += "：" + t.problemWords(ctx, space, accountID, msg.Local.Error)
 		} else {
 			words += "。"
 		}
@@ -1918,7 +2010,7 @@ func (t *tools) sendAuthorizedWithModel(ctx context.Context, space *core.Space, 
 	if before != "" {
 		words = before + words
 	}
-	return wire.ConnectorCallResult{Text: words}, nil
+	return wire.ConnectorCallResult{Text: words}
 }
 
 // clientID is the outbox client id of a write: the same for the hub's same request id, so a write the hub runs

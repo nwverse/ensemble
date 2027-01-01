@@ -526,6 +526,17 @@ type HistoryWanter interface {
 	WantsHistory() bool
 }
 
+// HistoryNote tells the owner that a HistoryWanter's send carries the session's earlier messages.
+const HistoryNote = "会连同这个会话最近的对话一起发给对方（直连接口不保存对话，每次都要带上）"
+
+// OutgoingShower is a provider that hands its service something else than, or more than, the text of a send: the owner
+// is shown what it really sends before allowing it.
+type OutgoingShower interface {
+	// ShowOutgoing is the text that goes out for text with model ("" when none is chosen), and what goes with it in
+	// words ("" when nothing does). start says the text opens a new session.
+	ShowOutgoing(text, model string, start bool) (sent, note string)
+}
+
 // StoredTextsWanter is a provider that reads long messages in extra requests and wants ListOptions.Known and
 // ListOptions.Partial filled in; for the others the caller does not read the store for them.
 type StoredTextsWanter interface {

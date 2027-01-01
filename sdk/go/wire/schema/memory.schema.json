@@ -13,6 +13,12 @@
       "type": "string",
       "enum": ["not_ready", "failed"]
     },
+    "MemoryCallerScene": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["owner_main", "owner_leader", "owner_private_space", "work_space", "dev_agent_handoff", "outward", "lockscreen_push", "third_party_ext"],
+      "description": "The authoritative platform caller scene controlling access to life and health memories. Empty or unrecognized scenes fail closed to work_space."
+    },
     "MemoryEntriesParams": {
       "description": "memory.entries: one page of the contribution's entries, most important first (standing ones first, then by rank, then newest). Read-only: answering changes nothing in the program's state.",
       "type": "object",
@@ -22,8 +28,11 @@
         "space": {"type": "string"},
         "domain": {"type": "string", "enum": ["work", "life", "health", "general"]},
         "query": {"type": "string"},
+        "all_shared_projects": {"type": "boolean", "description": "Negotiated v2 only. Explicit main-space worker search across shared projects. Requires shared visibility and no project filters."},
         "projects": {"type": "array", "items": {"type": "string"}},
         "layers": {"type": "array", "items": {"type": "string", "enum": ["interaction_rule", "domain_principle", "stance", "portrait", "fact"]}},
+        "caller_scene": {"$ref": "#/$defs/MemoryCallerScene", "description": "The authoritative platform caller scene for scene-scoped reads; omitted for unfiltered full-pool sync."},
+        "authorized_tiers": {"type": "array", "maxItems": 8, "items": {"type": "string", "enum": ["life", "health"]}, "description": "Optional explicit privacy tiers granted when caller_scene is third_party_ext; ignored for other scenes."},
         "after": {"type": "string", "maxLength": 512, "description": "The previous page's after, to read on; empty for the first page."}
       },
       "required": ["contribution", "limit"]
@@ -34,6 +43,7 @@
       "properties": {
         "entries": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/MemoryEntry"}},
         "tagged": {"type": "boolean"},
+        "all_shared_projects": {"type": "boolean", "description": "True on every page acknowledging an all_shared_projects request, including empty answers."},
         "has_more": {"type": "boolean", "description": "Another page follows; ask again with after. When true, after must be set: true with an empty after counts as the end of the entries."},
         "after": {"type": "string", "maxLength": 512, "description": "Opaque: what to send as after for the next page; required in practice whenever has_more is true."},
         "standing_bytes": {"type": "integer", "minimum": 0, "description": "The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub keeps this budget apart from its own memory ledger's and takes the largest any page states; the rendered standing section is limited to 4096 bytes, including when this field is omitted or zero. Entries past it are left out, the most important kept."}
@@ -56,12 +66,14 @@
         "layer": {"type": "string", "enum": ["interaction_rule", "domain_principle", "stance", "portrait", "fact"]},
         "domain": {"type": "string", "enum": ["work", "life", "health", "general"]},
         "source_ref": {"type": "string"},
+        "source_refs": {"type": "array", "maxItems": 32, "items": {"type": "string"}},
+        "observation": {"type": "boolean"},
         "updated_at": {"type": "string", "description": "RFC 3339 timestamp.", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T"},
         "speaker_verified": {"type": "boolean", "x-go-pointer": true},
         "topic": {"type": "string"},
         "where": {"$ref": "#/$defs/MemoryWhere", "description": "Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space, project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension states no location condition and the hub's current behavior is unchanged. A malformed block or an unknown enum is ignored as the where dimension alone; the entry, who and when are kept."},
         "who": {"$ref": "#/$defs/MemoryWho", "description": "Optional applicability actor (who is doing the work the entry is for): main conversation, direction supervisor, dispatched worker assistant or background processing, with the same three-way mode. Left out: no actor condition and current behavior unchanged. A malformed block or an unknown enum is ignored as the who dimension alone; the entry, where and when are kept."},
-        "when": {"$ref": "#/$defs/MemoryWhen", "description": "Optional validity window (start and end, a date or an event that closes the window), with the same three-way mode. Left out: no time condition and current behavior unchanged. A malformed block, a bad date or an unknown enum is ignored as the when dimension alone; the entry, where and who are kept."}
+        "when": {"$ref": "#/$defs/MemoryWhen", "description": "Optional validity window (start and end, a date or an event that closes the window), with the same three-way mode. Left out: no time condition and current behavior unchanged. A malformed block, a bad date or an unknown enum is ignored as the when dimension alone; the entry, where and who are kept. An explicit todo_closed end that fails validation, including a block whose other fields have a JSON type error, keeps an unresolvable close constraint with any invalid ref cleared so the entry hides when applicability filtering is on."}
       },
       "required": ["id", "text", "status"]
     },
@@ -100,7 +112,7 @@
       "required": ["mode"]
     },
     "MemoryWho": {
-      "description": "The who dimension of applicability: which kind of actor the entry is for. executors lists the roles the entry explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or supervisor conversation), worker (an agent dispatched on a task), background (background processing). With the opt-in applicability assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and applies a limited list; unknown roles fail open. Off or absent, the block never filters.",
+      "description": "The who dimension of applicability: which kind of actor the entry is for. executors lists the roles the entry explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or supervisor conversation), worker (an agent dispatched on a task), background (background processing). With the opt-in applicability assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and applies a limited list; when the list names roles, an empty or unknown receiving role fails closed, while an empty list still fails open. Off or absent, the block never filters.",
       "type": "object",
       "properties": {
         "mode": {"$ref": "#/$defs/MemoryApplicabilityMode"},
@@ -109,7 +121,7 @@
       "required": ["mode"]
     },
     "MemoryWhenEnd": {
-      "description": "The end of a validity window. Give date at day (YYYY-MM-DD), month (YYYY-MM) or year (YYYY) precision, or event with todo_closed when the window ends when a to-do closes (ref is the optional stable to-do id, label its short title); the extension settles the calendar date once the event arrives. date and event are alternatives; an end block with neither is malformed.",
+      "description": "The end of a validity window. Give date at day (YYYY-MM-DD), month (YYYY-MM) or year (YYYY) precision, or event with todo_closed when the window ends when a to-do closes (ref is the optional stable to-do id, label its short title; with applicability filtering on, an omitted, unresolved, unknown or closed referenced to-do hides the entry); the extension settles the calendar date once the event arrives. date and event are alternatives; an end block with neither is malformed.",
       "type": "object",
       "properties": {
         "date": {"type": "string", "maxLength": 10, "pattern": "^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$"},
@@ -119,7 +131,7 @@
       }
     },
     "MemoryWhen": {
-      "description": "The when dimension of applicability: the entry's own validity window, independent of its category. mode is the three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose referenced to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.",
+      "description": "The when dimension of applicability: the entry's own validity window, independent of its category. mode is the three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose referenced to-do is not confirmed open; ref may be omitted, but an omitted, unresolved, unknown or closed reference hides the entry. Off or absent, the block never filters.",
       "type": "object",
       "properties": {
         "mode": {"$ref": "#/$defs/MemoryApplicabilityMode"},
@@ -127,6 +139,399 @@
         "end": {"$ref": "#/$defs/MemoryWhenEnd"}
       },
       "required": ["mode"]
+    },
+    "MemoryBriefSessionID": {
+      "type": "string", "x-id": "MemoryBriefSessionID", "minLength": 1, "maxLength": 128,
+      "description": "An opaque conversation or session coordinate for a brief request; never parsed by the extension protocol."
+    },
+    "MemoryTraceID": {
+      "type": "string", "x-id": "MemoryTraceID", "maxLength": 128,
+      "description": "An opaque trace identifier used to correlate a brief response with platform-side diagnostics."
+    },
+    "MemoryFrameID": {
+      "type": "string", "x-id": "MemoryFrameID", "maxLength": 128,
+      "description": "An opaque historical frame identifier."
+    },
+    "MemoryPositionID": {
+      "type": "string", "x-id": "MemoryPositionID", "maxLength": 128,
+      "description": "An opaque position identifier inside a conflict pair."
+    },
+    "MemoryRulerID": {
+      "type": "string", "x-id": "MemoryRulerID", "maxLength": 128,
+      "description": "An opaque paired-ruler identifier."
+    },
+    "MemoryBatchID": {
+      "type": "string", "x-id": "MemoryBatchID", "minLength": 8, "maxLength": 128,
+      "description": "A stable feedback batch identifier. Retries of the same batch reuse it."
+    },
+    "MemoryLedgerTargetID": {
+      "type": "string", "x-id": "MemoryLedgerTargetID", "maxLength": 128,
+      "description": "An opaque target of an explicit supersede event."
+    },
+    "MemoryTensionTrigger": {
+      "type": "string", "x-enum": "closed", "enum": ["topic_open", "topic_shift", "fork_reopen"],
+      "description": "Why the platform asked for a tension brief. The platform's trigger may be approximate."
+    },
+    "MemoryBriefDomain": {
+      "type": "string", "x-enum": "closed", "enum": ["work", "life", "health", "general"],
+      "description": "The domain of the current fork."
+    },
+    "MemoryKnownBodyState": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"],
+      "description": "A platform-supplied body state for one evidence reference."
+    },
+    "MemoryTensionBriefStatus": {
+      "type": "string", "x-enum": "closed", "enum": ["ok", "no_analogy", "shadow_empty", "degraded"],
+      "description": "The program's brief status. An unknown future value is retained on the wire and treated as unavailable by consumers, not as a valid analogy."
+    },
+    "MemoryFeedbackEventType": {
+      "type": "string", "x-enum": "closed", "enum": ["confirmed_decision", "explicit_supersede", "negative_transfer"],
+      "description": "The kind of one delayed ledger event."
+    },
+    "MemoryFeedbackActorRole": {
+      "type": "string", "x-enum": "closed", "enum": ["owner", "assistant", "system"],
+      "description": "The actor role asserted by the platform. Only internally derived, hub-verified provenance is meaningful."
+    },
+    "MemoryFeedbackOriginType": {
+      "type": "string", "x-enum": "closed", "enum": ["direct_user_turn", "assistant_summary", "auto_compact"],
+      "description": "The turn origin asserted by the platform."
+    },
+    "MemoryFeedbackTrigger": {
+      "type": "string", "x-enum": "closed", "enum": ["topic_close", "pre_compact", "explicit_confirm"],
+      "description": "The delayed delivery trigger."
+    },
+    "MemoryKnownEvidenceState": {
+      "type": "object",
+      "description": "A body-state snapshot the platform supplies for an evidence reference.",
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "maxLength": 160},
+        "body_state": {"$ref": "#/$defs/MemoryKnownBodyState"},
+        "stale_fetched_at": {"type": "string"}
+      },
+      "required": ["ref", "body_state"]
+    },
+    "MemoryTensionBriefParams": {
+      "type": "object",
+      "description": "memory.tension_brief: a read-only request for carefully gated historical analogies relevant to one current fork. The contribution id comes from the manifest item, not from caller-selected text. Unknown optional fields are ignored for forward compatibility.",
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The memory_sources item's id."},
+        "session_id": {"$ref": "#/$defs/MemoryBriefSessionID"},
+        "trigger": {"$ref": "#/$defs/MemoryTensionTrigger"},
+        "domain": {"$ref": "#/$defs/MemoryBriefDomain"},
+        "space": {"type": "string", "maxLength": 128},
+        "is_owner_private_space": {"type": "boolean"},
+        "caller_scene": {"$ref": "#/$defs/MemoryCallerScene", "description": "The authoritative platform caller scene controlling access to life and health memories."},
+        "projects": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "current_fork": {"type": "string", "minLength": 4, "description": "The current question or fork, not an entire conversation transcript."},
+        "tension_poles": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+        "hard_constraints": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
+        "known_evidence_states": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/MemoryKnownEvidenceState"}},
+        "exclude_frame_ids": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/MemoryFrameID"}},
+        "max_bytes": {"type": "integer", "minimum": 512, "maximum": 1536, "description": "The program's serialized answer budget. The platform checks the final response bytes and does not promise which fields are trimmed first."},
+        "budget_ms": {"type": "integer", "minimum": 1, "maximum": 8000, "description": "The program-side work budget in milliseconds."}
+      },
+      "required": ["contribution", "domain", "current_fork"]
+    },
+    "MemoryConflictPair": {
+      "type": "object",
+      "properties": {
+        "position_a_id": {"$ref": "#/$defs/MemoryPositionID"},
+        "position_b_id": {"$ref": "#/$defs/MemoryPositionID"},
+        "claim_a": {"type": "string"},
+        "condition_a": {"type": "string"},
+        "at_a": {"type": "string"},
+        "claim_b": {"type": "string"},
+        "condition_b": {"type": "string"},
+        "at_b": {"type": "string"},
+        "can_ask_user": {"type": "boolean"}
+      },
+      "required": ["position_a_id", "position_b_id", "claim_a", "claim_b", "can_ask_user"]
+    },
+    "MemoryEvidenceGap": {
+      "type": "object",
+      "properties": {
+        "ref": {"type": "string"},
+        "body_state": {"$ref": "#/$defs/MemoryKnownBodyState"},
+        "note": {"type": "string"}
+      },
+      "required": ["ref", "body_state"]
+    },
+    "MemoryPairedRuler": {
+      "type": "object",
+      "description": "A derived ruler that may only be shown together with its gated analogy.",
+      "properties": {
+        "ruler_id": {"$ref": "#/$defs/MemoryRulerID"},
+        "principle": {"type": "string"},
+        "failure_boundary": {"type": "string"}
+      },
+      "required": ["ruler_id", "principle", "failure_boundary"]
+    },
+    "MemoryTensionBriefAnalogy": {
+      "type": "object",
+      "properties": {
+        "frame_id": {"$ref": "#/$defs/MemoryFrameID"},
+        "origin_domain": {"type": "string"},
+        "life_personal_only": {"type": "boolean"},
+        "origin_space": {"type": "string"},
+        "outcome": {"type": "string", "description": "Unknown, held or regretted; consumers treat unknown future values conservatively."},
+        "shared_structure": {"type": "string"},
+        "mismatch_risk": {"type": "string", "description": "Required non-empty warning about how the analogy may misapply."},
+        "do_not_transfer_if": {"type": "string"},
+        "source_refs": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 128},
+          "description": "Opaque generic source handles. At most three values, each at most 128 UTF-8 bytes. The platform parses and rechecks authorization later; no prefix is assumed here."},
+        "paired_ruler": {"$ref": "#/$defs/MemoryPairedRuler"}
+      },
+      "required": ["frame_id", "origin_domain", "outcome", "shared_structure", "mismatch_risk", "do_not_transfer_if", "source_refs"]
+    },
+    "MemoryTensionBriefResult": {
+      "type": "object",
+      "description": "A bounded tension brief. mode includes off and may carry unknown future values; consumers must degrade an unknown mode to no visible analogy. The platform checks the final serialized size against max_bytes rather than relying on a particular trim order.",
+      "properties": {
+        "schema_version": {"type": "string"},
+        "mode": {"type": "string", "description": "Known values include off, shadow and on. Unknown values are forward-compatible and produce no visible analogy."},
+        "status": {"$ref": "#/$defs/MemoryTensionBriefStatus"},
+        "no_analogy_reason": {"type": "string"},
+        "trace_id": {"$ref": "#/$defs/MemoryTraceID"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "fork": {"type": "string"},
+        "conflict_pairs": {"type": "array", "items": {"$ref": "#/$defs/MemoryConflictPair"}},
+        "open_slots": {"type": "array", "items": {"type": "string"}},
+        "evidence_gaps": {"type": "array", "items": {"$ref": "#/$defs/MemoryEvidenceGap"}},
+        "analogies": {"type": "array", "items": {"$ref": "#/$defs/MemoryTensionBriefAnalogy"}},
+        "warnings": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["schema_version", "mode", "status", "trace_id", "bytes", "fork", "analogies"]
+    },
+    "MemoryFeedbackAuth": {
+      "type": "object",
+      "properties": {
+        "actor_role": {"$ref": "#/$defs/MemoryFeedbackActorRole"},
+        "origin_type": {"$ref": "#/$defs/MemoryFeedbackOriginType"},
+        "hub_verified": {"type": "boolean"}
+      },
+      "required": ["actor_role", "origin_type", "hub_verified"]
+    },
+    "MemoryConfirmedDecision": {
+      "type": "object",
+      "properties": {
+        "topic": {"type": "string"},
+        "proposition": {"type": "string"},
+        "condition": {"type": "string"},
+        "commitment": {"type": "string", "description": "hard_decision or conditional."},
+        "speech_act": {"type": "string"}
+      },
+      "required": ["topic", "proposition", "commitment"]
+    },
+    "MemoryExplicitSupersede": {
+      "type": "object",
+      "properties": {
+        "target_id": {"$ref": "#/$defs/MemoryLedgerTargetID"},
+        "basis": {"type": "string"},
+        "side_by_side_shown": {"type": "boolean"},
+        "new_proposition": {"type": "string"},
+        "new_condition": {"type": "string"}
+      },
+      "required": ["target_id", "basis", "new_proposition"]
+    },
+    "MemoryNegativeTransfer": {
+      "type": "object",
+      "properties": {
+        "frame_id": {"$ref": "#/$defs/MemoryFrameID"},
+        "target_tension": {"type": "string"},
+        "reason": {"type": "string"},
+        "break_condition": {"type": "string"},
+        "trace_id": {"$ref": "#/$defs/MemoryTraceID"}
+      },
+      "required": ["frame_id", "target_tension", "reason"]
+    },
+    "MemoryLedgerFeedbackEvent": {
+      "type": "object",
+      "properties": {
+        "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 256},
+        "event_type": {"$ref": "#/$defs/MemoryFeedbackEventType"},
+        "domain": {"type": "string"},
+        "origin_space": {"type": "string"},
+        "projects": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "recorded_at": {"type": "string", "description": "RFC 3339 timestamp."},
+        "source_ref": {"type": "string", "maxLength": 128},
+        "owner_quote": {"type": "string"},
+        "primed_by_frame_id": {"$ref": "#/$defs/MemoryFrameID"},
+        "confirmed_decision": {"$ref": "#/$defs/MemoryConfirmedDecision"},
+        "explicit_supersede": {"$ref": "#/$defs/MemoryExplicitSupersede"},
+        "negative_transfer": {"$ref": "#/$defs/MemoryNegativeTransfer"}
+      },
+      "required": ["idempotency_key", "event_type", "domain", "recorded_at"]
+    },
+    "MemoryLedgerFeedbackParams": {
+      "type": "object",
+      "description": "memory.ledger_feedback: a delayed batch of ledger events. The contribution and session coordinates are filled by the platform. Retries reuse the same batch and idempotency keys.",
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID"},
+        "batch_id": {"$ref": "#/$defs/MemoryBatchID"},
+        "session_id": {"$ref": "#/$defs/MemoryBriefSessionID"},
+        "trigger": {"$ref": "#/$defs/MemoryFeedbackTrigger"},
+        "emitted_at": {"type": "string", "description": "RFC 3339 timestamp."},
+        "auth": {"$ref": "#/$defs/MemoryFeedbackAuth"},
+        "events": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/MemoryLedgerFeedbackEvent"}}
+      },
+      "required": ["contribution", "batch_id", "session_id", "trigger", "emitted_at", "auth", "events"]
+    },
+    "MemoryFeedbackRejection": {
+      "type": "object",
+      "properties": {
+        "idempotency_key": {"type": "string"},
+        "code": {"type": "string"},
+        "detail": {"type": "string"}
+      },
+      "required": ["idempotency_key", "code"]
+    },
+    "MemoryLedgerFeedbackResult": {
+      "type": "object",
+      "description": "A deterministic per-batch receipt. mode may be off or a future value; consumers treat unknown modes as not applied. applied_to_live is authoritative for whether live memory changed.",
+      "properties": {
+        "batch_id": {"$ref": "#/$defs/MemoryBatchID"},
+        "mode": {"type": "string"},
+        "applied_to_live": {"type": "boolean"},
+        "accepted": {"type": "integer", "minimum": 0},
+        "deduped": {"type": "integer", "minimum": 0},
+        "rejected": {"type": "array", "items": {"$ref": "#/$defs/MemoryFeedbackRejection"}}
+      },
+      "required": ["batch_id", "mode", "applied_to_live", "accepted", "deduped"]
+    },
+    "MemoryRecallItemID": {
+      "type": "string", "x-id": "MemoryRecallItemID", "minLength": 1, "maxLength": 128,
+      "description": "A stable opaque identifier for one unified memory recall item."
+    },
+    "MemoryRecallTaskType": {
+      "type": "string", "x-id": "MemoryRecallTaskType", "maxLength": 64,
+      "description": "An open task-type token passed through from the platform to a memory source without platform-side allowlisting."
+    },
+    "MemoryRecallSubKind": {
+      "type": "string", "x-id": "MemoryRecallSubKind", "maxLength": 64,
+      "description": "An optional subtype token refined by the memory source within a recall item kind."
+    },
+    "MemoryRecallSpeakerVerified": {
+      "type": "boolean", "x-tristate": "MemoryRecallSpeakerVerified",
+      "description": "Whether the speaker attribution of the recalled item was verified."
+    },
+    "MemoryRecallTrigger": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["turn_open", "phase_shift", "tool_error", "miss_retry"],
+      "description": "Why the platform requested unified memory recall."
+    },
+    "MemoryRecallKind": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["workflow_card", "tool_pitfall", "stance_tension", "rule_scoped", "entity_fact", "person_profile"],
+      "description": "Canonical kind of a recalled dynamic memory item. Unknown future values are retained on the wire."
+    },
+    "MemoryRecallItemStatus": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["active", "candidate", "dormant", "retired"],
+      "description": "Lifecycle status of a recalled item. Consumers only inject active items."
+    },
+    "MemoryRecallFeedbackKind": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["miss_report", "expand_request"],
+      "description": "Kind of privacy-minimized recall closure feedback."
+    },
+    "MemoryRecallTriggerIndex": {
+      "type": "object",
+      "description": "Compact trigger metadata attached to a recalled item.",
+      "properties": {
+        "task_types": {"type": "array", "items": {"$ref": "#/$defs/MemoryRecallTaskType"}},
+        "task_hint": {"type": "string"},
+        "tool_scopes": {"type": "array", "items": {"type": "string"}},
+        "error_sigs": {"type": "array", "items": {"type": "string"}},
+        "entities": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "MemoryRecallItem": {
+      "type": "object",
+      "description": "One compact dynamic memory item returned by memory.recall.",
+      "properties": {
+        "id": {"$ref": "#/$defs/MemoryRecallItemID"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "status": {"$ref": "#/$defs/MemoryRecallItemStatus"},
+        "origin_space": {"type": "string"},
+        "standing": {"type": "boolean"},
+        "rank": {"type": "integer"},
+        "domain": {"$ref": "#/$defs/MemoryBriefDomain"},
+        "subjects": {"type": "array", "items": {"type": "string"}},
+        "source_ref": {"type": "string"},
+        "updated_at": {"type": "string"},
+        "speaker_verified": {"type": "boolean", "x-tristate": "MemoryRecallSpeakerVerified"},
+        "supersedes": {"type": "string"},
+        "kind": {"$ref": "#/$defs/MemoryRecallKind"},
+        "sub_kind": {"$ref": "#/$defs/MemoryRecallSubKind"},
+        "triggers": {"$ref": "#/$defs/MemoryRecallTriggerIndex"},
+        "expand_body": {"type": "string"},
+        "lineage_key": {"type": "string"},
+        "ttl_policy": {"type": "string"},
+        "do_instead": {"type": "string"},
+        "task_type": {"$ref": "#/$defs/MemoryRecallTaskType"},
+        "steps": {"type": "array", "items": {"type": "string"}},
+        "anti_patterns": {"type": "array", "items": {"type": "string"}},
+        "verified": {"type": "boolean"},
+        "score": {"type": "integer"}
+      },
+      "required": ["id", "text", "status", "kind"]
+    },
+    "MemoryRecallFeedback": {
+      "type": "object",
+      "description": "A content-free closure event optionally returned by memory.recall on miss_retry.",
+      "properties": {
+        "session_hash": {"type": "string"},
+        "trigger": {"$ref": "#/$defs/MemoryRecallTrigger"},
+        "task_type": {"$ref": "#/$defs/MemoryRecallTaskType"},
+        "missed_item_id_or_hint": {"type": "string", "maxLength": 128},
+        "catalog_handle": {"type": "string", "maxLength": 128},
+        "injected_ids": {"type": "array", "items": {"$ref": "#/$defs/MemoryRecallItemID"}},
+        "kind": {"$ref": "#/$defs/MemoryRecallFeedbackKind"},
+        "day": {"type": "string"}
+      },
+      "required": ["session_hash", "trigger", "kind"]
+    },
+    "MemoryRecallParams": {
+      "type": "object",
+      "description": "memory.recall: a read-only unified recall request across turn_open, phase_shift, tool_error and miss_retry triggers. The platform fills contribution from the manifest, passes through inferred task_type without allowlisting, and sets is_owner_private_space to true only when the session is affirmatively verified as the owner's private personal space.",
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The memory_sources item's id."},
+        "session_id": {"$ref": "#/$defs/MemoryBriefSessionID"},
+        "trigger": {"$ref": "#/$defs/MemoryRecallTrigger"},
+        "domain": {"$ref": "#/$defs/MemoryBriefDomain"},
+        "space": {"type": "string", "maxLength": 128},
+        "is_owner_private_space": {"type": "boolean"},
+        "caller_scene": {"$ref": "#/$defs/MemoryCallerScene", "description": "The authoritative platform caller scene controlling access to life and health memories."},
+        "authorized_tiers": {"type": "array", "maxItems": 8, "items": {"type": "string", "enum": ["life", "health"]}, "description": "Optional explicit privacy tiers granted when caller_scene is third_party_ext; ignored for other scenes."},
+        "projects": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+        "query": {"type": "string", "maxLength": 1024},
+        "task_type": {"$ref": "#/$defs/MemoryRecallTaskType"},
+        "tool_scopes": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "error_sig": {"type": "string", "maxLength": 128},
+        "kinds": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/MemoryRecallKind"}},
+        "entities": {"type": "array", "maxItems": 32, "items": {"type": "string"}},
+        "exclude_ids": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/MemoryRecallItemID"}},
+        "catalog_handle": {"type": "string", "maxLength": 128},
+        "item_ids": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/MemoryRecallItemID"}},
+        "max_bytes": {"type": "integer", "minimum": 128, "maximum": 1400, "description": "Dynamic recall byte ceiling requested for this trigger."},
+        "budget_ms": {"type": "integer", "minimum": 1, "maximum": 8000, "description": "Caller-side work budget in milliseconds."},
+        "tension_active": {"type": "boolean"}
+      },
+      "required": ["contribution", "trigger"]
+    },
+    "MemoryRecallResult": {
+      "type": "object",
+      "description": "Bounded unified recall response. items is always an array, including an empty array when nothing matches or when recall degrades.",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/MemoryRecallItem"}},
+        "total_bytes": {"type": "integer", "minimum": 0},
+        "degraded": {"type": "boolean"},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "trace_id": {"$ref": "#/$defs/MemoryTraceID"},
+        "feedback": {"$ref": "#/$defs/MemoryRecallFeedback"}
+      },
+      "required": ["items", "total_bytes"]
     }
   }
 }

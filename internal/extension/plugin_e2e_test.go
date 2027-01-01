@@ -161,7 +161,11 @@ func TestPluginBehindTheAssistantGates(t *testing.T) {
 		return res.Text, err
 	}
 	describe := func(name string, args any) (wire.ConnectorDescribeResult, error) { return describeAs("", name, args) }
-	do := func(requestID, name string, args any) (string, error) { return doAs("", requestID, name, args) }
+	// do is the owner's yes to a card of the same call; a card that cannot be drawn leaves do to say why.
+	do := func(requestID, name string, args any) (string, error) {
+		_, _ = describe(name, args)
+		return doAs("", requestID, name, args)
+	}
 	send := func(key, text string) map[string]any { return map[string]any{"session_key": key, "text": text} }
 
 	// tools.call is read-only whatever the level: a write tool's name is not a tool there
@@ -292,6 +296,10 @@ func TestPluginBehindTheAssistantGates(t *testing.T) {
 	setControl(t, club, id, core.ControlAuto)
 	if _, err := doAs("background", "auto-bg", toolSend, send(started.SessionKey, "from the background")); err == nil {
 		t.Fatal("unattended send done at auto")
+	}
+	// A card drawn before the burst, allowed after it.
+	if _, err := describe(toolSend, send(started.SessionKey, "one too many")); err != nil {
+		t.Fatal(err)
 	}
 	for i := range core.BurstMaxWrites {
 		if _, err := do(fmt.Sprintf("auto-%d", i), toolSend, send(started.SessionKey, fmt.Sprintf("auto %d", i))); err != nil {

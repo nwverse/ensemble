@@ -67,6 +67,21 @@ func (s *Space) SupportsModels(providerName string) bool {
 	return err == nil && provider.SupportsModels(adapter)
 }
 
+// ShowOutgoing is what providerName really sends for text, and what goes with it in words (provider.OutgoingShower).
+func (s *Space) ShowOutgoing(providerName, text, model string, start bool) (sent, note string) {
+	adapter, err := s.adapter(providerName)
+	if err != nil {
+		return text, ""
+	}
+	if o, ok := adapter.(provider.OutgoingShower); ok {
+		return o.ShowOutgoing(text, model, start)
+	}
+	if wantsHistory(adapter) {
+		return text, provider.HistoryNote
+	}
+	return text, ""
+}
+
 func (s *Space) readDefaultModelsLocked(ctx context.Context) map[string]string {
 	raw, ok, err := s.store.Setting(ctx, settingAccountDefaultModels)
 	if err != nil || !ok || raw == "" {

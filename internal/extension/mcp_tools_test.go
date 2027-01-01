@@ -292,7 +292,11 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 
 	// Sending: the same block; refused for an agent without connectors, a bad repository, repos on a custom server.
 	key := core.SessionKey("claude_duet", dAcct.AccountID, "chan_mcp")
-	if _, err := do(toolSend, map[string]any{"session_key": key, "text": "继续", "mcp_repos": []string{"nwverse/ensemble"}}, ""); err != nil {
+	sendArgs := map[string]any{"session_key": key, "text": "继续", "mcp_repos": []string{"nwverse/ensemble"}}
+	if _, err := describe(toolSend, sendArgs, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := do(toolSend, sendArgs, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, _, texts = duet.counts()

@@ -367,7 +367,7 @@ func TestGeminiModelToolsListStartSendAndRefusal(t *testing.T) {
 
 	// 2. club_agent_start without explicit model inherits account default "Carbon", shows it in confirm card, and sends it.
 	var desc wire.ConnectorDescribeResult
-	if err := invoke("connector.actions.describe", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "check kernel"}, &desc); err != nil {
+	if err := invoke("connector.actions.describe", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "check kernel", "title": "Kernel"}, &desc); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(desc.Action.Name, "work@example.com") || !strings.Contains(desc.Action.Name, "模型：Carbon") {
@@ -390,7 +390,7 @@ func TestGeminiModelToolsListStartSendAndRefusal(t *testing.T) {
 	}
 
 	// 3. Explicit model overrides account default on club_agent_start.
-	if err := invoke("connector.actions.describe", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "override", "model": "Pro"}, &desc); err != nil || !strings.Contains(desc.Action.Name, "模型：Pro") {
+	if err := invoke("connector.actions.describe", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "override", "title": "Pro Task", "model": "Pro"}, &desc); err != nil || !strings.Contains(desc.Action.Name, "模型：Pro") {
 		t.Fatalf("describe explicit override: %+v %v", desc, err)
 	}
 	if err := invoke("connector.actions.do", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "override", "title": "Pro Task", "model": "Pro"}, &res); err != nil {
@@ -407,7 +407,11 @@ func TestGeminiModelToolsListStartSendAndRefusal(t *testing.T) {
 	fg.mu.Lock()
 	fg.startErr = &provider.Error{Code: provider.CodeModelUnavailable}
 	fg.mu.Unlock()
-	if err := invoke("connector.actions.do", toolStart, map[string]any{"account_id": gAcct.AccountID, "text": "bad", "model": "Missing"}, &res); err == nil || !strings.Contains(err.Error(), "没能切换到指定的模型") || !strings.Contains(err.Error(), "静默改用别的模型") {
+	bad := map[string]any{"account_id": gAcct.AccountID, "text": "bad", "model": "Missing"}
+	if err := invoke("connector.actions.describe", toolStart, bad, &desc); err != nil {
+		t.Fatal(err)
+	}
+	if err := invoke("connector.actions.do", toolStart, bad, &res); err == nil || !strings.Contains(err.Error(), "没能切换到指定的模型") || !strings.Contains(err.Error(), "静默改用别的模型") {
 		t.Fatalf("expected clear MODEL_UNAVAILABLE refusal, got %v", err)
 	}
 	fg.mu.Lock()
@@ -424,6 +428,9 @@ func TestGeminiModelToolsListStartSendAndRefusal(t *testing.T) {
 	fg.mu.Lock()
 	fg.sendErr = &provider.Error{Code: provider.CodeModelUnavailable}
 	fg.mu.Unlock()
+	if err := invoke("connector.actions.describe", toolSend, map[string]any{"session_key": sessKey, "text": "bad model send", "model": "Missing"}, &desc); err != nil {
+		t.Fatal(err)
+	}
 	if err := invoke("connector.actions.do", toolSend, map[string]any{"session_key": sessKey, "text": "bad model send", "model": "Missing"}, &res); err != nil || !strings.Contains(res.Text, "没有发出去") || !strings.Contains(res.Text, "没能切换到指定的模型") {
 		t.Fatalf("send model unavailable: %+v %v", res, err)
 	}

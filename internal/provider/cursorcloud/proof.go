@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/nwverse/ensemble/internal/provider"
@@ -19,6 +20,11 @@ type Proof struct {
 }
 
 func NewProofTag() string { return strings.ToLower(rand.Text()[:12]) }
+
+var proofTagRe = regexp.MustCompile(`^[a-z2-7]{12}$`)
+
+// ValidProofTag says tag has NewProofTag's form.
+func ValidProofTag(tag string) bool { return proofTagRe.MatchString(tag) }
 
 const proofLine = "ENSEMBLE_E2E"
 
