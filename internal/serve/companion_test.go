@@ -116,3 +116,53 @@ func TestCompanionBFFPrivateTransportAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// refusing answers every request with err, as the extension behind the bridge would.
+type refusing struct{ err error }
+
+func (r refusing) Call(context.Context, companion.Request) (companion.Reply, error) {
+	return companion.Reply{}, r.err
+}
+
+// TestCompanionRefusalsReachTheCaller runs each refusal through the real bridge, its socket and the web endpoint.
+func TestCompanionRefusalsReachTheCaller(t *testing.T) {
+	token := strings.Repeat("w", 48)
+	tokens, err := NewTokens(TokensFile{Write: []string{token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{companion.ErrInvalid, http.StatusBadRequest, "invalid_request"},
+		{companion.ErrDenied, http.StatusForbidden, "persona_scope_denied"},
+		{companion.ErrNotFound, http.StatusNotFound, "persona_target_not_found"},
+		{companion.ErrConflict, http.StatusConflict, "companion_request_conflict"},
+		{companion.ErrUnavailable, http.StatusServiceUnavailable, "persona_companion_unavailable"},
+	} {
+		dir, err := os.MkdirTemp("/tmp", "ens-rf-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		sock, err := companion.StartBridge(t.Context(), dir, refusing{c.err})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := companion.NewUnixClient(sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/v1/web/companion", strings.NewReader(
+			`{"op":"submit","account_id":"accountA","session_id":"sessionA","idempotency_key":"draft-1","text":"fixture"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		NewWithOptions(nil, Options{Web: true, Tokens: tokens, Companion: cp}).Handler().ServeHTTP(w, r)
+		if w.Code != c.status || !strings.Contains(w.Body.String(), `"`+c.code+`"`) {
+			t.Errorf("%v: HTTP %d %s, want %d %s", c.err, w.Code, w.Body, c.status, c.code)
+		}
+	}
+}

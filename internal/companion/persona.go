@@ -215,6 +215,8 @@ func StartBridge(ctx context.Context, dataDir string, upstream Transport) (strin
 		}
 		out, err := upstream.Call(r.Context(), in)
 		switch err {
+		case ErrInvalid:
+			w.WriteHeader(400)
 		case ErrDenied:
 			w.WriteHeader(403)
 		case ErrConflict:

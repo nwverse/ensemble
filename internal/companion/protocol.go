@@ -207,6 +207,8 @@ func (c *UnixClient) Call(ctx context.Context, r Request) (Reply, error) {
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
+	case http.StatusBadRequest:
+		return Reply{}, ErrInvalid
 	case http.StatusForbidden:
 		return Reply{}, ErrDenied
 	case http.StatusNotFound:

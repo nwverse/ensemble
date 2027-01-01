@@ -45,7 +45,7 @@ Sending uses the extension's new `decisions.raise` permission; the extension als
 ## How a send is approved
 
 - The text is one line of at most 200 characters. Text the card would change or cut, or that looks like a secret, is
-  refused, so the owner sees exactly what will be sent.
+  refused with `400` (`invalid_request`) and no card is shown, so the owner sees exactly what will be sent.
 - Persona shows the owner a card with the target and the exact text. Only the owner's own choice of the approve button
   counts: no default, no free text.
 - The approval is tied to the account, conversation, text and current permission. It works for ten minutes from the
