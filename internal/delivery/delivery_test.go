@@ -456,3 +456,36 @@ func TestHashingStopsInTheMiddle(t *testing.T) {
 		}
 	}
 }
+
+// What a git patch has of a binary file is compressed: it is not looked into, and so not handed on. The words in a line
+// of a text file are no such thing.
+func TestBinaryPatchIsNotHandedOver(t *testing.T) {
+	const head = "diff --git a/x.bin b/x.bin\nnew file mode 100644\nindex 0000000..1111111\n"
+	for name, c := range map[string]struct{ file, withheld string }{
+		"a binary file":             {head + "GIT binary patch\nliteral 4\nLcmZQzU|?V{0RjL3\n\nliteral 0\nHcmV?d00001\n\n", "binary_patch"},
+		"with line ends of Windows": {head + "GIT binary patch\r\nliteral 4\r\nLcmZQzU|?V{0RjL3\r\n", "binary_patch"},
+		"after a text file":         {"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n x\n+y\n" + head + "GIT binary patch\ndelta 4\nLcmZQzU|?V{0RjL3\n", "binary_patch"},
+		"the words in a text file":  {"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n GIT binary patch\n-y\n+GIT binary patch\n", ""},
+		"a file git says differs":   {head + "Binary files /dev/null and b/x.bin differ\n", ""},
+	} {
+		f := put(t, []Item{{Name: "x.patch", SHA256: duettest.Sum(c.file)}}, say("1", duettest.Fence("x.patch", c.file))).Files[0]
+		if f.State != Verified || f.Withheld != c.withheld || f.Deliverable != (c.withheld == "") || (f.Body != nil) != f.Deliverable {
+			t.Errorf("%s: %+v, want it withheld for %q", name, f, c.withheld)
+		}
+	}
+}
+
+// When every message may be another task's, all the totals they state are tried, as they are of messages that may not.
+func TestTotalsOfMessagesThatMayBeAnothers(t *testing.T) {
+	file := duettest.Patch("x", 3000)
+	var texts []provider.DeliveryText
+	for i := range 5 {
+		texts = append(texts, shared(say(fmt.Sprint("old", i), duettest.Fence(fmt.Sprintf("x.patch %d/5", i+1), fmt.Sprintf("+an earlier version %d\n", i)))))
+	}
+	for i, p := range duettest.Split(file, 3) {
+		texts = append(texts, shared(say(fmt.Sprint("new", i), duettest.Fence(fmt.Sprintf("x.patch %d/3", i+1), p))))
+	}
+	if f := put(t, []Item{{Name: "x.patch", SHA256: duettest.Sum(file)}}, texts...).Files[0]; !f.Deliverable || !f.Shared {
+		t.Errorf("%+v", f)
+	}
+}

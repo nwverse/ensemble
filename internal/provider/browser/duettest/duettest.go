@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/ensemble/internal/provider/browser"
 )
@@ -96,9 +98,14 @@ type Site struct {
 	// events, fetch or login ("" another one).
 	Before func(step string, s *Site)
 
+	// Slow is how long a script of a step takes before it is run. It ends, as one of browser.run does, at the time it was
+	// given, and then it has not been run.
+	Slow func(step string) time.Duration
+
 	Runs     int
-	Steps    []string // the scripts run, by step
-	Modes    []string // how each of them reads the channel, as Steps: down, back, again or over ("" for other steps)
+	Limits   []time.Duration // the time each script was given, as Steps
+	Steps    []string        // the scripts run, by step
+	Modes    []string        // how each of them reads the channel, as Steps: down, back, again or over ("" for other steps)
 	Requests []string
 	Trace    [][]string // the requests of each script, as Steps
 	// Swapped counts the requests answered while Swap's person was signed in, and SwappedLooks those of them that asked
@@ -227,6 +234,19 @@ func (s *Site) Run(ctx context.Context, req browser.RunRequest) (browser.RunResu
 	s.Steps, s.Modes = append(s.Steps, args.Op), append(s.Modes, args.Mode)
 	if s.Before != nil {
 		s.Before(args.Op, s)
+	}
+	given := time.Duration(req.TimeoutMS) * time.Millisecond
+	s.Limits = append(s.Limits, given)
+	if s.Slow != nil {
+		takes := s.Slow(args.Op)
+		select {
+		case <-time.After(min(takes, given)):
+		case <-ctx.Done():
+			return browser.RunResult{}, ctx.Err()
+		}
+		if takes >= given {
+			return browser.RunResult{}, errors.New("synthetic: the script timed out")
+		}
 	}
 	dir, err := os.MkdirTemp("", "duettest-")
 	if err != nil {

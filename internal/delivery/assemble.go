@@ -18,9 +18,12 @@ import (
 // Bounds of putting the pieces together. All of it ends at assembleTime, of which each file has an equal part of what
 // is left, and a file that never fits ends at fileBytes hashed. A caller that goes away ends it at once. Tests change both.
 var (
-	assembleTime       = 15 * time.Second
+	assembleTime       = Longest - assembleGrace
 	fileBytes    int64 = 256 << 20
 )
+
+// Longest is how long Assemble takes at the longest.
+const Longest = 17 * time.Second
 
 const (
 	// assembleGrace is how much later an answer comes at the latest, when one step that cannot be stopped takes that long.
@@ -75,6 +78,7 @@ type Found struct {
 type numbered struct {
 	pieces map[int][]*block
 	totals map[int]bool // the totals stated; those of messages that may be another task's only when there is no other
+	others map[int]bool // those, until all is read
 	named  bool         // a block names the file, and not which piece it is
 }
 
@@ -169,9 +173,11 @@ func assemble(ctx context.Context, end time.Time, items []Item, texts []provider
 			}
 			f := &files[item]
 			if f.pieces == nil {
-				f.pieces, f.totals = map[int][]*block{}, map[int]bool{}
+				f.pieces, f.totals, f.others = map[int][]*block{}, map[int]bool{}, map[int]bool{}
 			}
-			if of > 0 && (!b.shared || len(f.totals) == 0) {
+			if of > 0 && b.shared {
+				f.others[of] = true
+			} else if of > 0 {
 				f.totals[of] = true
 			}
 			if s := (spot{item, n, b.sum, b.closed}); !seen[s] {
@@ -181,6 +187,11 @@ func assemble(ctx context.Context, end time.Time, items []Item, texts []provider
 		}
 		if all.out {
 			break
+		}
+	}
+	for i := range files {
+		if len(files[i].totals) == 0 {
+			files[i].totals = files[i].others
 		}
 	}
 	out := Found{Files: make([]File, len(items))}

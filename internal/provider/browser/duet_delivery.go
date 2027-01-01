@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -34,13 +35,26 @@ const (
 	duetDeliveryPart     = 30000   // bytes of messages one answer carries (40000 as base64)
 )
 
-// What bounds a read (a connector call has two minutes): all of it, the listing, and the rows of the channel kept track
-// of. Tests lower them.
+// What bounds a read: all of it, the listing, and the rows of the channel kept track of. Tests lower them. A read is over
+// when its time is, or its context's when that comes first, and no script is given more than what is left
+// (duetDeliveryRun).
 var (
-	duetDeliveryTime     = 75 * time.Second
-	duetDeliveryScanTime = 45 * time.Second
+	duetDeliveryTime     = 65 * time.Second
+	duetDeliveryScanTime = 40 * time.Second
 	duetDeliveryTrace    = 20000
 )
+
+const (
+	// duetDeliverySlack is how long before the deadline a script has to have ended. Nobody tells the browser that a
+	// caller has stopped waiting: it goes on until the time the script was given. So that has to end first, or the script
+	// would still be there when the next one comes.
+	duetDeliverySlack = time.Second
+	// duetDeliveryLeast is the least time a script is begun with.
+	duetDeliveryLeast = time.Second
+)
+
+// errDuetDeliveryTime is a script not run, or cut off, as the time was up. What that means is for the caller to say.
+var errDuetDeliveryTime = errors.New("duet delivery: the time is up")
 
 var _ provider.DeliveryReader = (*Adapter)(nil)
 
@@ -252,7 +266,7 @@ const duetDeliveryScanJS = `
         const j = __dlJSON(text), about = __dlTaskID(__dlCard(j)), work = !!j && !j.card && String(j.kind || "") === "activity";
         if (!author) { marks.push({ k: "x", r: id, at, s }); if (!past) out.skipped++; continue; }
         if (!about && !work && (!text.trim() || (!j && /^\s*\{/.test(text)) || (j && __dlTaskish(__dlCard(j))))) marks.push({ k: "x", r: id, at, s });
-        if (about) marks.push(about === T ? { k: "t", r: id, at, s } : { k: "o", r: id, at, s, o: (await __dlShort(about)).slice(0, 16) });
+        if (about) marks.push(about === T ? { k: "t", r: id, at, s } : { k: "o", r: id, at, s, o: (await __dlShort(about)).slice(0, 16), st: __dlStatus(__dlCard(j)).slice(0, 16) });
         if (past || (about && about !== T)) continue;
         if (about) {
           const c = __dlCard(j);
@@ -444,8 +458,9 @@ type duetMark struct {
 	W  string `json:"w"`  // u: its sender
 	Me bool   `json:"me"` // u: the signed-in person's
 	At string `json:"at"`
-	S  int64  `json:"s"` // the service's own number of the row (seq), 0 when it gives none
-	O  string `json:"o"` // o: the other task
+	S  int64  `json:"s"`  // the service's own number of the row (seq), 0 when it gives none
+	O  string `json:"o"`  // o: the other task
+	St string `json:"st"` // o: its status there
 }
 
 // duetDeliveryPage is a listing script's answer.
@@ -772,24 +787,39 @@ func duetOlder(a, b duetMark) bool {
 	return x.before(y)
 }
 
-// duetShared is the mark (an index, newest first; -1 none) of the oldest later dispatch that started another task:
-// a plain message after it may be that task's.
+// duetShared is the mark (an index, newest first; -1 none) after which a plain message may be another task's: the oldest
+// later dispatch that started one, or the dispatch itself when one from before it was still at work. That one was is known
+// by a receipt since the dispatch, or by its last one before, unless that gives a status and not one of a task at work
+// (provider.TaskActive). A task first heard of since the dispatch with no later message before it is another of this
+// dispatch or one of an earlier: its messages may be anywhere since, too.
 func duetShared(marks []duetMark, dispatch string) int {
 	d := slices.IndexFunc(marks, func(m duetMark) bool { return m.K != "" && m.R == dispatch })
-	oldest := map[string]int{}
+	oldest, newest := map[string]int{}, map[string]int{}
 	for i, m := range marks {
-		if m.K == "o" {
-			oldest[m.O] = i
+		if m.K != "o" {
+			continue
 		}
+		if _, met := newest[m.O]; !met {
+			newest[m.O] = i
+		}
+		oldest[m.O] = i
 	}
 	at := -1
-	for _, i := range oldest {
+	for task, i := range oldest {
+		if i > d {
+			if n := newest[task]; n < d || marks[n].St == "" || provider.TaskActive(marks[n].St) {
+				return d
+			}
+			continue
+		}
+		from := d
 		for j := i + 1; j < d; j++ {
 			if marks[j].K == "u" {
-				at = max(at, j)
+				from = j
 				break
 			}
 		}
+		at = max(at, from)
 	}
 	return at
 }
@@ -836,9 +866,25 @@ func duetLost(why string) bool {
 	return why == "auth" || why == "forbidden" || why == "not_found" || why == "gone"
 }
 
+// duetDeliveryRun runs a script that has to have ended before ctx's deadline, the one more try of Adapter.run's included.
+// errDuetDeliveryTime says it was not begun or not waited for, as the time was up; a caller that went away is no such case.
 func duetDeliveryRun(ctx context.Context, a *Adapter, credential, pre, op, body string, args map[string]any, out any) error {
 	args["op"] = op
-	return a.run(ctx, credential, duetScriptPre(duetOrigin+"/duet", args, pre, claudePrelude+duetDeliveryPrelude+body), out)
+	script := duetScriptPre(duetOrigin+"/duet", args, pre, claudePrelude+duetDeliveryPrelude+body)
+	end, bounded := ctx.Deadline()
+	if !bounded {
+		return a.run(ctx, credential, script, out)
+	}
+	end = end.Add(-duetDeliverySlack)
+	late := func() bool { return !errors.Is(ctx.Err(), context.Canceled) && time.Until(end) < duetDeliveryLeast }
+	if late() {
+		return errDuetDeliveryTime
+	}
+	err := a.runUntil(ctx, credential, script, out, end)
+	if err != nil && late() {
+		return errDuetDeliveryTime
+	}
+	return err
 }
 
 func (duetSite) recheckDelivery(ctx context.Context, a *Adapter, credential string, session provider.SessionRef, from provider.DeliveryOrigin) error {
@@ -853,7 +899,9 @@ func (duetSite) recheckDelivery(ctx context.Context, a *Adapter, credential stri
 		Failed  string `json:"failed"`
 		Session string `json:"session"`
 	}
-	if err := duetDeliveryRun(ctx, a, credential, "", "login", duetDeliveryLoginJS, map[string]any{"chan": from.Channel, "main": false, "sid": from.Session}, &p); err != nil {
+	if err := duetDeliveryRun(ctx, a, credential, "", "login", duetDeliveryLoginJS, map[string]any{"chan": from.Channel, "main": false, "sid": from.Session}, &p); errors.Is(err, errDuetDeliveryTime) {
+		return provider.DeliveryRefused{Reason: provider.DeliveryNoRecheck}
+	} else if err != nil {
 		return err
 	}
 	if err := duetDeliveryError(p.Error); err != nil {
@@ -959,7 +1007,12 @@ func (r *duetReading) walk(mode, cur string, cursors map[string]bool) (rest stri
 	for first := true; ; first = false {
 		var p duetDeliveryPage
 		if err := r.run("scan", duetDeliveryScanJS, map[string]any{"main": r.main && r.ch == "", "task": r.q.TaskID, "dispatch": r.q.DispatchID,
-			"mode": mode, "cur": cur, "pages": duetDeliveryPages, "listed": duetDeliveryListed, "marks": duetDeliveryMarks, "rows": duetDeliveryRows}, &p, &p.Who, &p.Error); err != nil {
+			"mode": mode, "cur": cur, "pages": duetDeliveryPages, "listed": duetDeliveryListed, "marks": duetDeliveryMarks, "rows": duetDeliveryRows}, &p, &p.Who, &p.Error); errors.Is(err, errDuetDeliveryTime) {
+			if down {
+				return "", false, provider.DeliveryRefused{Reason: provider.DeliveryScanLimit}
+			}
+			return "", false, nil // as far as it got
+		} else if err != nil {
 			return "", false, err
 		}
 		if p.Chan == "" {
@@ -1054,6 +1107,9 @@ func (r *duetReading) prove() (at duetTime, err error) {
 	scan.Lacks(r.unknown > 0, "unrecognized")
 	r.out.Scans = append(r.out.Scans, scan)
 	created, err := r.task()
+	if errors.Is(err, errDuetDeliveryTime) {
+		return refuse(provider.DeliveryUnconfirmed) // the rest of the proof takes longer than this
+	}
 	if err != nil {
 		return at, err
 	}
@@ -1114,7 +1170,13 @@ func (r *duetReading) session(since duetTime) error {
 	for {
 		var p duetDeliveryPage
 		if err := r.run("events", duetDeliveryEventsJS, map[string]any{"sid": r.sessions[0], "since": since.from.UnixMilli(), "cur": cur,
-			"pages": duetDeliveryPages, "listed": duetDeliveryListed}, &p, &p.Who, &p.Error); err != nil {
+			"pages": duetDeliveryPages, "listed": duetDeliveryListed}, &p, &p.Who, &p.Error); errors.Is(err, errDuetDeliveryTime) {
+			scan.Lacks(true, "time")
+			if cur == "" {
+				scan.State = provider.ScanUnavailable
+			}
+			break
+		} else if err != nil {
 			return err
 		}
 		events += p.Count
@@ -1160,6 +1222,9 @@ func (duetSite) readDelivery(ctx context.Context, a *Adapter, credential string,
 	if ch == "" {
 		r.pre = fmt.Sprintf(duetMainChanJS, sitePrelude, duetPrelude)
 	}
+	ctx, cancel := context.WithDeadline(ctx, r.started.Add(duetDeliveryTime)) // or the caller's, when that is earlier
+	defer cancel()
+	r.ctx = ctx
 	at, err := r.prove()
 	if err != nil {
 		return none, err
@@ -1190,8 +1255,9 @@ func (duetSite) readDelivery(ctx context.Context, a *Adapter, credential string,
 }
 
 // fetch takes the listed messages' bytes, short ones first: a long one must not keep the others back. A message is kept
-// whole or not at all. The service being busy or failing leaves what was read, and says so; when it cannot be told who is
-// signed in, or a source is closed to that person, nothing is handed on, whatever was read before it.
+// whole or not at all. The time being up, or the service being busy or failing, leaves what was read, and says so; when
+// it cannot be told who is signed in, or a source is closed to that person, nothing is handed on, whatever was read
+// before it.
 func (r *duetReading) fetch() error {
 	want := slices.Concat(r.own.texts, r.channel.texts)
 	slices.SortStableFunc(want, func(a, b duetDeliveryText) int { return cmp.Compare(a.Bytes, b.Bytes) })
@@ -1230,7 +1296,9 @@ func (r *duetReading) fetch() error {
 				Data string `json:"data"`
 			} `json:"parts"`
 		}
-		if err := r.run("fetch", duetDeliveryFetchJS, map[string]any{"want": asks, "part": duetDeliveryPart}, &f, &f.Who, &f.Error); err != nil {
+		if err := r.run("fetch", duetDeliveryFetchJS, map[string]any{"want": asks, "part": duetDeliveryPart}, &f, &f.Who, &f.Error); errors.Is(err, errDuetDeliveryTime) {
+			return stop(next, "time")
+		} else if err != nil {
 			if next == 0 || r.ctx.Err() != nil || r.answered {
 				return err
 			}

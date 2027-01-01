@@ -552,3 +552,139 @@ func TestDeliveryIsCancelled(t *testing.T) {
 		cancel()
 	}
 }
+
+// slowPickup is a short file and a long one whose bytes take several scripts, with the time of a pickup lowered: 9 seconds
+// to read, half of one to put together and 5 for the last check.
+func slowPickup(t *testing.T) (fx *deliveryFixture, items []delivery.Item, short string) {
+	old := deliveryTimes
+	t.Cleanup(func() { deliveryTimes = old })
+	deliveryTimes.all, deliveryTimes.assemble, deliveryTimes.recheck = 14500*time.Millisecond, 500*time.Millisecond, 5*time.Second
+	short, long := duettest.Patch("short", 2000), duettest.Patch("long", 70000)
+	fx = newDeliveryFixture(t, duettest.Row{ID: "m_1", Body: duettest.Fence("short.patch", short), At: dlvAt}, duettest.Row{ID: "m_2", Body: duettest.Fence("long.patch", long), At: dlvAt})
+	return fx, []delivery.Item{{Name: "short.patch", SHA256: duettest.Sum(short)}, {Name: "long.patch", SHA256: duettest.Sum(long)}}, short
+}
+
+// hang has the nth script of a step not end by itself, and the last check take a while.
+func hang(fx *deliveryFixture, step string, nth int, login time.Duration) {
+	fx.site.Update(func(s *duettest.Site) {
+		n := 0
+		s.Slow = func(now string) time.Duration {
+			if now == step {
+				if n++; n == nth {
+					return time.Hour
+				}
+			}
+			if now == "login" {
+				return login
+			}
+			return 0
+		}
+	})
+}
+
+// The service hangs in the middle of the bytes: the whole call ends in its time all the same, the file that was there is
+// answered, and the message that was not is told as pending.
+func TestDeliveryEndsWithinTheCall(t *testing.T) {
+	fx, items, short := slowPickup(t)
+	hang(fx, "fetch", 2, 0)
+	start := time.Now()
+	r, err := fx.pickup(items)
+	if took := time.Since(start); took > deliveryTimes.all {
+		t.Errorf("it took %v of %v", took, deliveryTimes.all)
+	}
+	if err != nil || r.Delivery != "partial" || r.Pending != 1 || len(r.Content) != 1 || r.Content[0].Content != short || !strings.Contains(notes(r), "本次时间用完") {
+		t.Errorf("%s, %d pending, %d contents, %q: %v", r.Delivery, r.Pending, len(r.Content), r.Notes, err)
+	}
+	noBlame(t, r)
+	if steps, _ := fx.site.Since(0); steps[len(steps)-1] != "login" {
+		t.Errorf("answered without the last check: %q", steps)
+	}
+}
+
+// The reading used all of its time. The last check has its own still, and a slow one can be done; one that does not end
+// has nothing answered, in time and in words of its own.
+func TestDeliveryLeavesTimeForTheRecheck(t *testing.T) {
+	fx, items, short := slowPickup(t)
+	hang(fx, "fetch", 2, 2*time.Second)
+	start := time.Now()
+	r, err := fx.pickup(items)
+	if took := time.Since(start); err != nil || len(r.Content) != 1 || r.Content[0].Content != short || took > deliveryTimes.all {
+		t.Errorf("a slow check: %d contents after %v, %v", len(r.Content), took, err)
+	}
+	hang(fx, "fetch", 2, time.Hour)
+	start = time.Now()
+	r, err = fx.pickup(items)
+	if took := time.Since(start); err == nil || !strings.Contains(err.Error(), "没能做完返回前的登录和来源核对") || len(r.Content) != 0 || took > deliveryTimes.all {
+		t.Errorf("a check that does not end: %d contents after %v, %v", len(r.Content), took, err)
+	}
+}
+
+// The times are those the hub leaves: with the longest of each step there is some left of its two minutes.
+func TestDeliveryTimesFitTheCall(t *testing.T) {
+	if d := deliveryTimes; d.all > 110*time.Second || d.assemble < delivery.Longest || d.recheck < 20*time.Second || d.all-d.assemble-d.recheck < time.Minute {
+		t.Errorf("%+v", d)
+	}
+}
+
+// A caller that goes away while a script hangs does not wait for it.
+func TestDeliveryIsCancelledWhileAScriptHangs(t *testing.T) {
+	fx, items, _ := onePiece(t)
+	tl := &tools{club: fx.club}
+	raw, _ := json.Marshal(map[string]any{"session_key": fx.key, "task_id": dlvTask, "dispatch_message_id": "m_ask", "files": items})
+	for _, step := range []string{"scan", "fetch", "login"} {
+		ctx, cancel := context.WithCancel(context.Background())
+		var at time.Time
+		fx.site.Update(func(s *duettest.Site) {
+			s.Slow = func(now string) time.Duration {
+				if now != step {
+					return 0
+				}
+				at = time.Now().Add(200 * time.Millisecond)
+				time.AfterFunc(200*time.Millisecond, cancel)
+				return time.Hour
+			}
+		})
+		r, err := tl.deliveryPickup(ctx, raw)
+		if took := time.Since(at); err == nil || r.Text != "" || at.IsZero() || took > time.Second || strings.Contains(err.Error(), "时间用完") {
+			t.Errorf("cancelled at %s: %q %v after %v", step, r.Text, err, took)
+		}
+		cancel()
+	}
+}
+
+// Every piece is there and they do not fit: with a source that was not read whole, a corrected piece may be what was not
+// read, and that is said. When all was read it is not.
+func TestDeliveryOfAWrongSumSaysWhatWasNotRead(t *testing.T) {
+	fx, _, _ := onePiece(t)
+	items := []delivery.Item{{Name: "p.patch", SHA256: duettest.Sum("the corrected one")}}
+	const words = "更正后的分段没读到"
+	fx.site.Update(func(s *duettest.Site) {
+		s.Channels["chan_side"][1].Body = fmt.Sprintf(`{"card":{"type":"task","task_id":%q,"status":"done","task_url":"https://claude.ai/code/cse_Abc"}}`, dlvTask)
+		s.Sessions = map[string][]duettest.Event{"Abc": {}}
+	})
+	if r, err := fx.pickup(items); err != nil || fileStates(r) != delivery.DigestMismatch || strings.Contains(notes(r), words) {
+		t.Errorf("all was read: %s %v %q", fileStates(r), err, r.Notes)
+	}
+	fx.site.Update(func(s *duettest.Site) { // words are read, if not taken for a piece
+		s.Channels["chan_side"] = append(s.Channels["chan_side"], duettest.Row{ID: "m_w", Body: "随便说说", At: dlvAt})
+	})
+	if r, err := fx.pickup(items); err != nil || fileStates(r) != delivery.DigestMismatch || strings.Contains(notes(r), words) {
+		t.Errorf("there are words: %s %v %q", fileStates(r), err, r.Notes)
+	}
+	fx.site.Update(func(s *duettest.Site) {
+		s.Fail = map[string]int{"/events": 500}
+	})
+	if r, err := fx.pickup(items); err != nil || fileStates(r) != delivery.DigestMismatch || !strings.Contains(notes(r), words) {
+		t.Errorf("the session was not read: %s %v %q", fileStates(r), err, r.Notes)
+	}
+}
+
+// A patch with binary content is named and not handed on, and why is said.
+func TestDeliveryWithholdsABinaryPatch(t *testing.T) {
+	file := "diff --git a/x.bin b/x.bin\nnew file mode 100644\nindex 0000000..1111111\nGIT binary patch\nliteral 4\nLcmZQzU|?V{0RjL3\n\n"
+	fx := newDeliveryFixture(t, duettest.Row{ID: "m_1", Body: duettest.Fence("x.patch", file), At: dlvAt})
+	r, err := fx.pickup([]delivery.Item{{Name: "x.patch", SHA256: duettest.Sum(file)}})
+	if err != nil || fileStates(r) != "verified" || r.Files[0].Withheld != "binary_patch" || len(r.Content) != 0 || r.Delivery != "none" || !strings.Contains(notes(r), "GIT binary patch") {
+		t.Errorf("%+v %v", r, err)
+	}
+}

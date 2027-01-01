@@ -53,8 +53,9 @@ const (
 	WithheldMismatch   = "baseline_mismatch"
 	WithheldNeeds      = "baseline_needs_patches" // the asked commit, but with other patches applied first
 	WithheldSecret     = "credential"
-	WithheldArchive    = "archive"     // what is in it is not looked into
-	WithheldUnchecked  = "not_checked" // the time was up before it was looked through for credentials
+	WithheldArchive    = "archive"      // what is in it is not looked into
+	WithheldBinary     = "binary_patch" // a git patch with binary content: it is compressed, and not looked into
+	WithheldUnchecked  = "not_checked"  // the time was up before it was looked through for credentials
 )
 
 // File is what is known of one file.
@@ -68,7 +69,8 @@ type File struct {
 	SecretKinds []string `json:"secret_kinds,omitempty"`
 	SizeBytes   int      `json:"size_bytes,omitempty"`
 	Baseline    string   `json:"baseline,omitempty"` // matched or not_requested, of a deliverable one
-	// Shared says a piece of it is from a message that may be another task's: the SHA-256 shows what it is, not whose.
+	// Shared says a piece of it is from a message that may be another task's, one that may have been at work then too: the
+	// SHA-256 shows what it is, not whose.
 	Shared bool `json:"may_be_another_tasks,omitempty"`
 
 	// Of one that is not verified: the numbers found and not found. That says nothing about what was sent.
@@ -155,6 +157,8 @@ func (f *File) check(ctx context.Context, until time.Time, it Item, b []byte) {
 		f.Withheld = WithheldSecret
 	case safearchive.IsArchive(it.Name) || holdsArchive(b):
 		f.Withheld = WithheldArchive
+	case binaryPatchRe.Match(b):
+		f.Withheld = WithheldBinary
 	case base != "matched" && base != "not_requested":
 		f.Withheld = base
 	default:
@@ -168,6 +172,11 @@ var (
 	archiveMarks  = []string{"PK\x03\x04", "PK\x05\x06", "PK\x07\x08", "\x1f\x8b\x08", "\xfd7zXZ\x00", "7z\xbc\xaf\x27\x1c", "Rar!\x1a\x07", "\x28\xb5\x2f\xfd", "\x04\x22\x4d\x18", "ustar\x00", "ustar  \x00"}
 	archiveStarts = []string{"\x1f\x8b", "BZh"}
 )
+
+// binaryPatchRe is the line git begins a file's binary content with (git diff --binary, format-patch). What follows is
+// compressed and written in letters, so neither a credential nor an archive in it is seen. In a line of a text file's
+// patch a mark comes before it.
+var binaryPatchRe = regexp.MustCompile(`(?m)^GIT binary patch\r?$`)
 
 func holdsArchive(b []byte) bool {
 	return slices.ContainsFunc(archiveMarks, func(m string) bool { return bytes.Contains(b, []byte(m)) }) ||

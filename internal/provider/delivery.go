@@ -24,7 +24,8 @@ const (
 type DeliveryQuery struct {
 	TaskID     string
 	DispatchID string
-	// Allowed is asked before every request to the service; its error ends the read. nil: always.
+	// Allowed is asked before every script that runs in the service's page, which may take several requests; its error ends
+	// the read. nil: always.
 	Allowed func() error
 }
 
@@ -34,7 +35,7 @@ type DeliveryText struct {
 	MessageID string
 	SHA256    string
 	Body      []byte
-	// Shared says the message came after another dispatch's task had started, and does not say whose it is.
+	// Shared says the message came when another task was, or may have been, at work too, and does not say whose it is.
 	Shared bool
 }
 
@@ -87,9 +88,11 @@ type DeliveryOrigin struct {
 // permission and follows no address the service hands out.
 type DeliveryReader interface {
 	ReadsDeliveries() bool
+	// ReadDelivery ends by ctx's deadline with what was read until then, the rest as Pending; before the task is proven to
+	// be the dispatch's that is a refusal. A ctx that is cancelled is an error.
 	ReadDelivery(ctx context.Context, credential string, session SessionRef, q DeliveryQuery) (DeliveryRead, error)
 	// RecheckDelivery is nil when the same person is still signed in and may still read all the places a delivery came from.
-	// It looks at one page of each.
+	// It looks at one page of each. When ctx's deadline comes first it is DeliveryNoRecheck: nothing may be answered then.
 	RecheckDelivery(ctx context.Context, credential string, session SessionRef, from DeliveryOrigin) error
 }
 
@@ -110,6 +113,7 @@ const (
 	DeliveryLoginChanged  = "login_changed"       // someone else is signed in than before
 	DeliverySessionClosed = "session_closed"      // the task's session, read before, cannot be read any more
 	DeliverySessionUnsure = "session_unconfirmed" // whether it can be was not to be found out
+	DeliveryNoRecheck     = "recheck_time"        // the time was up before the last check was done
 	DeliveryForbidden     = "forbidden"
 	DeliveryGone          = "gone"
 	DeliveryNotFound      = "not_found"

@@ -1780,3 +1780,151 @@ func TestDuetDeliveryALaterPageIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A task dispatched before this one that is still at work may have posted what came since: that is said of every message
+// since the dispatch. Of one that had ended it is not.
+func TestDuetDeliveryAnEarlierTaskStillRunning(t *testing.T) {
+	duettest.NeedNode(t)
+	const other = "task_00Before"
+	say := func(id, body string) duettest.Row { return duettest.Row{ID: id, Body: body, At: dlAt} }
+	ask := func(id string) duettest.Row { return duettest.Row{ID: id, Body: "请做", At: dlAt, User: "acct_1"} }
+	piece := duettest.Fence("a.patch 1/1", "+x\n")
+	for name, c := range map[string]struct {
+		before, after []duettest.Row // after the earlier dispatch, and after this one's receipt
+		want          string         // the messages that may be another task's
+	}{
+		"it runs":                     {[]duettest.Row{say("o_1", dlCard(other, "running", ""))}, nil, "m_1,m_2"},
+		"it runs, and says so again":  {[]duettest.Row{say("o_1", dlCard(other, "queued", "")), say("o_2", dlCard(other, "in_progress", ""))}, nil, "m_1,m_2"},
+		"it gives no status":          {[]duettest.Row{say("o_1", dlCard(other, "", ""))}, nil, "m_1,m_2"},
+		"it had ended":                {[]duettest.Row{say("o_1", dlCard(other, "running", "")), say("o_2", dlCard(other, "done", ""))}, nil, ""},
+		"it ends after this dispatch": {[]duettest.Row{say("o_1", dlCard(other, "done", ""))}, []duettest.Row{say("o_2", dlCard(other, "done", ""))}, "m_1,m_2"},
+		"it is first heard of since":  {nil, []duettest.Row{say("o_1", dlCard(other, "done", ""))}, "m_1,m_2"},
+		"there is none":               {nil, nil, ""},
+	} {
+		rows := slices.Concat([]duettest.Row{ask("m_before")}, c.before, []duettest.Row{ask("m_ask"), say("m_card", dlCard(dlTask, "done", "")), say("m_1", piece)},
+			c.after, []duettest.Row{say("m_2", piece)})
+		r, err := dlRead(&duettest.Site{Channels: map[string][]duettest.Row{"chan_side": rows}}, provider.DeliveryQuery{})
+		var marked []string
+		for _, x := range r.Texts {
+			if x.Shared {
+				marked = append(marked, x.MessageID)
+			}
+		}
+		slices.Sort(marked)
+		if got := strings.Join(marked, ","); err != nil || dlIDs(r) != "m_1,m_2" || got != c.want {
+			t.Errorf("%s: %q of %s may be another task's, want %q: %v", name, got, dlIDs(r), c.want, err)
+		}
+	}
+}
+
+// Wherever a script hangs, the read ends by its deadline, and the script was not given longer than that. Before the task
+// is proven that is a refusal; after it, what was read stands and the rest is told as not read.
+func TestDuetDeliveryEndsByItsDeadline(t *testing.T) {
+	duettest.NeedNode(t)
+	const within = 10 * time.Second
+	short, long := duettest.Fence("a.patch 1/2", "+1\n"), duettest.Fence("a.patch 2/2", duettest.Patch("long", 70000))
+	for name, c := range map[string]struct {
+		step, mode string
+		nth        int // of the scripts of that step and mode
+		refused    string
+		texts      string
+		pending    int
+		channel    string
+		session    string
+	}{
+		"going down":         {"scan", "down", 1, provider.DeliveryScanLimit, "", 0, "", ""},
+		"the tasks list":     {"task", "", 1, provider.DeliveryUnconfirmed, "", 0, "", ""},
+		"going back":         {"scan", "back", 1, provider.DeliveryUnconfirmed, "", 0, "", ""},
+		"the second reading": {"scan", "again", 1, provider.DeliveryUnconfirmed, "", 0, "", ""},
+		"the session":        {"events", "", 1, "", "", 2, "incomplete unconfirmed time", "unavailable time"},
+		"the last look":      {"scan", "over", 1, "", "", 3, "incomplete unconfirmed time", "incomplete time"},
+		"the first bytes":    {"fetch", "", 1, "", "", 3, "incomplete time", "incomplete time"},
+		"the bytes after it": {"fetch", "", 2, "", "ev_1#0,m_1", 1, "incomplete time", "complete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var old []duettest.Row
+			for i := range 60 {
+				old = append(old, duettest.Row{ID: fmt.Sprintf("o_%d", i), Body: `{"kind":"activity"}`, At: dlAt})
+			}
+			s := dlSite(duettest.Row{ID: "m_1", Body: short, At: dlAt}, duettest.Row{ID: "m_2", Body: long, At: dlAt})
+			s.Channels["chan_side"][2].Body = dlCard(dlTask, "done", "https://claude.ai/code/cse_Abc")
+			s.Channels["chan_side"] = append(old, s.Channels["chan_side"]...)
+			s.Sessions = map[string][]duettest.Event{"Abc": {duettest.Say("ev_1", dlAt, duettest.Fence("b.patch", "+1\n"))}}
+			start, met := time.Now(), 0
+			var at time.Duration
+			s.Slow = func(step string) time.Duration {
+				if step != c.step || s.Modes[len(s.Modes)-1] != c.mode {
+					return 0
+				}
+				if met++; met != c.nth {
+					return 0
+				}
+				at = time.Since(start)
+				return time.Hour
+			}
+			ctx, cancel := context.WithDeadline(context.Background(), start.Add(within))
+			defer cancel()
+			a := browser.New(browser.SiteClaudeDuet, s)
+			r, err := a.ReadDelivery(ctx, dlCred, dlChan, provider.DeliveryQuery{TaskID: dlTask, DispatchID: "m_ask"})
+			if h := a.HealthSnapshot(dlCred); h.TimeoutStreak != 0 {
+				t.Errorf("the tab is blamed for the time we gave it: %+v", h)
+			}
+			if took := time.Since(start); took > within || met != c.nth {
+				t.Fatalf("%v, met %d: %v; steps %q", took, met, err, s.Steps)
+			}
+			if given := s.Limits[len(s.Limits)-1]; given > within-at {
+				t.Errorf("the last script was given %v with %v left", given, within-at)
+			}
+			if c.refused != "" {
+				if dlRefused(err) != c.refused || len(r.Texts) != 0 {
+					t.Errorf("%d texts, %v, want %s", len(r.Texts), err, c.refused)
+				}
+				return
+			}
+			if err != nil || dlIDs(r) != c.texts || r.Pending != c.pending || r.PendingWhy != "time" || dlScan(r, provider.DeliveryChannel) != c.channel || dlScan(r, provider.DeliveryTaskSession) != c.session {
+				t.Errorf("%q, %d pending for %q, %+v, %v", dlIDs(r), r.Pending, r.PendingWhy, r.Scans, err)
+			}
+		})
+	}
+}
+
+// dlWedged is a browser that gives no result, and takes a while for it.
+type dlWedged struct {
+	takes time.Duration
+	given []time.Duration
+}
+
+func (d *dlWedged) Name() string                                        { return "wedged" }
+func (d *dlWedged) Machines(context.Context) ([]browser.Machine, error) { return nil, nil }
+func (d *dlWedged) Run(_ context.Context, req browser.RunRequest) (browser.RunResult, error) {
+	d.given = append(d.given, time.Duration(req.TimeoutMS)*time.Millisecond)
+	time.Sleep(d.takes)
+	return browser.RunResult{}, errors.New("ego-browser 没有给出结果")
+}
+
+// A script without a result is run once more by itself, with what time is left and not its whole time again, and not at
+// all when none is. That the last check was not done for that is said as such.
+func TestDuetDeliveryTheSecondTryHasWhatIsLeft(t *testing.T) {
+	from := provider.DeliveryOrigin{Login: "x", Channel: "chan_side"}
+	for _, c := range []struct {
+		takes, within time.Duration
+		runs          int
+		want          string
+	}{{500 * time.Millisecond, 20 * time.Second, 2, provider.CodeUpstreamError}, {2 * time.Second, 5 * time.Second, 2, provider.DeliveryNoRecheck}, {2 * time.Second, 3 * time.Second, 1, provider.DeliveryNoRecheck}, {0, time.Second, 0, provider.DeliveryNoRecheck}} {
+		d := &dlWedged{takes: c.takes}
+		a := browser.New(browser.SiteClaudeDuet, d)
+		a.SetTabRecycle(browser.TabRecycle{}) // with every tab closed after its read there is no second try
+		ctx, cancel := context.WithTimeout(context.Background(), c.within)
+		err := a.RecheckDelivery(ctx, dlCred, dlChan, from)
+		cancel()
+		if dlRefused(err) != c.want || len(d.given) != c.runs {
+			t.Errorf("%v of %v: given %v, %v, want %d runs and %s", c.takes, c.within, d.given, err, c.runs, c.want)
+		}
+		for i, given := range d.given {
+			if left := c.within - time.Duration(i)*c.takes; given > left {
+				t.Errorf("%v of %v: try %d was given %v with %v left", c.takes, c.within, i+1, given, left)
+			}
+		}
+	}
+}
