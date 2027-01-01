@@ -3,9 +3,10 @@
 //   go build -o /tmp/club ./cmd/personal-agent-club
 //   go test -c -o /tmp/companion-fixture ./internal/extension
 //   CLUB=/tmp/club COMPANION_FIXTURE=/tmp/companion-fixture node --test internal/web/companion-workspace.test.cjs
-const { chromium } = require('playwright');
+const browserType = require('playwright')[process.env.TEST_BROWSER || 'chromium']; // or firefox, webkit
 const { spawn } = require('node:child_process');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const http = require('node:http');
 const { createInterface } = require('node:readline');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -15,9 +16,21 @@ const READ = 'companion-test-read-token-0123456789abcdef';
 const PICNIC = 'Plan the harbor picnic';
 
 test('companion workspace', {timeout:120000, concurrency:6}, async t => {
-  // hub.test stands for another computer's name: over plain HTTP the browser gives it no secure-page features.
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM, args:['--host-resolver-rules=MAP hub.test 127.0.0.1']});
+  const browser = await browserType.launch({executablePath:process.env.TEST_BROWSER ? undefined : process.env.CHROMIUM});
   t.after(() => browser.close());
+  // hub.test stands for another computer's name: over plain HTTP the browser gives it no secure-page features. This
+  // proxy is how every browser finds it, and it leads nowhere but to this computer.
+  const names = http.createServer((q, w) => {
+    const [, port, path] = q.url.match(/^http:\/\/hub\.test:(\d+)(\/.*)$/) || [];
+    if (!port) return void w.writeHead(502).end(); // a browser's own background requests
+    const up = http.request({host:'127.0.0.1', port, path, method:q.method, headers:q.headers},
+      r => { w.writeHead(r.statusCode, r.headers); r.pipe(w); });
+    up.on('error', () => w.destroy());
+    w.on('close', () => up.destroy());
+    q.pipe(up);
+  });
+  await new Promise(resolve => names.listen(0, '127.0.0.1', resolve));
+  t.after(() => { names.closeAllConnections(); names.close(); });
 
   // stack is one server with its own standalone echo account and, with bridge, its own Persona side.
   async function stack(t, {bridge = true, mode, token = WRITE, width = 1280, scheme = 'light', query = '?lang=en', host} = {}) {
@@ -52,7 +65,8 @@ test('companion workspace', {timeout:120000, concurrency:6}, async t => {
     const added = await fetch(url + '/v1/spaces/default/rpc', {method:'POST', headers:{Authorization:'Bearer ' + WRITE},
       body:JSON.stringify({method:'club.accounts.add', params:{provider:'echo', credential:'echo-standalone'}})});
     assert(added.ok, await added.text());
-    const context = await browser.newContext({viewport:{width, height:width < 760 ? 844 : 800}, colorScheme:scheme, locale:'en-US'});
+    const context = await browser.newContext({viewport:{width, height:width < 760 ? 844 : 800}, colorScheme:scheme, locale:'en-US',
+      ...(host && {proxy:{server:'http://127.0.0.1:' + names.address().port}})});
     t.after(() => context.close());
     await context.addInitScript(({token, mode}) => {
       if (token && !sessionStorage.getItem('ensemble_token')) sessionStorage.setItem('ensemble_token', token);
@@ -139,10 +153,12 @@ test('companion workspace', {timeout:120000, concurrency:6}, async t => {
     ...[[390,'dark'],[1280,'light']].map(([width,scheme]) => t.test(`approved: sent once, keyboard only, ${width} ${scheme}`, async t => {
       const {page, persona, cw, count, request} = await stack(t, {mode:'companion', width, scheme});
       const key = name => page.keyboard.press(name);
-      const onto = async (what, check) => {
+      // Safari's own default: Tab stops at fields only, Option+Tab at buttons as well.
+      const tab = browserType.name() === 'webkit' ? 'Alt+Tab' : 'Tab';
+      const onto = async (what, check, step = tab) => {
         for (let i = 0; i < 40; i++) {
           if (await page.evaluate(check)) return;
-          await key('Tab');
+          await key(step);
         }
         assert.fail('the keyboard does not reach ' + what);
       };
@@ -180,7 +196,7 @@ test('companion workspace', {timeout:120000, concurrency:6}, async t => {
       await key('Enter');
       assert.equal(await page.evaluate(() => document.activeElement.id), 'cw-text');
       if (width < 760) {
-        await onto('the way back', () => document.activeElement.dataset.cw === 'back');
+        await onto('the way back', () => document.activeElement.dataset.cw === 'back', 'Shift+' + tab); // not every browser starts over at the end
         await key('Enter');
         assert(await cw('rows').isVisible());
       }
