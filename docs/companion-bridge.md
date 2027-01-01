@@ -8,7 +8,7 @@ Everything is off by default.
 client ─ bearer token ─▶ serve -web ─ unix socket ─▶ ensemble-companion-bridge ─ Persona hub ─▶ personal-agent-club
 ```
 
-- `serve` answers `POST /v1/web/companion`. There is no page for it in the Web Hub yet.
+- `serve` answers `POST /v1/web/companion`. The Web Hub's companion workspace uses it (see below).
 - `ensemble-companion-bridge` (`cmd/ensemble-companion-bridge`) is an extension of its own. It accepts exactly one hub
   permission, `extensions.call:personal-agent-club`, and refuses to start with any other set.
 - `personal-agent-club` decides what may be read or sent. It answers only the bridge's verified extension identity.
@@ -53,6 +53,26 @@ Sending uses the extension's new `decisions.raise` permission; the extension als
 - Turning the account's assistant control to `off` or `read` ends its open requests, also when it is turned on again.
   Restarting the extension ends them too. A new request needs a new `idempotency_key`.
 - An approved request is sent at most once. An unclear outcome is reported as `delivery_unknown` and not retried.
+
+## The companion workspace
+
+A Web Hub whose server has the bridge shows **Settings**, where each browser chooses its workspace:
+
+- **Standalone** is the Web Hub as before. Without a bridge it is the only one and there is no Settings button. The page
+  finds out with one `capabilities` request after sign-in.
+- **Companion** shows only what the bridge returns. It loads nothing from the standalone side, and when the bridge is
+  gone it says so and shows no conversations.
+
+Search covers the titles of the listed conversations; the bridge has no text search. Models, quota, groups, follow
+leases and decision buttons are not offered, as the bridge has no operation for them.
+
+After asking to send, the page follows the request with `task` and never repeats a request by itself. `denied` within ten
+minutes shows as declined, `denied` after them as expired. A refused text stays in the box with the note that nothing was
+sent. When the answer to `submit` is lost, **Ask again** repeats the
+same `idempotency_key`, so the message is still sent at most once. Open requests survive a reload of the tab, without
+their text. The chosen workspace is kept in `localStorage`, nothing else.
+
+Test with `internal/web/companion-workspace.test.cjs`; how to build what it needs is at its top.
 
 ## The socket
 

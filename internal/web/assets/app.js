@@ -38,6 +38,7 @@
       authTitle: '输入访问令牌（Bearer Token）',
       authDesc: '当前 Standalone 服务启用了令牌鉴权（-tokens）。请输入 read / write / admin 令牌以连接本地工作台。',
       btnConnect: '连接工作台',
+      tokenRefused: '服务器不接受这个令牌。',
       localKeyTitle: '需要本次启动的本地密钥',
       localKeyDesc: '未配置 -tokens 的 Web 工作台只接受本次启动的一次性本地密钥。请打开 serve 启动日志里 url= 后带 ?key= 的地址，或把其中的密钥粘贴到这里。',
       kpiAgents: '账号',
@@ -112,6 +113,7 @@
       authTitle: 'Enter Bearer Token',
       authDesc: 'This standalone server requires a Bearer token (-tokens). Enter a read, write, or admin token.',
       btnConnect: 'Connect Hub',
+      tokenRefused: 'The server does not accept this token.',
       localKeyTitle: 'Local key required',
       localKeyDesc: 'Without -tokens, this Web Hub only accepts the one-time local key of the current start. Open the url=…?key=… address from serve\'s startup log, or paste its key here.',
       kpiAgents: 'Agents',
@@ -192,6 +194,10 @@
   let searchTimer = null;
 
   const cursorTask = createCursorTask({byId,state,rpc,refreshAll,companion});
+
+  // Another workspace, for accounts Persona shares with this server. Inside Persona there is none.
+  const workspace = companion ? null : createCompanionWorkspace({headers, uuid, signIn: showAuthModal, app: byId('app'),
+    lang: () => state.lang, setLang: () => byId('btn-lang').click()});
 
   function clearOwner() {
     cursorTask.reset();
@@ -1582,7 +1588,13 @@
       state.token = tok;
       sessionStorage.setItem('ensemble_token', tok);
       try {
+        if (workspace.chosen()) {
+          if (!await workspace.start()) throw new Error(t('tokenRefused'));
+          document.getElementById('modal-auth').classList.add('hidden');
+          return;
+        }
         await refreshAll();
+        void workspace.offer();
         document.getElementById('modal-auth').classList.add('hidden');
         connectEventStream();
       } catch (err) {
@@ -1631,6 +1643,7 @@
         await refreshAll();
         return;
       }
+      let tokens = false;
       const metaResp = await standalone.meta();
       if (!metaResp.ok) throw new Error(t("offline"));
       if (metaResp.ok) {
@@ -1644,10 +1657,15 @@
         document.getElementById('demo-badge').classList.toggle('hidden', !state.demo);
         byId("mobile-demo").classList.toggle("hidden", !state.demo);
         state.localKey = Boolean(meta.localKeyRequired);
+        tokens = Boolean(meta.authRequired);
         if (state.localKey && !meta.localKeyOK) {
           showAuthModal();
           return;
         }
+      }
+      if (workspace.chosen()) {
+        await workspace.start();
+        return;
       }
       void loadBrowserPolicy();
       const qs = new URLSearchParams(window.location.search);
@@ -1655,6 +1673,7 @@
         state.sessionFilter = qs.get('filter');
       }
       await refreshAll();
+      if (tokens) void workspace.offer();
       if (qs.get('session')) {
         const q = qs.get('session').toLowerCase();
         const found = state.sessions.find((s) => s.sessionKey.toLowerCase().includes(q) || (s.title || '').toLowerCase().includes(q));
