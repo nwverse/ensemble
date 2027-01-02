@@ -78,6 +78,8 @@ test('sign-in says what is needed, in the page\'s language', {timeout:60000}, as
   await page.fill('#auth-token-input', TOKEN);
   await page.click('#auth-submit');
   await item(page, 0).waitFor();
+  await page.waitForFunction(() => document.querySelector('#browser-idle').value);
+  assert.equal(await page.locator('#memory-status').textContent(), '');
   assert.deepEqual(page.errors, []);
 });
 

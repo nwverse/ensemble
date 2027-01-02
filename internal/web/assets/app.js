@@ -1762,6 +1762,7 @@
       try {
         await refreshAll();
         document.getElementById('modal-auth').classList.add('hidden');
+        void loadBrowserPolicy(); // the first try was before signing in
         connectEventStream();
       } catch (err) {
         const authErr = document.getElementById('auth-error');
