@@ -75,6 +75,7 @@ test('sign-in says what is needed, in the page\'s language', {timeout:60000}, as
   await page.fill('#auth-token-input', 'x'.repeat(40));
   await page.click('#auth-submit');
   await page.getByText('令牌不对，请核对后再试。').waitFor();
+  page.answer['club.settings.get'] = {json:{result:{browser_tab_idle:'auto'}}}; // the demo keeps no such setting
   await page.fill('#auth-token-input', TOKEN);
   await page.click('#auth-submit');
   await item(page, 0).waitFor();
