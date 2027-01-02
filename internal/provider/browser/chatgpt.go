@@ -1486,7 +1486,13 @@ if (ARGS0.model && !ARGS0.tool) {
   const why = await __cgptLeaveCodex(reopen || base);
   if (why) return { error: "mode", cause: why };
 }
-if (ARGS0.pro.base) {
+// A page from before the slider selects an old name by its address: nothing to open there.
+let byAddress = false;
+if (ARGS0.pro.old && ARGS0.slug && (await __cgptState()).label) {
+  await __open(base + "?model=" + encodeURIComponent(ARGS0.slug));
+  byAddress = (await __cgptState()).label === ARGS0.slug;
+}
+if (ARGS0.pro.base && !byAddress) {
   if (!ARGS0.conv) {
     const why = await __cgptSetMode("chat", reopen);
     if (why) return { error: "mode", cause: why };
