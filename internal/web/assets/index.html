@@ -119,6 +119,7 @@
           <div id="decision-bar" class="decision-bar hidden"></div>
 
           <footer class="composer-box">
+            <div id="account-notice" role="status" class="account-notice hidden"></div>
             <div id="composer-alert" class="composer-alert hidden"></div>
             <div class="composer-toolbar">
               <div class="composer-left-tools">
@@ -248,10 +249,10 @@
   <div id="modal-auth" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 data-i18n="authTitle">输入访问令牌（Bearer Token）</h3>
+        <h3 data-i18n="authTitle">登录 Ensemble</h3>
       </div>
       <div class="modal-body">
-        <p class="muted-note" data-i18n="authDesc">当前 Standalone 服务启用了令牌鉴权（-tokens）。请输入 read / write / admin 令牌以连接本地工作台。</p>
+        <p class="muted-note" data-i18n="authDesc">粘贴访问令牌。它在启动 Ensemble 时指定的令牌文件里。</p>
         <label class="form-field">
           <span>Bearer Token</span>
           <input id="auth-token-input" type="password" autocomplete="off" placeholder="至少 32 位访问令牌…" />
@@ -259,7 +260,7 @@
         <div id="auth-error" class="form-error hidden"></div>
       </div>
       <div class="modal-foot">
-        <button id="auth-submit" class="btn btn-primary" type="button" data-i18n="btnConnect">连接工作台</button>
+        <button id="auth-submit" class="btn btn-primary" type="button" data-i18n="btnConnect">登录</button>
       </div>
     </div>
   </div>
