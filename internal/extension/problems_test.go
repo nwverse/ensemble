@@ -345,7 +345,7 @@ func TestGeminiOtherProblemsAtSync(t *testing.T) {
 // problemOf never names a computer by its id and has words for every code.
 func TestProblemWords(t *testing.T) {
 	for _, code := range []string{provider.CodeHumanCheck, provider.CodeAuthFailed, provider.CodeNetworkError, provider.CodeRateLimited,
-		provider.CodeUpstreamError, provider.CodeNotFound, "SOMETHING_NEW"} {
+		provider.CodeUpstreamError, provider.CodeNotFound, provider.CodeCodexMode, provider.CodeProNotOffered, provider.CodePageConfirm, "SOMETHING_NEW"} {
 		for _, w := range []place{{Provider: "gemini_tasks", Browser: true}, {Provider: "dots", Browser: true, Machine: "Mac"}, {Provider: "groq"}, {Provider: grokBot}} {
 			for _, l := range []lang{"zh-Hans", "en"} {
 				p, ok := problemOf(l, code, w)

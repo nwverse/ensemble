@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/ensemble/internal/core"
+	"github.com/nwverse/ensemble/internal/protocol"
 	"github.com/nwverse/ensemble/internal/provider"
 )
 
@@ -40,5 +42,22 @@ func TestStartWordsNameTheRightProvider(t *testing.T) {
 	}
 	if _, ok := startWords(provider.CodeRateLimited, "chatgpt_chat"); ok {
 		t.Error("a rate limit has start words")
+	}
+}
+
+// Why chatgpt.com did not take a message reaches the assistant and the pages in words, not only as a code.
+func TestChatGPTPageRefusalsHaveWords(t *testing.T) {
+	for code, want := range map[string]string{
+		provider.CodeCodexMode:     "停在 Codex 模式",
+		provider.CodeProNotOffered: "没有 Pro 这一档",
+		provider.CodePageConfirm:   "点「知道了」",
+	} {
+		err := explain("zh", protocol.Failure(code, "start session failed: "+code), place{Provider: "chatgpt_chat", Browser: true})
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %q lacks %q", code, err, want)
+		}
+		if notice := core.SendFailedNotice(code); strings.Contains(notice, "（错误码") {
+			t.Errorf("%s: a failed send's notice has only the code: %q", code, notice)
+		}
 	}
 }

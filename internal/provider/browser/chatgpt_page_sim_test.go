@@ -17,7 +17,13 @@ type simResult struct {
 	Pill  bool           `json:"pill"`
 	Sent  string         `json:"sent"`
 	// WithTool says the message went with the tool's inline mention in the editor.
-	WithTool bool     `json:"withTool"`
+	WithTool bool `json:"withTool"`
+	// SentOn is the picker's text when the message went ("slider" scenarios), Picker its text in the end, Codex whether the page is left in Codex
+	// mode, and Composer the text left in the composer.
+	SentOn   string   `json:"sentOn"`
+	Picker   string   `json:"picker"`
+	Codex    bool     `json:"codex"`
+	Composer string   `json:"composer"`
 	Log      []string `json:"log"`
 }
 
