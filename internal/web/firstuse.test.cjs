@@ -257,3 +257,14 @@ test('the phone header leaves the way back free', {timeout:60000}, async t => {
     await page.close();
   }
 });
+
+test('the last message stays in view above the options', {timeout:60000}, async t => {
+  const page = await (await hub(t)).open({width:390});
+  page.answer['agentsrc.messages'] = ({session_key}) => ({json:{result:{messages:Array.from({length:12}, (_, n) => ({sessionKey:session_key,
+    externalId:'m' + n, role:n % 2 ? 'assistant' : 'user', createTimeMs:n * 1000,
+    blocks:[{type:'text', text:n === 11 ? 'Which one?\n\nA: the first way\nB: the second way\nC: neither' : 'message ' + n}]}))}}});
+  await item(page, 2).click(); // the first one is open from the start, with its options known
+  await page.locator('#decision-bar .choice-btn').first().waitFor();
+  const left = () => page.evaluate(() => { const s = document.querySelector('#message-stream'); return s.scrollHeight - s.clientHeight - s.scrollTop; });
+  assert(await left() < 2, 'scrolled to the end');
+});

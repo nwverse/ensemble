@@ -1061,7 +1061,6 @@
         }
       };
     }
-    if (follow || going) stream.scrollTop = stream.scrollHeight;
 
     const trouble = accountTrouble(acct);
     const notice = byId('account-notice');
@@ -1113,6 +1112,9 @@
       modelWrap.classList.add('hidden');
     }
 
+
+    // Last, as the notice, the options and the model above take their room from the messages.
+    if (follow || going) stream.scrollTop = stream.scrollHeight;
   }
 
   function stamp(ms) {
