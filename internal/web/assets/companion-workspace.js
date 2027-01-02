@@ -5,7 +5,7 @@ function createCompanionWorkspace({headers, uuid, lang, setLang, signIn, app}) {
   const TEXT = {
     zh: {
       settings:'设置', mode:'工作区', solo:'独立', soloHint:'使用在这台服务器上添加的账号。',
-      linked:'伴生', linkedHint:'使用 Persona 分享给这台服务器的账号。每条消息都要主人在 Persona 里确认后才会发出。',
+      signOut:'退出', linked:'伴生', linkedHint:'使用 Persona 分享给这台服务器的账号。每条消息都要主人在 Persona 里确认后才会发出。',
       scope:'这个选择只保存在当前浏览器里。两边的账号和会话互不相通。', cancel:'取消', save:'保存并打开',
       title:'伴生工作区', checking:'正在连接 Persona…', on:'已连接 Persona', off:'未连接 Persona',
       lost:'Persona 已断开。', lostHint:'连接恢复前，这里不显示任何会话，也不会换成独立工作区的数据。页面会自动再试。',
@@ -34,7 +34,7 @@ function createCompanionWorkspace({headers, uuid, lang, setLang, signIn, app}) {
     },
     en: {
       settings:'Settings', mode:'Workspace', solo:'Standalone', soloHint:'Accounts added on this server.',
-      linked:'Companion', linkedHint:'Accounts Persona shares with this server. The owner confirms every message in Persona before it is sent.',
+      signOut:'Sign out', linked:'Companion', linkedHint:'Accounts Persona shares with this server. The owner confirms every message in Persona before it is sent.',
       scope:'Saved in this browser only. The two workspaces share no accounts or conversations.', cancel:'Cancel', save:'Save and open',
       title:'Companion workspace', checking:'Connecting to Persona…', on:'Connected to Persona', off:'Not connected to Persona',
       lost:'Persona is disconnected.', lostHint:'No conversations are shown until it is back, and nothing from the standalone workspace is shown instead. This page keeps trying.',
@@ -222,6 +222,7 @@ function createCompanionWorkspace({headers, uuid, lang, setLang, signIn, app}) {
         <span data-cw="status" class="cw-status" role="status"></span>
         <button type="button" class="cw-btn" data-cw="lang"></button>
         <button type="button" class="cw-btn" data-cw="settings" data-cw-text="settings"></button>
+        <button type="button" class="cw-btn" data-cw="sign-out" data-cw-text="signOut"></button>
       </header>
       <section class="cw-down" data-cw="down" role="alert" hidden>
         <strong data-cw="down-title"></strong><p data-cw="down-hint"></p>
@@ -264,6 +265,13 @@ function createCompanionWorkspace({headers, uuid, lang, setLang, signIn, app}) {
     document.body.prepend(root);
 
     at('settings').onclick = openSettings;
+    // The Hub's own sign-out, when it has one. It loads the page anew, and the texts asked from this tab go with it.
+    const out = document.getElementById('btn-sign-out');
+    at('sign-out').hidden = !out;
+    at('sign-out').onclick = () => {
+      window.addEventListener('pagehide', () => { try { sessionStorage.removeItem(REQUESTS); } catch {} }, {once:true});
+      out.click();
+    };
     at('lang').onclick = () => { setLang(); render(); };
     at('retry').onclick = () => refresh();
     at('search').oninput = event => { query = event.target.value; renderList(); };
@@ -612,6 +620,7 @@ function createCompanionWorkspace({headers, uuid, lang, setLang, signIn, app}) {
     }
     link = 'checking';
     render();
+    document.getElementById('boot')?.remove(); // the Hub's start screen, when it has one, has done its work
     return refresh();
   }
 

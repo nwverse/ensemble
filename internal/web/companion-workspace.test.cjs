@@ -114,6 +114,27 @@ test('companion workspace', {timeout:120000, concurrency:6}, async t => {
       assert.equal(await page.locator('.cw').count(), 0);
     }),
 
+    t.test('takes over from a start screen, and offers the Hub\'s sign-out', async t => {
+      const {page, cw} = await stack(t, {bridge:false, mode:'companion'});
+      await cw('down').getByText('no Persona companion bridge').waitFor();
+      assert.equal(await cw('sign-out').isVisible(), false, 'this Hub has no sign-out');
+      // A Hub that has both.
+      await page.route(url => url.pathname === '/', async route => {
+        const response = await route.fetch();
+        await route.fulfill({response, body:(await response.text()).replace('<div id="app"', '<section id="boot">Opening</section>' +
+          '<button id="btn-sign-out" type="button"></button>$&')});
+      });
+      await page.reload();
+      await cw('down').getByText('no Persona companion bridge').waitFor();
+      assert.equal(await page.locator('#boot').count(), 0);
+      await page.evaluate(() => {
+        document.querySelector('#btn-sign-out').onclick = () => location.reload();
+        sessionStorage.setItem('ensemble.companion.requests', '[]');
+      });
+      await Promise.all([page.waitForEvent('load'), cw('sign-out').click()]);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('ensemble.companion.requests')), null);
+    }),
+
     t.test('switch, search, filter and read', async t => {
       const {page, cw, rows, calls, count, openChat} = await stack(t);
       await page.locator('.sess-item').first().waitFor();
